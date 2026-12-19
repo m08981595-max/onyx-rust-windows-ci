@@ -124,6 +124,32 @@ impl HttpsTransport {
 impl Transport for HttpsTransport {
     fn get(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>> {
         validate_https_url(url)?;
+        // محلي فقط (SPEC بند 40، ينسخ استضافة GitHub
+        // Releases في 35-أ كمسار تشغيل): النقل الحقيقي
+        // لا يفتح مقبسًا لوجهة خارجية أصلًا، ولو مرّرها
+        // إعداد فاسد؛ loopback وحده (مرآة محلية). منطق
+        // المانيفست/التوقيع يبقى مختبرًا بنقل محقون.
+        let authority = url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or("");
+        let host = match authority.strip_prefix('[') {
+            // [IPv6][:port]
+            Some(rest) => rest.split(']').next().unwrap_or(""),
+            None => authority.split(':').next().unwrap_or(authority),
+        }
+        .to_ascii_lowercase();
+        let local = host == "localhost"
+            || host.ends_with(".localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .map(|ip| ip.is_loopback())
+                .unwrap_or(false);
+        if !local {
+            return Err(ReleaseError::InvalidBaseUrl(
+                "external-disabled-local-only".to_string(),
+            ));
+        }
         let mut response = self
             .agent
             .get(url)
@@ -1030,6 +1056,26 @@ mod tests {
         .unwrap();
         assert_eq!(c.update(NOW).unwrap(), "1.0.0");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn real_transport_refuses_external_before_socket() {
+        // بند 40 محلي فقط: النقل الحقيقي يرفض الخارجي
+        // قبل أي مقبس (لا شبكة في هذا الاختبار أصلًا).
+        let transport = HttpsTransport::new(Duration::from_secs(1));
+        for url in [
+            "https://github.com/o/r/releases/latest/download/manifest.json",
+            "https://updates.example.org/manifest.json",
+            "https://192.168.1.1/manifest.json",
+        ] {
+            assert_eq!(
+                transport.get(url, 1024),
+                Err(ReleaseError::InvalidBaseUrl(
+                    "external-disabled-local-only".to_string()
+                )),
+                "{url}"
+            );
+        }
     }
 
     #[test]
