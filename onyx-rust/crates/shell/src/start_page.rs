@@ -206,9 +206,9 @@ pub fn render_start_page_html_with(shortcuts: &[Shortcut], view: &NtpView<'_>) -
   .brand .rust {{ background: {gold}; color: #000; padding: 1px 9px;
                   border-radius: 6px; margin-left: 6px; }}
   .clock {{ text-align: center; margin-top: 4vh; }}
-  .time {{ display: flex; align-items: baseline; justify-content: center; gap: 14px; }}
+  .time {{ display: flex; direction: ltr; align-items: baseline; justify-content: center; gap: 14px; }}
   .digits {{ font-size: {clock_size}px; font-weight: 300; line-height: 1; }}
-  .period {{ font-size: {period_size}px; color: {text}; }}
+  .period {{ font-size: {period_size}px; color: {gold}; font-weight: 600; }}
   .greeting {{ color: {muted}; font-size: 17px; margin-top: 10px; }}
   .rule {{ width: 34px; height: 2px; background: {gold};
            margin: 12px auto 0; border-radius: 2px; }}

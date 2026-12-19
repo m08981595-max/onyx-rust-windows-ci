@@ -1,0 +1,4 @@
+# bip39_english.txt is embedded byte-for-byte (include_str!) and its
+# SHA-256 is asserted in bip39.rs; a Windows checkout must not
+# rewrite its LF line endings to CRLF.
+bip39_english.txt text eol=lf
