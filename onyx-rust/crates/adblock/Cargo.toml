@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-adblock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "محرك حجب محلي: قواعد شبكية/تجميلية/scriptlets وفك CNAME بحلّال قابل للحقن (جزئي، ليس adblock-rust ولا DNS حي)"
