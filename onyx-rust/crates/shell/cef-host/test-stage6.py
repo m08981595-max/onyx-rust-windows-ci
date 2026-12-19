@@ -526,8 +526,10 @@ def main():
         # بحث إشارات/سجل عبر query العرض (S45-04): صفحة تفتح بلا خطأ
         code, out = run_host(display, base45 + ["--hold-seconds=9",
             "--url=onyx://history?q=keepme"], None, 9, profile=s45)
+        # SEARCH_FIRST_RUN سجل إقلاع مشروع؛ المقصود ألا
+        # يُعامل q كتنقّل بحث onyx://search.
         check("S45-04 history search query reaches page",
-              "LOAD_END" in out and "SEARCH" not in out)
+              "LOAD_END" in out and "onyx://search" not in out)
 
     finally:
         xvfb.terminate()

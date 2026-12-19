@@ -552,17 +552,17 @@ fn downloads_page(dir: &Path, params: &HashMap<String, String>) -> String {
 <style>
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; min-height: 100vh; color: #f5efe2; padding: 0 34px 44px;
-         font-family: system-ui, 'Noto Sans Arabic', sans-serif;
+         font-family: 'Noto Sans Arabic', 'Segoe UI', system-ui, sans-serif;
          background:
            radial-gradient(900px 480px at 12% -6%, rgba(122,96,48,.16), transparent 62%),
            radial-gradient(760px 520px at 96% 108%, rgba(96,76,38,.20), transparent 60%),
            linear-gradient(165deg, #23201a 0%, #1a1915 46%, #141310 100%); }}
   .brand {{ position: absolute; top: 26px; inset-inline-start: 34px;
-            font-weight: 800; letter-spacing: 2.5px; font-size: 14px; }}
+            font-weight: 700; letter-spacing: 2.5px; font-size: 14px; }}
   .brand .rust {{ background: #ffcc00; color: #000; padding: 1px 9px;
                   border-radius: 6px; margin-inline-start: 7px; letter-spacing: 2px; }}
   .brand .diamond {{ color: #ffcc00; margin-inline-start: 7px; font-size: 12px; }}
-  h1 {{ margin: 60px 0 12px; font-size: 33px; font-weight: 800; line-height: 1.3; }}
+  h1 {{ margin: 60px 0 12px; font-size: 32px; font-weight: 600; color: #f5efe2; line-height: 1.3; }}
   .notice {{ margin: 0 0 12px; padding: 9px 16px; font-size: 15px; border-radius: 8px;
              background: rgba(64,88,66,.50); border: 1px solid rgba(150,205,150,.45); }}
   form.search {{ display: flex; gap: 14px; align-items: center; }}
@@ -576,14 +576,14 @@ fn downloads_page(dir: &Path, params: &HashMap<String, String>) -> String {
   input:focus {{ border-color: #ffcc00; box-shadow: 0 0 0 1px rgba(255,204,0,.5); }}
   button {{ width: 74px; height: 38px; flex: none; font-family: inherit; cursor: pointer;
             font-size: 15px; font-weight: 600; color: #f5c542; border-radius: 9px;
-            background: rgba(42,37,23,.92); border: 1px solid rgba(245,197,66,.45); }}
+            background: rgba(42,37,23,.92); border: 1px solid rgba(245,197,66,.38); }}
   button:hover {{ background: #ffcc00; color: #000; }}
   .clear {{ margin: 17px 0 0; }}
   .clear a {{ color: #e8bd5a; text-decoration: none; font-size: 16px; }}
   .clear a:hover {{ text-decoration: underline; }}
   .rows {{ margin-top: 24px; display: flex; flex-direction: column; gap: 12px; }}
   .row {{ min-height: 78px; display: grid; align-items: center; gap: 24px;
-          grid-template-columns: minmax(300px, 1.12fr) auto minmax(340px, 1.2fr) minmax(320px, 380px);
+          grid-template-columns: minmax(290px, 1.05fr) auto minmax(330px, 1.15fr) minmax(340px, 424px);
           padding: 13px 28px; border-radius: 12px;
           background: linear-gradient(160deg, rgba(52,50,42,.66), rgba(32,31,26,.72));
           border: 1px solid rgba(190,178,148,.22);
@@ -598,7 +598,7 @@ fn downloads_page(dir: &Path, params: &HashMap<String, String>) -> String {
   .warn {{ color: #eec25e; font-weight: 550; overflow: hidden; text-overflow: ellipsis; }}
   .url {{ margin-top: 5px; color: #a49c8a; font-size: 13.5px; text-align: right;
           white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-  .pill {{ padding: 4px 13px; border-radius: 999px; font-size: 14px; font-weight: 650;
+  .pill {{ padding: 4px 13px; border-radius: 999px; font-size: 14px; font-weight: 600;
            color: #eec25e; background: rgba(122,96,32,.32);
            border: 1px solid rgba(245,197,66,.22); direction: ltr; }}
   .state-line {{ font-size: 15.5px; color: #efe8d8; white-space: nowrap;
@@ -728,24 +728,24 @@ fn bookmarks_page(dir: &Path, params: &HashMap<String, String>) -> String {
 <style>
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; min-height: 100vh; color: #ffffff;
-         font-family: system-ui, 'Noto Sans Arabic', sans-serif;
+         font-family: 'Noto Sans Arabic', 'Segoe UI', system-ui, sans-serif;
          background: #2a2019; position: relative; overflow-x: hidden;
          padding: 52px 38px 84px; }}
-  .bg {{ position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; }}
+  .bg {{ position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; object-fit: cover; }}
   body::before {{ content: ""; position: fixed; inset: 0; z-index: -1;
            background: linear-gradient(180deg, rgba(12,12,18,.42), rgba(12,12,18,0) 38%, rgba(10,8,6,.28)); }}
   .brand {{ position: absolute; top: 18px; inset-inline-start: 28px;
-            font-weight: 800; letter-spacing: 3px; font-size: 15px;
+            font-weight: 700; letter-spacing: 2.5px; font-size: 15px;
             text-shadow: 0 1px 8px rgba(0,0,0,.55); }}
   .brand .diamond {{ color: #ffcc00; margin-inline-start: 7px; font-size: 12px; }}
   .brand .rust {{ background: #ffcc00; color: #000; padding: 1px 9px;
                   border-radius: 6px; margin-inline-start: 7px; letter-spacing: 2px; }}
-  h1 {{ margin: 0 0 14px; font-size: 30px; font-weight: 800; line-height: 1.25;
+  h1 {{ margin: 0 0 14px; font-size: 30px; font-weight: 600; color: #f5efe2; line-height: 1.25;
         text-shadow: 0 2px 10px rgba(0,0,0,.5); }}
   .notice {{ margin: 0; min-height: 41px; display: flex; align-items: center;
              gap: 8px; padding: 8px 16px; font-size: 15px;
-             background: linear-gradient(90deg, rgba(88,116,86,.44), rgba(64,88,66,.38));
-             border: 1px solid rgba(150,205,150,.45); border-radius: 8px;
+             background: linear-gradient(90deg, rgba(88,116,86,.34), rgba(64,88,66,.30));
+             border: 1px solid rgba(150,205,150,.34); border-radius: 8px;
              backdrop-filter: blur(8px); }}
   form.line {{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }}
   form.search {{ margin-top: 16px; gap: 10px; }}
@@ -763,8 +763,8 @@ fn bookmarks_page(dir: &Path, params: &HashMap<String, String>) -> String {
             font-family: inherit; cursor: pointer; flex: none; }}
   button:hover {{ background: #ffcc00; }}
   .card {{ margin-top: 18px; padding: 14px 30px 16px;
-           background: linear-gradient(160deg, rgba(52,42,32,.42), rgba(30,26,22,.46));
-           border: 1px solid rgba(255,255,255,.20); border-radius: 12px;
+           background: linear-gradient(160deg, rgba(58,48,38,.40), rgba(34,30,26,.44));
+           border: 1px solid rgba(255,220,170,.22); border-radius: 12px;
            backdrop-filter: blur(10px);
            box-shadow: 0 14px 40px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,220,150,.14); }}
   .card form + form {{ margin-top: 10px; }}
@@ -847,7 +847,7 @@ fn bookmarks_page(dir: &Path, params: &HashMap<String, String>) -> String {
 </html>
 "#,
         favicon = crate::start_page::FAVICON_PNG_B64,
-        bg = crate::start_page::BACKGROUND_SVG,
+        bg = crate::start_page::background_photo_html(),
         notice_html = notice_html,
         q = esc(&q),
         edit_card = edit_card,
@@ -924,18 +924,18 @@ pub fn render_passwords_locked_html(vault_exists: bool, notice: &str) -> String 
 <style>
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; min-height: 100vh; color: #ffffff;
-         font-family: system-ui, 'Noto Sans Arabic', sans-serif;
+         font-family: 'Noto Sans Arabic', 'Segoe UI', system-ui, sans-serif;
          background: #2a2019; display: flex; flex-direction: column;
          align-items: center; padding: 136px 24px 96px;
          position: relative; overflow-x: hidden; }}
-  .bg {{ position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; }}
+  .bg {{ position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; object-fit: cover; }}
   .brand {{ position: absolute; top: 26px; inset-inline-start: 26px;
-            font-weight: 800; letter-spacing: 3px; font-size: 16px;
+            font-weight: 700; letter-spacing: 2.5px; font-size: 15px;
             text-shadow: 0 1px 8px rgba(0,0,0,.55); }}
   .brand .diamond {{ color: #ffcc00; margin-inline-start: 7px; font-size: 12px; }}
   .brand .rust {{ background: #ffcc00; color: #000; padding: 1px 9px;
                   border-radius: 6px; margin-inline-start: 7px; letter-spacing: 2px; }}
-  h1 {{ margin: 0; font-size: 44px; font-weight: 700; line-height: 1.35;
+  h1 {{ margin: 0; font-size: 42px; font-weight: 600; color: #f3e9d7; line-height: 1.35;
         display: flex; align-items: center; gap: 14px;
         text-shadow: 0 2px 16px rgba(0,0,0,.5); }}
   h1 .key {{ flex: none; }}
@@ -943,9 +943,10 @@ pub fn render_passwords_locked_html(vault_exists: bool, notice: &str) -> String 
              background: rgba(29,42,29,.88); border: 1px solid rgba(120,200,120,.5);
              border-radius: 12px; font-size: 14px; text-align: center; }}
   .card {{ width: min(558px, 100%); margin-top: 20px; padding: 24px 26px 22px;
-           background: rgba(30,24,18,.74); border: 1px solid rgba(255,204,0,.34);
+           background: linear-gradient(160deg, rgba(62,50,38,.58), rgba(34,29,24,.66));
+           border: 1px solid rgba(255,220,170,.30);
            border-radius: 16px; backdrop-filter: blur(10px);
-           box-shadow: 0 18px 50px rgba(0,0,0,.45); }}
+           box-shadow: 0 14px 42px rgba(0,0,0,.40), inset 0 1px 0 rgba(255,220,170,.16); }}
   .card p {{ margin: 0; font-size: 16px; line-height: 1.75; text-align: center;
              color: #f3ece1; }}
   form {{ margin-top: 22px; display: flex; gap: 14px; }}
@@ -957,7 +958,7 @@ pub fn render_passwords_locked_html(vault_exists: bool, notice: &str) -> String 
   button:hover {{ filter: brightness(1.06); }}
   .field {{ flex: 1; min-width: 0; position: relative; height: 46px;
             background: rgba(24,19,15,.85);
-            border: 1px solid rgba(255,204,0,.55); border-radius: 10px;
+            border: 1px solid rgba(255,220,170,.42); border-radius: 10px;
             box-shadow: inset 0 0 0 1px rgba(0,0,0,.4), 0 0 14px rgba(255,204,0,.14); }}
   .field:focus-within {{ border-color: #ffcc00;
             box-shadow: 0 0 0 1px rgba(255,204,0,.55), 0 0 18px rgba(255,204,0,.22); }}
@@ -967,7 +968,7 @@ pub fn render_passwords_locked_html(vault_exists: bool, notice: &str) -> String 
                   outline: none; color: #ffffff; font-family: inherit;
                   font-size: 15px; padding: 0 16px; padding-inline-start: 44px; }}
   .field input::placeholder {{ color: #a99c8a; }}
-  .widget {{ position: absolute; bottom: 24px; }}
+  .widget {{ position: absolute; bottom: 18px; }}
   .chips {{ inset-inline-end: 24px; display: flex; flex-wrap: wrap;
             justify-content: flex-end; gap: 8px; max-width: 60vw; }}
   .chips a, .talk a {{ color: #ffffff; text-decoration: none; font-size: 13px;
@@ -992,7 +993,7 @@ pub fn render_passwords_locked_html(vault_exists: bool, notice: &str) -> String 
 <body>
   {bg}
   {brand}
-  <h1><svg class="key" width="46" height="46" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="8" cy="15" r="4.6" stroke="#e8b96a" stroke-width="1.9"/><path d="M11.4 11.6 L20 3 M16.5 6.5 L19.5 9.5 M13.8 9.2 L16.3 11.7" stroke="#e8b96a" stroke-width="1.9" stroke-linecap="round"/></svg>كلمات المرور</h1>
+  <h1><svg class="key" width="46" height="46" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="8" cy="15" r="4.8" stroke="#e8b96a" stroke-width="2.3"/><path d="M11.4 11.6 L20 3 M16.5 6.5 L19.5 9.5 M13.8 9.2 L16.3 11.7" stroke="#e8b96a" stroke-width="2.3" stroke-linecap="round"/></svg>كلمات المرور</h1>
   {notice_html}
   <main class="card">
     <p>خزنة مشفرة محليًا (310 ألف دورة PBKDF2 + ChaCha20-Poly1305). لا نص صريح على القرص أبدًا، وكلمة المرور الرئيسية لا تُحفظ ولا تُسجَّل.</p>
@@ -1020,7 +1021,7 @@ pub fn render_passwords_locked_html(vault_exists: bool, notice: &str) -> String 
 </html>
 "##,
         favicon = crate::start_page::FAVICON_PNG_B64,
-        bg = crate::start_page::BACKGROUND_SVG,
+        bg = crate::start_page::background_photo_html(),
         brand = crate::start_page::brand_html(),
         notice_html = notice_html,
         action = action,
@@ -1256,11 +1257,11 @@ fn wallet_shell(dir: &Path, card_class: &str, card_body: &str) -> String {
 <style>
   * {{ box-sizing: border-box; }}
   body {{ margin: 0; min-height: 100vh; color: #ffffff;
-         font-family: system-ui, 'Noto Sans Arabic', sans-serif;
+         font-family: 'Noto Sans Arabic', 'Segoe UI', system-ui, sans-serif;
          background: #2a2019; position: relative; overflow-x: hidden; }}
-  .bg {{ position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; }}
+  .bg {{ position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; object-fit: cover; }}
   .brand {{ position: absolute; top: 18px; inset-inline-start: 26px;
-            font-weight: 800; letter-spacing: 3px; font-size: 16px;
+            font-weight: 700; letter-spacing: 2.5px; font-size: 15px;
             text-shadow: 0 1px 8px rgba(0,0,0,.55); }}
   .brand .diamond {{ color: #ffcc00; margin-inline-start: 7px; font-size: 12px; }}
   .brand .rust {{ background: #ffcc00; color: #000; padding: 1px 9px;
@@ -1268,14 +1269,14 @@ fn wallet_shell(dir: &Path, card_class: &str, card_body: &str) -> String {
   main {{ display: flex; justify-content: center;
           padding: clamp(40px, 26.4vh, 176px) 16px 130px; }}
   .wallet-card {{ width: min(500px, 100%); padding: 22px 28px 16px;
-           background: linear-gradient(160deg, rgba(64,52,40,.84), rgba(33,28,23,.88));
-           border: 1px solid rgba(255,204,0,.38); border-radius: 16px;
+           background: linear-gradient(160deg, rgba(70,58,44,.62), rgba(38,32,27,.72));
+           border: 1px solid rgba(255,220,170,.30); border-radius: 16px;
            backdrop-filter: blur(10px);
-           box-shadow: 0 18px 50px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,220,150,.18); }}
+           box-shadow: 0 14px 42px rgba(0,0,0,.40), inset 0 1px 0 rgba(255,220,170,.18); }}
   .wallet-card.wide {{ width: min(640px, 100%); }}
   .wallet-head {{ display: flex; align-items: center; gap: 12px; }}
-  .wallet-head h1 {{ margin: 0; font-size: 28px; font-weight: 800; line-height: 1.2; }}
-  .warn {{ color: #e2b96e; font-size: 15px; font-weight: 600; line-height: 1.8; margin: 10px 0 16px; }}
+  .wallet-head h1 {{ margin: 0; font-size: 28px; font-weight: 600; color: #f3e9d7; line-height: 1.2; }}
+  .warn {{ color: #e2b96e; font-size: 15px; font-weight: 550; line-height: 1.8; margin: 10px 0 16px; }}
   .notice {{ background: rgba(29,42,29,.85); border: 1px solid #2f5d2f;
              padding: 10px; border-radius: 10px; }}
   form.unlock {{ display: flex; flex-direction: row-reverse; gap: 12px; }}
@@ -1300,25 +1301,25 @@ fn wallet_shell(dir: &Path, card_class: &str, card_body: &str) -> String {
   .foot-rule .diamond {{ color: #e2b96e; font-size: 11px; }}
   .muted {{ color: #d8cfc4; }} a {{ color: #ffcc00; }}
   code {{ direction: ltr; unicode-bidi: embed; word-break: break-all; }}
-  .widget {{ position: absolute; bottom: 24px; }}
+  .widget {{ position: absolute; bottom: 18px; }}
   .stats {{ inset-inline-start: 24px; width: min(505px, calc(100vw - 48px));
-           display: flex; align-items: center; padding: 12px 18px;
-           background: rgba(26,20,16,.78); border: 1px solid rgba(255,204,0,.28);
+           display: flex; align-items: center; padding: 10px 18px;
+           background: rgba(26,20,16,.72); border: 1px solid rgba(255,220,170,.24);
            border-radius: 15px; backdrop-filter: blur(8px);
            box-shadow: 0 8px 30px rgba(0,0,0,.35); }}
   .stats .shield {{ flex: none; margin-inline-end: 6px; }}
   .stats div {{ flex: 1; text-align: center; padding: 0 12px; }}
   .stats div + div {{ border-inline-start: 1px solid rgba(255,255,255,.16); }}
-  .stats strong {{ display: block; font-size: 23px; line-height: 1.15; }}
+  .stats strong {{ display: block; font-size: 22px; font-weight: 600; line-height: 1.15; }}
   .stats span {{ color: #e3d9cc; font-size: 12px; white-space: nowrap; }}
   .chips {{ inset-inline-end: 24px; display: flex; flex-wrap: wrap; gap: 8px; }}
   .chips a {{ color: #ffffff; text-decoration: none; font-size: 13px;
-           padding: 7px 14px; border: 1px solid rgba(255,255,255,.22);
+           padding: 6px 13px; border: 1px solid rgba(255,255,255,.20);
            border-radius: 999px; background: rgba(20,17,14,.72);
            backdrop-filter: blur(8px); display: inline-flex;
            align-items: center; gap: 7px; }}
   .chips a:hover {{ border-color: #ffcc00; }}
-  .talk {{ inset-inline-start: 24px; bottom: 104px; }}
+  .talk {{ inset-inline-start: 24px; bottom: 96px; }}
   .talk a {{ color: #ffffff; text-decoration: none; font-size: 13px;
            padding: 6px 14px; border: 1px solid rgba(255,255,255,.22);
            border-radius: 999px; background: rgba(20,17,14,.72);
@@ -1336,7 +1337,7 @@ fn wallet_shell(dir: &Path, card_class: &str, card_body: &str) -> String {
   <div class="brand"><span dir="ltr">ONYX<span class="rust">RUST</span><span class="diamond">◆</span></span></div>
   <main><section class="wallet-card {card_class}" aria-label="المحفظة">
     <div class="wallet-head">
-      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7.5 C4 6.1 5.1 5 6.5 5 H18 a1.5 1.5 0 0 1 1.5 1.5 V8" stroke="#ffcc00" stroke-width="1.8" stroke-linecap="round"/><path d="M4 7.5 H18.5 a1.5 1.5 0 0 1 1.5 1.5 v8 a1.5 1.5 0 0 1-1.5 1.5 H6 a2 2 0 0 1-2-2 Z" stroke="#ffcc00" stroke-width="1.8" stroke-linejoin="round"/><circle cx="16.6" cy="13.5" r="1.3" fill="#ffcc00"/></svg>
+      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7.5 C4 6.1 5.1 5 6.5 5 H18 a1.5 1.5 0 0 1 1.5 1.5 V8" stroke="#e8b96a" stroke-width="1.7" stroke-linecap="round"/><path d="M4 7.5 H18.5 a1.5 1.5 0 0 1 1.5 1.5 v8 a1.5 1.5 0 0 1-1.5 1.5 H6 a2 2 0 0 1-2-2 Z" stroke="#e8b96a" stroke-width="1.7" stroke-linejoin="round"/><circle cx="16.6" cy="13.5" r="1.3" fill="#e8b96a"/></svg>
       <h1>المحفظة</h1>
     </div>
     {notice_html}
@@ -1351,15 +1352,15 @@ fn wallet_shell(dir: &Path, card_class: &str, card_body: &str) -> String {
   </section>
   <nav class="widget talk" aria-label="مكالمات ONYX"><a href="onyx://services?service=talk" aria-label="بدء مكالمة">مكالمات <span dir="ltr">Talk</span></a></nav>
   <nav class="widget chips" aria-label="روابط سريعة">
-    <a href="onyx://settings">الإعدادات <span aria-hidden="true">⚙</span></a>
-    <a href="onyx://customize-clock">الساعة <span aria-hidden="true">◷</span></a>
-    <a href="onyx://customize">تخصيص <span aria-hidden="true">☰</span></a>
+    <a href="onyx://settings">الإعدادات <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.8"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></a>
+    <a href="onyx://customize-clock">الساعة <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.5V12l3 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></a>
+    <a href="onyx://customize">تخصيص <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 7h9m4 0h1M5 17h3m4 0h7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="16" cy="7" r="2.2" stroke="currentColor" stroke-width="1.9"/><circle cx="10" cy="17" r="2.2" stroke="currentColor" stroke-width="1.9"/></svg></a>
   </nav>
 </body>
 </html>
 "##,
         favicon = crate::start_page::FAVICON_PNG_B64,
-        bg = crate::start_page::BACKGROUND_SVG,
+        bg = crate::start_page::background_photo_html(),
         card_class = card_class,
         notice_html = notice_html,
         card_body = card_body,
@@ -2297,9 +2298,11 @@ mod tests {
             assert!(!html.contains(foreign), "{foreign}");
         }
         assert!(html.contains("data:image/png;base64,iVBOR"));
-        // خلفية مولَّدة، لا سكربت/صورة/رابط خارجي.
+        // خلفية جبل فوتوغرافية مولَّدة مضمَّنة (TEAM19)،
+        // لا سكربت ولا صورة/رابط خارجي.
         assert!(html.contains("class=\"bg\""));
-        assert!(!html.contains("<script") && !html.contains("<img"));
+        assert!(html.contains("data:image/jpeg;base64,/9j/"));
+        assert!(!html.contains("<script"));
         assert!(!html.contains("http://") && !html.contains("https://"));
         // عناصر الصورة وقياساتها.
         for label in [
@@ -2319,7 +2322,7 @@ mod tests {
             assert!(html.contains(label), "{label}");
         }
         assert!(html.contains("min(558px, 100%)"));
-        assert!(html.contains("font-size: 44px"));
+        assert!(html.contains("font-size: 42px"));
         // الوظيفة كما كانت: POST وحقلا action/master.
         assert!(html.contains("action=\"onyx://passwords\" method=post"));
         assert!(html.contains("name=action value=unlock"));

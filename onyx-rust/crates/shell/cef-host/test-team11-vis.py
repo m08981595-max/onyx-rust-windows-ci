@@ -196,9 +196,9 @@ def main():
         st2 = region_stats(path, 0, 40, 1280, 112)
         check("toolbar+bookmarks dark", st2["white"] < 0.25,
               "white=%.3f" % st2["white"])
-        # TEAM11: عنوان أوسع/متوسّط (حجز 400 لا 560)
+        # TEAM11/TEAM19: عنوان أوسع (حجز 300، حبة 802 عند 1280)
         check("omnibox wider layout log",
-              "LOCATION_BAR_LAYOUT width=702" in app.buf,
+              "LOCATION_BAR_LAYOUT width=802" in app.buf,
               app.buf[-300:] if "LOCATION_BAR_LAYOUT" not in app.buf else "")
         # TEAM11: شريط إشارات يبدأ يمينًا في RTL: بلاطات
         # بيضاء يمينًا وفراغ يسارًا في صف الإشارات.

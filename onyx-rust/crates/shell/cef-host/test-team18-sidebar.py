@@ -109,6 +109,9 @@ def main():
             time.sleep(0.2)
         out = proc.communicate()[0] or ""
         check("sidebar run exit 0", proc.returncode == 0, proc.returncode)
+        check("TEAM19_VISUAL glass logged",
+              "TEAM19_VISUAL" in out
+              and "sidebar_glass=photo-strip" in out, out[-1200:])
         check("TEAM18_SIDEBAR logged (left 42+1, top/bottom order)",
               "TEAM18_SIDEBAR" in out and "side=left width=42+1" in out
               and "bookmarks,extensions,pages,sep,add" in out
@@ -132,15 +135,31 @@ def main():
                        if near(im.getpixel((x, y)), target, tol))
 
         rail = count_near(0, 90, 42, H, (0x28, 0x21, 0x18))
-        # حد 1px: خلفية زر الثيم #463a20 ترسمه كامل الارتفاع
-        edge = count_near(42, 90, 43, H, (0x46, 0x3a, 0x20))
-        strip_left = count_near(0, 41, 43, 90, (0x28, 0x21, 0x18))
+        # TEAM19: حد 1px زجاجي من الصورة لا لون ثيم صلب؛
+        # يُقاس بامتلاء العمود بلون دافئ داكن لا أسود.
+        edge = sum(1 for y in range(90, H)
+                   if 25 < sum(im.getpixel((42, y))) < 330)
+        # TEAM20 mix: حواف أزرار التولبار #342a16 قريبة من
+        # لون السكة القديم ضمن tol14؛ قياس أضيق للسكة نفسها.
+        strip_left = count_near(0, 41, 43, 90, (0x28, 0x21, 0x18), 6)
         toolbar_left = count_near(0, 41, 43, 90, (0x46, 0x3a, 0x20))
-        sep = count_near(8, 216, 34, 222, (0x57, 0x4a, 0x36), 24)
+        sep = count_near(8, 216, 34, 222, (0x8a, 0x76, 0x55), 30)
         print("rail/edge/strip-left/toolbar-left/sep px:",
               rail, edge, strip_left, toolbar_left, sep)
-        check("rail brown #282118 dominant below toolbar", rail > 18000,
-              rail)
+        # TEAM19: زجاج فوتوغرافي لا صلب: تدرج رأسي واضح
+        # (متوسط منتصف السكة أفتح من أسفلها) وألوان كثيرة.
+        def rail_mean(y0, y1):
+            px = [im.getpixel((x, y)) for y in range(y0, y1)
+                  for x in range(2, 40)]
+            return sum(sum(c) for c in px) / len(px)
+        distinct = len({tuple(v // 16 for v in im.getpixel((x, y)))
+                        for y in range(90, H, 3) for x in range(0, 42, 3)})
+        print("rail means top/mid/bottom distinct:",
+              round(rail_mean(100, 200)), round(rail_mean(300, 400)),
+              round(rail_mean(600, 700)), distinct)
+        check("rail is photo glass gradient not solid",
+              rail_mean(300, 400) > rail_mean(600, 700) + 25
+              and distinct > 25, (rail, distinct))
         check("rail right edge 1px full height", edge > 400, edge)
         check("rail does not extend into chrome above toolbar",
               strip_left < 100, strip_left)

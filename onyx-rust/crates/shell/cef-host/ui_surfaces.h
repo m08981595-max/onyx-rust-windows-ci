@@ -6,6 +6,7 @@
 // واحدة بعد تعريف g_profile/g_profile_dir وHtmlEscape وFFI
 // onyx_talk_ntp_visible/onyx_pdf_open_behavior، لا header عام.
 #pragma once
+#include "ntp_background.h"  // TEAM19: صورة NTP الفوتوغرافية
 
 static std::string L(const char* ar, const char* en) {
   return g_profile.Ar() ? ar : en;
@@ -18,69 +19,75 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
   // أسفل البداية وتخصيص أسفل النهاية، لمسة ذهبية.
   bool ar = g_profile.Ar();
   int bg = ((g_profile.background_index % 4) + 4) % 4;
-  // TEAM11 (بندا 32/33): الخلفيات الأربع كلها داكنة
-  // بهوية ONYX سوداء/ذهبية كما الهدف المعتمد؛ الدوران
-  // لخلفية فاتحة (لقطة TEAM10 ‏10) كان يكسر الهوية.
-  // توهّج/موجات ذهبية خفيفة CSS لا صورة خارجية.
-  static const char* kOnyxBackgrounds[4] = {
-      "radial-gradient(ellipse at 85% 115%,rgba(255,204,0,.20),"
-      "transparent 55%),radial-gradient(ellipse at 8% 108%,"
-      "rgba(255,204,0,.10),transparent 50%),"
-      "linear-gradient(160deg,#050505 0%,#161616 55%,#000 100%)",
-      "radial-gradient(circle at 28% 18%,#333 0%,transparent 55%),"
-      "radial-gradient(ellipse at 90% 110%,rgba(255,204,0,.16),"
-      "transparent 52%),linear-gradient(200deg,#0d0d0d,#000)",
-      "repeating-radial-gradient(ellipse at 88% 118%,"
-      "rgba(255,204,0,.07) 0 1px,transparent 1px 26px),"
-      "linear-gradient(160deg,#000,#1a1a1a 60%,#050505)",
-      "radial-gradient(ellipse at 50% -10%,rgba(255,204,0,.13),"
-      "transparent 55%),linear-gradient(180deg,#141414,#000 70%)"};
   bool light = false;
   std::string fg = "#fff";
-  std::string card = "rgba(24,24,24,.88)";
-  std::string border = "rgba(255,204,0,.20)";
+  // TEAM19: الافتراضي صورة جبل الغروب الفوتوغرافية
+  // المولَّدة (نفس أصل Rust start_page) بغطاء داكن
+  // خفيف للقراءة؛ «خلفية تالية» تدور للمتغيرات الداكنة
+  // الباقية كما قبل. إزاحة -43px أفقيًا تعوّض سكة
+  // 42+1 فتتصل الصورة تحت زجاجها بلا قفزة.
+  // تدوير الخلفية اليومي (RegisterNewTabView) يمر
+  // بالأربعة، فكلها الصورة نفسها بمعالجات زجاجية
+  // مختلفة — لا عودة لخلفيات داكنة مسطحة تكسر المرآة
+  // في أغلب الإقلاعات (لقطة جولة ثانية أثبتتها).
+  static const char* kPhotoOverlays[4] = {
+      "linear-gradient(rgba(20,14,10,.14),rgba(20,14,10,.30))",
+      "linear-gradient(rgba(16,12,9,.34),rgba(16,12,9,.48))",
+      "linear-gradient(rgba(46,26,10,.20),rgba(20,14,10,.34))",
+      "linear-gradient(rgba(20,16,12,.24),rgba(12,10,9,.42))"};
+  std::string bg_css =
+      std::string(kPhotoOverlays[bg]) +
+      ",url(data:image/jpeg;base64," + kNtpMountainJpegB64 +
+      ") -43px center/calc(100% + 43px) 100% no-repeat fixed";
+  std::string card = "rgba(28,22,17,.72)";
+  std::string border = "rgba(255,214,150,.24)";
   std::string h = "<!doctype html><html lang=" + g_profile.lang +
                   " dir=" + (ar ? "rtl" : "ltr") +
                   "><head><meta charset=utf-8><title>New Tab</title><style>";
   h += "body{margin:0;font-family:sans-serif;color:" + fg +
-       ";background:" + kOnyxBackgrounds[bg] + ";min-height:100vh}"
+       ";background:" + bg_css + ";min-height:100vh}"
        "a{color:inherit}"
-       ".brand{position:fixed;top:18px;inset-inline-start:22px;font-weight:800;"
-       "letter-spacing:2px;font-size:15px}.brand span{background:#ffcc00"
-       ";color:#000;padding:1px 7px;border-radius:4px}"
-       ".wrap{max-width:760px;margin:0 auto;text-align:center;padding:11vh 20px 90px}"
-       ".clock{font-size:68px;direction:ltr;font-weight:250;line-height:1.05;letter-spacing:1px}"
+       ".brand{position:fixed;top:18px;inset-inline-start:26px;font-weight:800;"
+       "letter-spacing:3px;font-size:16px;text-shadow:0 1px 8px rgba(0,0,0,.55)}"
+       ".brand .rust{background:#ffcc00;color:#000;padding:1px 9px;"
+       "border-radius:6px;letter-spacing:2px}"
+       ".brand i{color:#ffcc00;font-style:normal;font-size:12px}"
+       ".wrap{max-width:760px;margin:0 auto;text-align:center;padding:100px 20px 90px}"
+       ".clock{font-size:72px;direction:ltr;font-weight:300;line-height:1;"
+       "letter-spacing:1px;text-shadow:0 2px 14px rgba(0,0,0,.45)}"
        ".clock .ampm{font-size:26px;font-weight:600;color:#ffcc00;opacity:.95;"
        "margin-inline-start:10px;vertical-align:baseline}"
-       ".greet{opacity:.82;margin:8px 0 0;font-size:16px}"
+       ".greet{margin:12px 0 0;font-size:17px;text-shadow:0 1px 8px rgba(0,0,0,.5)}"
        ".greet:after{content:'';display:block;width:34px;height:2px;"
        "background:#ffcc00;border-radius:2px;margin:10px auto 0;opacity:.85}"
-       "form{margin:34px auto 0;max-width:540px}"
-       ".searchbox{display:flex;align-items:center;gap:8px;height:48px;"
-       "border-radius:12px;background:" + card +
-       ";border:1px solid rgba(255,204,0,.45)"
-       ";padding:0 16px;box-shadow:0 8px 28px rgba(0,0,0,.45),"
-       "0 0 22px rgba(255,204,0,.10)}"
-       ".searchbox:focus-within{outline:1px solid #ffcc00;outline-offset:1px;"
-       "box-shadow:0 8px 28px rgba(0,0,0,.45),0 0 30px rgba(255,204,0,.22)}"
+       "form{margin:32px auto 0;max-width:568px}"
+       ".searchbox{display:flex;align-items:center;gap:10px;height:52px;"
+       "border-radius:26px;background:" + card +
+       ";border:1px solid rgba(255,214,150,.30)"
+       ";padding:0 20px;backdrop-filter:blur(10px) saturate(1.1);"
+       "box-shadow:0 8px 30px rgba(0,0,0,.35)}"
+       ".searchbox:focus-within{border-color:rgba(255,204,0,.65);"
+       "box-shadow:0 0 0 1px rgba(255,204,0,.35),0 8px 30px rgba(0,0,0,.35)}"
        ".searchbox svg{flex:0 0 auto;opacity:.75}"
        ".searchbox input{flex:1;border:0;background:transparent;color:" + fg +
        ";font-size:15px;outline:none;min-width:0}"
-       ".grid{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;"
-       "margin-top:30px}"
+       ".grid{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;"
+       "margin-top:36px}"
        ".tile{width:72px;height:107px;display:flex;flex-direction:column;"
-       "align-items:center;gap:7px;text-decoration:none;font-size:12px;"
+       "align-items:center;gap:9px;text-decoration:none;font-size:13px;"
+       "text-shadow:0 1px 6px rgba(0,0,0,.6);"
        "position:relative;padding-top:4px;border-radius:12px}"
        ".tile:hover{background:rgba(255,204,0,.08)}"
        ".tile:focus-visible,.customize a:focus-visible{outline:2px solid #ffcc00;outline-offset:2px}"
        ".tile .ic{color:#ffcc00}"
        ".tile:hover .ic{border-color:rgba(255,204,0,.65)}"
-       ".tile .ic{width:56px;height:56px;border-radius:16px;"
-       "background:linear-gradient(160deg,rgba(46,46,46,.95),rgba(16,16,16,.95));"
-       ";border:1px solid " + border +
-       ";display:flex;align-items:center;justify-content:center;"
-       "font-size:24px;font-weight:800}"
-       ".tile .lb{max-width:70px;white-space:nowrap;overflow:hidden;"
+       ".tile .ic{width:58px;height:58px;border-radius:15px;"
+       "background:rgba(28,22,17,.68);backdrop-filter:blur(10px) saturate(1.1);"
+       "border:1px solid rgba(255,214,150,.22);"
+       "box-shadow:0 6px 20px rgba(0,0,0,.35);"
+       "display:flex;align-items:center;justify-content:center;"
+       "font-size:25px;font-weight:700;color:#f5c542}"
+       ".tile .lb{max-width:84px;font-size:12px;white-space:nowrap;overflow:hidden;"
        "text-overflow:ellipsis}"
        ".tile .ops{position:absolute;top:-6px;inset-inline-end:-4px;display:none;gap:2px}"
        ".tile:hover .ops{display:flex}"
@@ -95,17 +102,22 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        ";background:transparent;color:" + fg + ";padding:0 12px;font-size:14px}"
        ".editcard button{height:38px;border-radius:999px;border:0;cursor:pointer;"
        "background:#ffcc00;color:#000;font-weight:700}"
-       ".stats{position:fixed;bottom:20px;inset-inline-start:20px;background:" +
-       card + ";border:1px solid " + border +
-       ";border-radius:14px;padding:14px 18px;display:flex;gap:26px;border-top:2px solid #ffcc00;"
-       "box-shadow:0 8px 28px rgba(0,0,0,.3)}"
-       ".stats>div+div{border-inline-start:1px solid rgba(255,204,0,.18);padding-inline-start:26px}"
-       ".stats .v{font-size:24px;font-weight:700}.stats .t{opacity:.75;"
-       "font-size:12px}"
-       ".customize{position:fixed;bottom:20px;inset-inline-end:20px;max-width:46vw;"
+       ".stats{position:fixed;bottom:24px;inset-inline-start:24px;"
+       "width:min(505px,calc(100vw - 48px));box-sizing:border-box;"
+       "background:rgba(26,20,16,.72);border:1px solid " + border +
+       ";border-radius:15px;padding:12px 18px;display:flex;align-items:center;"
+       "backdrop-filter:blur(10px) saturate(1.1);"
+       "box-shadow:0 8px 30px rgba(0,0,0,.35)}"
+       ".stats>div{flex:1;text-align:center;padding:0 12px}"
+       ".stats>div+div{border-inline-start:1px solid rgba(255,255,255,.16)}"
+       ".stats .v{font-size:23px;font-weight:700;line-height:1.15}"
+       ".stats .t{color:#e3d9cc;font-size:12px;white-space:nowrap}"
+       ".customize{position:fixed;bottom:24px;inset-inline-end:24px;max-width:52vw;"
        "display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}"
-       ".customize a{background:" + card + ";border:1px solid " + border +
-       ";border-radius:999px;padding:8px 14px;text-decoration:none;"
+       ".customize a{background:rgba(20,17,14,.66);"
+       "border:1px solid rgba(255,255,255,.22);"
+       "backdrop-filter:blur(10px) saturate(1.1);"
+       "border-radius:999px;padding:8px 15px;text-decoration:none;"
        "font-size:13px;display:inline-flex;gap:7px;align-items:center}"
        ".customize a:hover{outline:1px solid #ffcc00}"
        // TEAM12 widgets: تحت 900px تتكدس الإحصاء
@@ -116,8 +128,8 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        ".customize{position:static;justify-content:center;flex-wrap:wrap;max-width:100%;"
        "margin:16px auto 26px;padding:0 12px}}"
        "</style></head><body>"
-       "<div class=brand><b style='color:#ffcc00'>◆</b> ONYX "
-       "<span>RUST</span></div><div class=wrap>";
+       "<div class=brand><span dir=ltr>ONYX <span class=rust>RUST</span> "
+       "<i>◆</i></span></div><div class=wrap>";
   if (g_profile.show_clock)
     // MERGE-04: ساعة بلغة الواجهة لا لغة المتصفح، وعزل
     // اتجاه حتى لا تنعكس PM قبل الوقت في صفحة RTL.
@@ -139,7 +151,7 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        "stroke-width=2><path d='M10.5 4.3a6.2 6.2 0 1 0 .001 0'/>"
        "<path d='M15.2 15.2 20 20'/></svg>"
        "<input name=q placeholder=\"" +
-       L("ابحث أو اكتب عنوانًا", "Search or type a URL") +
+       L("ابحث أو اكتب عنوان URL", "Search or type a URL") +
        "\" autofocus></div></form><div class=grid>";
   if (g_profile.show_shortcuts) {
     // بلاطات قابلة للتحرير والحذف والسحب وإضافة جديد
@@ -207,7 +219,7 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
     }
     if (talk_visible)
       h += "<div class=customize style='inset-inline-start:20px;"
-           "inset-inline-end:auto;bottom:110px'>"
+           "inset-inline-end:auto;bottom:104px'>"
            "<a href=\"onyx://talk\">" +
            L("مكالمات Talk", "ONYX Talk") + "</a></div>";
   }
@@ -276,55 +288,62 @@ static std::string SettingsHtml() {
   bool ar = g_profile.Ar();
   std::string h = "<!doctype html><html lang=" + g_profile.lang +
       " dir=" + (ar ? "rtl" : "ltr") +
-      "><head><meta charset=utf-8><title>Settings</title><style>"
+      "><head><meta charset=utf-8><title>" +
+      (ar ? "الإعدادات" : "Settings") + "</title><style>"
       // إعدادات بشكل Brave/Chromium: تنقّل جانبي بأيقونات 20
       // (settings_menu.ts) وبطاقات أقسام ومفاتيح تبديل، بهويتنا.
       "*{box-sizing:border-box}"
-      "body{background:radial-gradient(900px 520px at 85% -10%,rgba(255,204,0,.07),transparent 60%),#0a0a0a;"
-      "color:#fff;font-family:sans-serif;margin:0}"
-      "a{color:#fff}.layout{display:flex;max-width:1040px;margin:0 auto;align-items:flex-start}"
+      "body{background:radial-gradient(820px 560px at 92% 0%,rgba(190,140,60,.14),transparent 60%),"
+      "radial-gradient(760px 620px at 0% 108%,rgba(160,116,52,.12),transparent 60%),#11100c;"
+      "color:#f3efe6;font-family:'Noto Sans Arabic','Segoe UI',sans-serif;margin:0}"
+      "a{color:#f3efe6}.layout{display:flex;max-width:1064px;margin:0 auto;align-items:flex-start;gap:32px}"
       // Brave/Chromium settings: nav 256 + content 680 (ours declared where upstream)
-      "nav{width:256px;flex:0 0 256px;padding:28px 12px;position:sticky;"
-      "top:0;height:100vh;overflow-y:auto}"
-      "nav a{display:flex;align-items:center;gap:14px;padding:10px 14px;"
-      "border-radius:999px;text-decoration:none;opacity:.85;font-size:14px;"
+      "nav{width:256px;flex:0 0 256px;padding:26px 6px;position:sticky;"
+      "top:0;height:100vh;overflow-y:auto;scrollbar-width:none}"
+      "nav::-webkit-scrollbar{display:none}"
+      "body{scrollbar-width:thin;scrollbar-color:#5d5c58 transparent}"
+      "nav a{display:flex;align-items:center;gap:12px;padding:9px 16px;min-height:40px;"
+      "border-radius:10px;text-decoration:none;color:#e9e2d2;font-size:15px;"
       "white-space:nowrap}"
-      "nav a:hover{background:#1f1f1f;opacity:1}"
+      "nav a:hover{background:rgba(255,220,170,.07)}"
+      "nav a.active{background:rgba(246,194,28,.16);color:#f6c21c;font-weight:650}"
+      "nav a.active svg{color:#f6c21c}"
       "nav a:focus-visible,.choice:focus-visible,.toggle:focus-visible{outline:2px solid #ffcc00;outline-offset:2px}"
-      "nav a svg{flex:0 0 auto;color:#a8a8a8}"
+      "nav a svg{flex:0 0 auto;color:#cfc4ab}"
       "nav a:hover svg{color:#ffcc00}"
-      "nav .sep{border-top:1px solid #262626;margin:14px 10px}"
-      "main{flex:1;min-width:0;max-width:680px;padding:28px 24px 60px}"
-      "h1{font-size:22px;font-weight:600;margin:0 0 16px}"
+      "nav .sep{border-top:1px solid rgba(246,194,28,.28);margin:12px 16px}"
+      "main{flex:1;min-width:0;max-width:680px;padding:26px 8px 60px}"
+      "h1{font-size:24px;font-weight:700;color:#f5efe2;margin:0 0 18px}"
       "h1 .gold{color:#ffcc00;font-size:13px;vertical-align:2px}"
-      "h2{font-size:15px;font-weight:600;margin:30px 0 10px;display:flex;align-items:center;gap:10px}"
+      "h2{font-size:16px;font-weight:650;color:#f5efe2;margin:26px 0 12px;display:flex;align-items:center;gap:10px}"
       "h2:after{content:'';flex:1;height:1px;background:linear-gradient(to left,rgba(255,204,0,.45),transparent)}"
       ".row{display:flex;justify-content:space-between;align-items:center;gap:16px;"
-      "padding:14px 18px;background:#141414;border:1px solid #262626;"
-      "border-bottom:0;font-size:14px;min-height:56px}"
+      "padding:8px 18px;background:rgba(33,32,27,.94);border:1px solid #3a372c;"
+      "border-bottom:1px solid #35342f;font-size:14px;min-height:52px;line-height:1.45;"
+      "box-shadow:inset 0 1px 0 rgba(255,220,170,.05)}"
       ".row>div:first-child{min-width:0;overflow-wrap:anywhere}"
       ".row>div:last-child{flex:0 1 auto;min-width:0}"
-      ".row:last-of-type{border-bottom:1px solid #262626;border-radius:0 0 16px 16px}"
-      "h2+.row{border-radius:16px 16px 0 0}"
-      ".muted{color:#a8a8a8;font-size:12.5px;margin-top:3px;line-height:1.5}"
+      ".row:last-of-type{border-radius:0 0 14px 14px}"
+      "h2+.row{border-radius:14px 14px 0 0}"
+      ".muted{color:#a79d8a;font-size:12.5px;margin-top:3px;line-height:1.5}"
       ".toggle{display:inline-flex;align-items:center;gap:9px;text-decoration:none;"
       "white-space:nowrap;font-size:13px}"
-      ".switch{width:40px;height:22px;border-radius:999px;background:#3a3a3a;"
-      "display:inline-flex;align-items:center;padding:3px;flex:0 0 auto}"
-      ".switch .knob{width:16px;height:16px;border-radius:50%;background:#a8a8a8}"
-      ".switch.on{background:#ffcc00;justify-content:flex-end}"
-      ".switch.on .knob{background:#000}"
+      ".switch{width:40px;height:20px;border-radius:999px;background:#4c4a44;"
+      "display:inline-flex;align-items:center;padding:2px;flex:0 0 auto}"
+      ".switch .knob{width:16px;height:16px;border-radius:50%;background:#d8d2c4}"
+      ".switch.on{background:#f4bc21;justify-content:flex-end}"
+      ".switch.on .knob{background:#241a0d}"
       ".choices{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}"
-      ".choice{text-decoration:none;border:1px solid #404040;border-radius:999px;"
-      "padding:6px 14px;white-space:nowrap;font-size:13px;display:inline-block}"
+      ".choice{text-decoration:none;border:1px solid #454239;border-radius:999px;"
+      "padding:6px 14px;white-space:nowrap;font-size:13px;display:inline-block;background:rgba(33,32,27,.9)}"
       ".choice:hover{border-color:#ffcc00}"
       ".choice.sel{background:#ffcc00;color:#000;border-color:#ffcc00;font-weight:700}"
       ".searchwrap{position:relative}"
       ".searchwrap svg{position:absolute;inset-inline-start:16px;top:50%;transform:translateY(-50%);color:#a8a8a8;pointer-events:none}"
-      "#q{width:100%;height:44px;border-radius:999px;border:1px solid #2c2c2c;"
-      "background:#141414;color:#fff;padding:0 46px;font-size:14px;outline:none}"
+      "#q{width:100%;height:38px;border-radius:999px;border:1px solid #3e3d38;"
+      "background:rgba(24,23,18,.9);color:#f3efe6;padding:0 46px;font-size:14px;outline:none;font-family:inherit}"
       "#q:focus{border-color:#ffcc00;box-shadow:0 0 0 3px rgba(255,204,0,.15)}"
-      ".badge{background:#ffcc00;color:#000;border-radius:6px;padding:1px 8px;font-weight:800}"
+      ".badge{background:#f6c21c;color:#1a1405;border-radius:5px;padding:1px 8px;font-weight:750}"
       ".big{font-size:24px;font-weight:800;color:#ffcc00}"
       // RTL narrow: nav becomes top chip bar, rows stack, no clipping/crowding
       "@media (max-width:820px){.layout{flex-direction:column}"
@@ -334,8 +353,8 @@ static std::string SettingsHtml() {
       "@media (max-width:560px){.row{flex-direction:column;align-items:flex-start;gap:10px}"
       ".choices{justify-content:flex-start}}"
       "</style></head><body><div class=layout><nav>"
-      "<div class=brandline style='font-weight:800;font-size:20px;padding:0 12px 18px'>"
-      "<span style='color:#ffcc00;font-size:13px'>◆</span> ONYX <span class=badge>RUST</span></div>";
+      "<div class=brandline dir=ltr style='font-weight:700;font-size:15px;letter-spacing:2.5px;padding:2px 16px 20px;text-align:start'>"
+      "ONYX <span class=badge>RUST</span> <span style='color:#f6c21c;font-size:12px'>◆</span></div>";
   struct Sec { const char* id; const char* ar; const char* en; };
   static const Sec kSecs[] = {
       {"appearance", "المظهر", "Appearance"}, {"search", "محرك البحث", "Search"},
@@ -346,32 +365,41 @@ static std::string SettingsHtml() {
   auto nav_icon = [](const char* id) {
     std::string p;
     std::string i = id;
-    if (i == "appearance") p = "<path d='M12 3.5a8.5 8.5 0 1 0 .001 0'/><path d='M12 3.5v17'/>";
+    if (i == "appearance") p = "<path d='M12 3.5a8.5 8.5 0 1 0 3 16.4c1.2-.5 1.6-1.4 1.2-2.4-.3-.9.4-1.7 1.4-1.7H19a2.5 2.5 0 0 0 2.5-2.5C21.5 7.6 17.2 3.5 12 3.5z'/><circle cx=7.5 cy=10.5 r=1.1/><circle cx=11 cy=7 r=1.1/><circle cx=15.5 cy=8.5 r=1.1/>";
     else if (i == "search") p = "<path d='M10.5 4.3a6.2 6.2 0 1 0 .001 0'/><path d='M15.2 15.2 20 20'/>";
     else if (i == "shields") p = "<path d='M12 3l7 2.5V12c0 4-3 7-7 9-4-2-7-5-7-9V5.5z'/><path d='M9 12l2.2 2.2L15.5 9.5'/>";
-    else if (i == "privacy") p = "<rect x=6 y=10.5 width=12 height=9.5 rx=2/><path d='M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5'/>";
+    else if (i == "privacy") p = "<path d='M6 10.5h12V20H6z'/><path d='M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5'/><circle cx=12 cy=15.2 r=1.2/>";
     else if (i == "startup") p = "<path d='M5 12a7 7 0 1 1 2 4.9'/><path d='M5 12V6m0 6h6'/>";
     else if (i == "downloads") p = "<path d='M12 4v11m-5-4.5L12 15l5-4.5M5 19.5h14'/>";
     else if (i == "performance") p = "<path d='M4 14a8 8 0 1 1 16 0'/><path d='M12 14l4-4'/><path d='M4 18h16'/>";
     else if (i == "languages") p = "<path d='M12 3.5a8.5 8.5 0 1 0 .001 0'/><path d='M3.5 12h17M12 3.5v17'/>";
+    else if (i == "passwords") p = "<circle cx=8 cy=15 r=4.6/><path d='M11.4 11.6 20 3M16.5 6.5 19.5 9.5M13.8 9.2 16.3 11.7'/>";
+    else if (i == "extensions") p = "<path d='M10 4h4v3a2 2 0 1 0 4 0h2v5h-3a2 2 0 1 0 0 4h3v4h-6v-3a2 2 0 1 0-4 0v3H4v-6h3a2 2 0 1 0 0-4H4V7h6z'/>";
+    else if (i == "wallet") p = "<path d='M4 7.5A2.5 2.5 0 0 1 6.5 5H18a1.5 1.5 0 0 1 1.5 1.5V8'/><path d='M4 7.5h14.5A1.5 1.5 0 0 1 20 9v8a1.5 1.5 0 0 1-1.5 1.5H6A2 2 0 0 1 4 16.5z'/><circle cx=16.6 cy=13.5 r=1.1/>";
+    else if (i == "sync") p = "<path d='M20 12a8 8 0 1 1-2.3-5.6M20 3v4h-4'/>";
+    else if (i == "accessibility") p = "<circle cx=12 cy=5 r=2/><path d='M4 9.5h16M12 9.5V15m0 0-3.5 6M12 15l3.5 6'/>";
     else if (i == "about") p = "<path d='M12 3.5a8.5 8.5 0 1 0 .001 0'/><path d='M12 11v5'/><path d='M12 8h.01'/>";
     else p = "<path d='M12 3.5a8.5 8.5 0 1 0 .001 0'/>";
     return "<svg width=20 height=20 viewBox='0 0 24 24' fill=none "
            "stroke=currentColor stroke-width=1.8>" + p + "</svg>";
   };
-  for (auto& sec : kSecs)
-    h += "<a href=\"#sec-" + std::string(sec.id) + "\">" + nav_icon(sec.id) +
+  bool first_sec = true;
+  for (auto& sec : kSecs) {
+    h += "<a" + std::string(first_sec ? " class=active" : "") +
+         " href=\"#sec-" + std::string(sec.id) + "\">" + nav_icon(sec.id) +
          L(sec.ar, sec.en) + "</a>";
+    first_sec = false;
+  }
   h += "<div class=sep></div>"
-       "<a href=\"onyx://passwords\">" + nav_icon("privacy") +
+       "<a href=\"onyx://passwords\">" + nav_icon("passwords") +
        L("كلمات المرور", "Passwords") + "</a>"
-       "<a href=\"onyx://extensions\">" + nav_icon("appearance") +
+       "<a href=\"onyx://extensions\">" + nav_icon("extensions") +
        L("الإضافات", "Extensions") + "</a>"
-       "<a href=\"onyx://wallet\">" + nav_icon("shields") +
+       "<a href=\"onyx://wallet\">" + nav_icon("wallet") +
        L("المحفظة", "Wallet") + "</a>"
-       "<a href=\"onyx://sync\">" + nav_icon("startup") +
+       "<a href=\"onyx://sync\">" + nav_icon("sync") +
        L("المزامنة", "Sync") + "</a>"
-       "<a href=\"onyx://accessibility\">" + nav_icon("languages") +
+       "<a href=\"onyx://accessibility\">" + nav_icon("accessibility") +
        L("إمكانية الوصول", "Accessibility") + "</a>";
   h += "</nav><main><h1><span class=gold>◆</span> " + L("الإعدادات", "Settings") + "</h1>"
        "<div class=searchwrap><svg width=18 height=18 viewBox='0 0 24 24' fill=none "
@@ -380,7 +408,10 @@ static std::string SettingsHtml() {
        "<input id=q placeholder=\"" + L("ابحث في الإعدادات", "Search settings") + "\"></div>"
        "<script>document.getElementById('q').addEventListener('input',function(e){"
        "var q=e.target.value.toLowerCase();document.querySelectorAll('.row').forEach(function(r){"
-       "r.style.display=r.textContent.toLowerCase().includes(q)?'':'none';});});</script>";
+       "r.style.display=r.textContent.toLowerCase().includes(q)?'':'none';});});"
+       "document.querySelectorAll('nav a').forEach(function(a){a.addEventListener('click',function(){"
+       "document.querySelectorAll('nav a').forEach(function(x){x.classList.remove('active')});"
+       "a.classList.add('active');});});</script>";
   auto row = [&](const std::string& label, const std::string& sub,
                  const std::string& control) {
     h += "<div class=row><div>" + label +

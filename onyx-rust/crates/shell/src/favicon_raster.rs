@@ -1,5 +1,6 @@
 //! ترسيم أيقونات مواقع لا يفكّها CEF Views مباشرة: SVG وICO
-//! بمداخل BMP. الناتج PNG ‏64×64 يفكّه `CefImage::AddPNG`.
+//! بمداخل BMP وGIF (أول إطار، LZW نقي) وWebP (libwebp
+//! النظامية dlopen). الناتج PNG يفكّه `CefImage::AddPNG`.
 //!
 //! الدراسة (SPEC بند 23): Brave/Chromium يرسمان SVG كاملًا
 //! بمحرك Skia ويقرآن ICO بكل صيغه؛ CEF Views عندنا لا يعرض
@@ -221,6 +222,305 @@ pub fn ico_bmp_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
         }
     }
     best.map(|(_, png)| png)
+}
+
+// ---------- GIF: أول إطار بفك LZW نقي ----------
+
+/// فك GIF (87a/89a) أول إطار صورة إلى PNG: لوحة عامة/محلية،
+/// شفافية من Graphic Control Extension، وتشابك interlace.
+/// حدود صارمة: أبعاد ≤512، وبيانات مفكوكة بقدر الإطار وحده
+/// (قنبلة فك لا تتجاوز w*h مؤشرًا). المتحرك يعرض أول إطار
+/// كما تبويب Brave الساكن؛ ما لا يفك يُرفض وتبقى بلاطة الحرف.
+#[must_use]
+pub fn gif_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 13 || !matches!(&bytes[0..6], b"GIF87a" | b"GIF89a") {
+        return None;
+    }
+    let screen_w = usize::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+    let screen_h = usize::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+    if screen_w == 0 || screen_h == 0 || screen_w > 512 || screen_h > 512 {
+        return None;
+    }
+    let packed = bytes[10];
+    let mut pos = 13usize;
+    let read_palette = |bytes: &[u8], pos: &mut usize, size_code: u8| -> Option<Vec<[u8; 3]>> {
+        let n = 1usize << (usize::from(size_code) + 1);
+        if *pos + n * 3 > bytes.len() {
+            return None;
+        }
+        let pal: Vec<[u8; 3]> = (0..n)
+            .map(|i| {
+                [
+                    bytes[*pos + i * 3],
+                    bytes[*pos + i * 3 + 1],
+                    bytes[*pos + i * 3 + 2],
+                ]
+            })
+            .collect();
+        *pos += n * 3;
+        Some(pal)
+    };
+    let global_pal = if packed & 0x80 != 0 {
+        Some(read_palette(bytes, &mut pos, packed & 0x07)?)
+    } else {
+        None
+    };
+    let mut transparent: Option<u8> = None;
+    loop {
+        match *bytes.get(pos)? {
+            0x3b => return None, // trailer بلا صورة
+            0x21 => {
+                // امتداد: تسمية ثم كتل فرعية؛ GCE يحمل الشفافية.
+                let label = *bytes.get(pos + 1)?;
+                pos += 2;
+                if label == 0xf9 {
+                    let block_len = usize::from(*bytes.get(pos)?);
+                    if block_len >= 4 && pos + 1 + block_len <= bytes.len() {
+                        let flags = bytes[pos + 1];
+                        if flags & 1 != 0 {
+                            transparent = Some(bytes[pos + 4]);
+                        }
+                    }
+                }
+                loop {
+                    let n = usize::from(*bytes.get(pos)?);
+                    pos += 1;
+                    if n == 0 {
+                        break;
+                    }
+                    pos = pos.checked_add(n)?;
+                    if pos > bytes.len() {
+                        return None;
+                    }
+                }
+            }
+            0x2c => {
+                // واصف صورة: x,y,w,h,packed
+                if pos + 10 > bytes.len() {
+                    return None;
+                }
+                let left = usize::from(u16::from_le_bytes([bytes[pos + 1], bytes[pos + 2]]));
+                let top = usize::from(u16::from_le_bytes([bytes[pos + 3], bytes[pos + 4]]));
+                let w = usize::from(u16::from_le_bytes([bytes[pos + 5], bytes[pos + 6]]));
+                let h = usize::from(u16::from_le_bytes([bytes[pos + 7], bytes[pos + 8]]));
+                let ipacked = bytes[pos + 9];
+                pos += 10;
+                if w == 0
+                    || h == 0
+                    || w > 512
+                    || h > 512
+                    || left + w > screen_w.max(w)
+                    || top + h > screen_h.max(h)
+                {
+                    return None;
+                }
+                let pal = if ipacked & 0x80 != 0 {
+                    read_palette(bytes, &mut pos, ipacked & 0x07)?
+                } else {
+                    global_pal.clone()?
+                };
+                let interlaced = ipacked & 0x40 != 0;
+                let min_code = *bytes.get(pos)?;
+                pos += 1;
+                if !(2..=8).contains(&min_code) {
+                    return None;
+                }
+                // جمع كتل البيانات الفرعية.
+                let mut data = Vec::new();
+                loop {
+                    let n = usize::from(*bytes.get(pos)?);
+                    pos += 1;
+                    if n == 0 {
+                        break;
+                    }
+                    if pos + n > bytes.len() {
+                        return None;
+                    }
+                    data.extend_from_slice(&bytes[pos..pos + n]);
+                    pos += n;
+                }
+                let indices = gif_lzw_decode(&data, min_code, w * h)?;
+                // ترتيب صفوف التشابك: 0,8,.. ثم 4,12.. ثم 2,6.. ثم فردي.
+                let row_order: Vec<usize> = if interlaced {
+                    let mut v = Vec::with_capacity(h);
+                    for (start, step) in [(0, 8), (4, 8), (2, 4), (1, 2)] {
+                        let mut y = start;
+                        while y < h {
+                            v.push(y);
+                            y += step;
+                        }
+                    }
+                    v
+                } else {
+                    (0..h).collect()
+                };
+                let mut rgba = vec![0u8; screen_w * screen_h * 4];
+                for (src_row, &dst_row) in row_order.iter().enumerate() {
+                    for x in 0..w {
+                        let idx = indices[src_row * w + x];
+                        let d = ((top + dst_row) * screen_w + left + x) * 4;
+                        if Some(idx) == transparent {
+                            rgba[d + 3] = 0;
+                        } else {
+                            let c = pal.get(usize::from(idx))?;
+                            rgba[d..d + 3].copy_from_slice(c);
+                            rgba[d + 3] = 255;
+                        }
+                    }
+                }
+                return encode_png_rgba(screen_w as u32, screen_h as u32, &rgba);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn gif_lzw_decode(data: &[u8], min_code: u8, expected: usize) -> Option<Vec<u8>> {
+    let clear = 1u16 << min_code;
+    let eoi = clear + 1;
+    let mut table: Vec<Vec<u8>> = Vec::new();
+    let mut code_size = min_code + 1;
+    let reset = |table: &mut Vec<Vec<u8>>| {
+        table.clear();
+        for i in 0..clear {
+            table.push(vec![i as u8]);
+        }
+        table.push(Vec::new()); // clear
+        table.push(Vec::new()); // eoi
+    };
+    reset(&mut table);
+    let mut bit_pos = 0usize;
+    let read_code = |bit_pos: &mut usize, size: u8| -> Option<u16> {
+        let mut val = 0u32;
+        for i in 0..size {
+            let byte = *data.get((*bit_pos + usize::from(i)) / 8)?;
+            let bit = (byte >> ((*bit_pos + usize::from(i)) % 8)) & 1;
+            val |= u32::from(bit) << i;
+        }
+        *bit_pos += usize::from(size);
+        u16::try_from(val).ok()
+    };
+    let mut out: Vec<u8> = Vec::with_capacity(expected);
+    let mut prev: Option<Vec<u8>> = None;
+    loop {
+        let code = read_code(&mut bit_pos, code_size)?;
+        if code == clear {
+            reset(&mut table);
+            code_size = min_code + 1;
+            prev = None;
+            continue;
+        }
+        if code == eoi {
+            break;
+        }
+        let entry: Vec<u8> = if let Some(e) = table.get(usize::from(code)) {
+            if e.is_empty() {
+                return None;
+            }
+            e.clone()
+        } else if usize::from(code) == table.len() {
+            let p = prev.as_ref()?;
+            let mut e = p.clone();
+            e.push(p[0]);
+            e
+        } else {
+            return None;
+        };
+        out.extend_from_slice(&entry);
+        if out.len() > expected {
+            return None;
+        }
+        if let Some(p) = &prev {
+            let mut new_entry = p.clone();
+            new_entry.push(entry[0]);
+            table.push(new_entry);
+            // نمو عرض الكود عند بلوغ حد القوة التالية، بسقف 12.
+            if table.len() == (1usize << code_size) && code_size < 12 {
+                code_size += 1;
+            }
+            if table.len() > 4096 {
+                return None;
+            }
+        }
+        prev = Some(entry);
+        if out.len() == expected {
+            break;
+        }
+    }
+    (out.len() == expected).then_some(out)
+}
+
+// ---------- WebP: مفكك نظام libwebp عند توفره ----------
+
+/// فك WebP (فقدي VP8 وعديم فقد VP8L وألفا) إلى PNG عبر
+/// مكتبة libwebp النظامية نفسها التي يستعملها Chromium،
+/// تُفتح dlopen وقت الحاجة فلا اعتماد ربط ثابت. أبعاد
+/// ≤512 تُفحص بـWebPGetInfo قبل أي فك. على غير Unix أو
+/// غياب المكتبة: None صريح وتبقى بلاطة الحرف (بوابة
+/// Windows/WebView2 يفكها المحرك هناك أصلًا).
+#[cfg(unix)]
+#[must_use]
+// unsafe محصور في dlopen/dlsym ونداءات libwebp الثلاثة
+// أدناه بمدخلات محددة الطول وأبعاد مفحوصة قبل الفك.
+#[allow(unsafe_code)]
+pub fn webp_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::ffi::{c_char, c_int, c_void};
+    if bytes.len() < 21 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return None;
+    }
+    extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+    const RTLD_NOW: c_int = 2;
+    // مقبض واحد لكل عملية؛ libwebp آمنة للخيوط بعد الفتح.
+    static HANDLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let handle = *HANDLE.get_or_init(|| {
+        for name in [b"libwebp.so.7\0".as_slice(), b"libwebp.so\0".as_slice()] {
+            let h = unsafe { dlopen(name.as_ptr().cast::<c_char>(), RTLD_NOW) };
+            if !h.is_null() {
+                return h as usize;
+            }
+        }
+        0
+    });
+    if handle == 0 {
+        return None;
+    }
+    let sym = |name: &[u8]| -> Option<*mut c_void> {
+        let p = unsafe { dlsym(handle as *mut c_void, name.as_ptr().cast::<c_char>()) };
+        (!p.is_null()).then_some(p)
+    };
+    type GetInfo = unsafe extern "C" fn(*const u8, usize, *mut c_int, *mut c_int) -> c_int;
+    type DecodeRgba = unsafe extern "C" fn(*const u8, usize, *mut c_int, *mut c_int) -> *mut u8;
+    type Free = unsafe extern "C" fn(*mut c_void);
+    let get_info: GetInfo = unsafe { std::mem::transmute(sym(b"WebPGetInfo\0")?) };
+    let decode: DecodeRgba = unsafe { std::mem::transmute(sym(b"WebPDecodeRGBA\0")?) };
+    let free: Free = unsafe { std::mem::transmute(sym(b"WebPFree\0")?) };
+    let (mut w, mut h) = (0 as c_int, 0 as c_int);
+    if unsafe { get_info(bytes.as_ptr(), bytes.len(), &mut w, &mut h) } == 0
+        || !(1..=512).contains(&w)
+        || !(1..=512).contains(&h)
+    {
+        return None;
+    }
+    let (mut dw, mut dh) = (0 as c_int, 0 as c_int);
+    let ptr = unsafe { decode(bytes.as_ptr(), bytes.len(), &mut dw, &mut dh) };
+    if ptr.is_null() || dw != w || dh != h {
+        if !ptr.is_null() {
+            unsafe { free(ptr.cast::<c_void>()) };
+        }
+        return None;
+    }
+    let rgba = unsafe { std::slice::from_raw_parts(ptr, (w * h * 4) as usize) }.to_vec();
+    unsafe { free(ptr.cast::<c_void>()) };
+    encode_png_rgba(w as u32, h as u32, &rgba)
+}
+
+#[cfg(not(unix))]
+#[must_use]
+pub fn webp_to_png(_bytes: &[u8]) -> Option<Vec<u8>> {
+    None
 }
 
 // ---------- SVG: مجموعة فرعية مرسومة فعلًا ----------
@@ -1686,6 +1986,61 @@ mod tests {
         assert_eq!(png_pixel(&png, 0, 1), [0, 0, 255, 255]);
         assert_eq!(png_pixel(&png, 1, 1)[3], 0);
         assert!(ico_bmp_to_png(b"not ico").is_none());
+    }
+
+    fn hex_bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn gif_first_frame_and_transparency_decode() {
+        // 4×4 رقعة ماجنتا/أزرق مولدة بـPIL محليًا.
+        let gif = hex_bytes(
+            "47494638376104000400810000ff00ff0000ff0000000000002c000000000400040000080c000104103870a04082070302003b",
+        );
+        let png = gif_to_png(&gif).unwrap();
+        assert_eq!(png_pixel(&png, 0, 0), [255, 0, 255, 255]);
+        assert_eq!(png_pixel(&png, 1, 0), [0, 0, 255, 255]);
+        assert_eq!(png_pixel(&png, 0, 1), [0, 0, 255, 255]);
+        // 8×8 أخضر بصف علوي شفاف (GCE).
+        let gif_tr = hex_bytes(
+            "4749463839610800080081000000000000ff0000000000000021f90401000000002c00000000080008000008140001081c283080c18308132a5cc8b0a1c3000101003b",
+        );
+        let png = gif_to_png(&gif_tr).unwrap();
+        assert_eq!(png_pixel(&png, 0, 0)[3], 0);
+        assert_eq!(png_pixel(&png, 0, 1), [0, 255, 0, 255]);
+        assert!(gif_to_png(b"GIF89a truncated").is_none());
+        assert!(gif_to_png(b"not gif at all......").is_none());
+    }
+
+    #[test]
+    fn webp_lossy_and_lossless_decode_or_explicit_none() {
+        // 4×4 سماوي فقدي وعديم فقد مولدان بـPIL محليًا.
+        let lossy = hex_bytes(
+            "52494646400000005745425056503820340000001002009d012a0400040000c01225a00274ba01f801f80003c800fee9221ffbc679d05cdfd8bbffc5b9fe2dcff16e7ff8d0400000",
+        );
+        let lossless =
+            hex_bytes("524946461c000000574542505650384c100000002f03c000000750e42877ff0311d1ff00");
+        // على Unix بمكتبة libwebp يجب أن يفك الاثنان فعلًا؛
+        // غيابها None صريح لا نجاح متنكر.
+        #[cfg(unix)]
+        {
+            let png = webp_to_png(&lossy).expect("libwebp lossy");
+            let px = png_pixel(&png, 1, 1);
+            assert!(px[0] < 90 && px[1] > 150 && px[2] > 170, "{px:?}");
+            let png = webp_to_png(&lossless).expect("libwebp lossless");
+            assert_eq!(png_pixel(&png, 1, 1), [0, 200, 220, 255]);
+        }
+        #[cfg(not(unix))]
+        {
+            assert!(webp_to_png(&lossy).is_none());
+            assert!(webp_to_png(&lossless).is_none());
+        }
+        assert!(webp_to_png(b"RIFFxxxxWEBPgarbage!!").is_none());
+        assert!(webp_to_png(b"not webp").is_none());
     }
 
     #[test]

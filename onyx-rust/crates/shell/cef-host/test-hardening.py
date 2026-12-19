@@ -3,8 +3,9 @@
 
 يتحقق: favicon حقيقي PNG وICO-PNG يُجلب ويُخزن 0600 في
 مجلد البيانات ويُعاد من المخزن بلا جلب، خاصة لا تكتب في
-بروفايل العادية، حبة تبويب نشط بيضاء فعلًا في اللقطة
-(بكسلات)، تعليق يحترم نموذجًا غير محفوظ مقاسًا من العارض.
+بروفايل العادية، حافتا تبويب نشط بلون kChromeHover
+الفعلي #55482c في اللقطة (بكسلات دقيقة)، تعليق يحترم
+نموذجًا غير محفوظ مقاسًا من العارض.
 لا جهاز عبد الله، لا مفاتيح/أموال، لا ادعاء توأم.
 """
 import glob
@@ -149,6 +150,24 @@ def count_pixels(path, pred, y_max=60, y_min=0):
     return n
 
 
+def exact_color_columns(path, rgb, y_max=36):
+    """أعمدة لون دقيق في الشريط: [(x, count, y_min, y_max)]."""
+    if not os.path.exists(path):
+        return []
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", path, "-f", "rawvideo",
+         "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+    w = 1280
+    cols = {}
+    for y in range(min(y_max, len(raw) // (w * 3))):
+        row = raw[y * w * 3:(y + 1) * w * 3]
+        for x in range(w):
+            if tuple(row[x * 3:x * 3 + 3]) == rgb:
+                cols.setdefault(x, []).append(y)
+    return [(x, len(ys), min(ys), max(ys))
+            for x, ys in sorted(cols.items())]
+
+
 def main():
     global PORT
     results = []
@@ -171,7 +190,7 @@ def main():
         with open(os.path.join(PROFILE, "profile.txt"), "w") as f:
             f.write("version=1\nlanguage=ar\n")
 
-        # 1) favicon PNG حقيقي + حبة نشط بيضاء في اللقطة.
+        # 1) favicon PNG حقيقي + حافتا نشط kChromeHover في اللقطة.
         GETS.clear()
         out = run_host(display, ["--url=http://127.0.0.1:%d/red" % PORT],
                        hold=14, shot="01-favicon-pill-ar.png")
@@ -188,19 +207,29 @@ def main():
                 check("favicon stored bytes are png",
                       f.read(8) == b"\x89PNG\r\n\x1a\n")
         shot = os.path.join(SHOTS, "01-favicon-pill-ar.png")
-        # CLOSE-05: حافة النشط في صفوفها الضيقة وحدها
-        # (أسفل حبة التبويب)، لا أبيض الشريط كله؛ والشريط
-        # نفسه داكن في أغلبه (CLOSE-02).
-        # هوية ONYX الداكنة (بنود 32-33): شريط حافة
-        # التبويب النشط أصفر لا أبيض؛ الفحص القديم
-        # الأبيض متقادم عن الواجهة المعتمدة (SUSP-10).
-        white = count_pixels(shot, lambda r, g, b: r > 200 and g > 150 and b < 90,
-                             y_min=26, y_max=42)
+        # CLOSE-05/TEAM20: حافة النشط ليست شريطًا أصفر
+        # ساطعًا بعد الآن؛ الهوية الحالية (بنود 32-33)
+        # عمودان جانبيان 1x24 بلون kChromeHover الدقيق
+        # #55482c في stage7_host.cc (مقاس فعليًا على
+        # بصمة VIS2: عمودان، كلٌّ 24 بكسلًا متصلة في
+        # نفس الصفوف، مجموع 48). الفحص أضيق من القديم:
+        # لون دقيق + بنية العمودين + غياب الأصفر الساطع
+        # المتقادم من الشريط كله، لا مدى واسع لأي أصفر.
+        edge_cols = exact_color_columns(shot, (0x55, 0x48, 0x2C), y_max=36)
+        bright_yellow = count_pixels(
+            shot, lambda r, g, b: r > 200 and g > 150 and b < 90, y_max=36)
         dark = count_pixels(shot, lambda r, g, b: r < 60 and g < 60 and b < 60,
                             y_max=30)
         red = count_pixels(shot, lambda r, g, b: r > 200 and g < 80 and b < 80)
-        check("active tab yellow edge bar pixels in strip",
-              100 < white < 4000, "white=%d" % white)
+        check("active tab kChromeHover edge bars exact #55482c "
+              "2x(1x24) in strip",
+              len(edge_cols) == 2
+              and all(n == 24 and y1 - y0 == 23
+                      for _, n, y0, y1 in edge_cols)
+              and edge_cols[0][2:] == edge_cols[1][2:]
+              and edge_cols[1][0] - edge_cols[0][0] > 100
+              and bright_yellow == 0,
+              "cols=%s bright_yellow=%d" % (edge_cols, bright_yellow))
         # أزرار CEF النصية بيضاء قسرًا؛ التباين المقاس هو
         # نص/أيقونات داكنة كثيرة عليها لا باهتة (CLOSE-02).
         check("tab strip dark text contrast (CLOSE-02)", dark > 800,

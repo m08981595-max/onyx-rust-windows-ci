@@ -173,7 +173,7 @@ inline std::string SerializeSiteShields(const SiteShields& s) {
 struct Profile {
   std::string lang = "ar";
   std::string search_engine = "onyx";
-  bool bookmarks_bar = true;
+  bool bookmarks_bar = false;  // TEAM19: كالصورة المعتمدة وChrome/Brave افتراضيًا؛ يُفعَّل من الإعدادات/القائمة
   bool show_stats = true;
   bool show_clock = true;
   int background_index = 0;

@@ -105,13 +105,13 @@ def main():
             return sum(1 for y in range(y0, y1) for x in range(x0, x1)
                        if near(im.getpixel((x, y)), target, tol))
 
-        # سطح اللوحة الدافئ #26231e يهيمن داخل حدها،
+        # سطح اللوحة الدافئ #332b22 (TEAM19) يهيمن داخل حدها،
         # وحدها #5a5042 وفواصلها #4d4234 حاضرة.
-        bg = count_near(14, 89, 390, 654, (0x26, 0x23, 0x1e))
+        bg = count_near(14, 89, 390, 654, (0x33, 0x2b, 0x22))
         border = count_near(12, 87, 392, 656, (0x5a, 0x50, 0x42), 22)
         sep = count_near(14, 89, 390, 654, (0x4d, 0x42, 0x34), 22)
         print("panel px bg/border/sep:", bg, border, sep)
-        check("warm panel surface #26231e dominant", bg > 120000, bg)
+        check("warm panel surface #332b22 dominant", bg > 120000, bg)
         check("warm border present", border > 800, border)
         check("row separators present", sep > 3000, sep)
         # ذهبي الموقع/العداد في أعلى اللوحة، وكريمي

@@ -354,9 +354,10 @@ pub fn drag_insert_index(centers: &[i32], pointer_x: i32, rtl: bool) -> usize {
 /// اختيار رابط أيقونة موقع من قائمة المحرك
 /// (`OnFaviconURLChange`): PNG/JPEG أولًا لأن CEF Views
 /// يفكّهما (`CefImage::AddPNG/AddJPEG`)، ثم ICO (PNG مضمّن
-/// أو BMP يُفك)، ثم SVG (يُرسم عندنا إلى PNG). GIF/WebP
-/// بلا مفكك فيُرجع None ليطلب المضيف `/favicon.ico`.
-/// http/https وdata:image/png|jpeg|svg فقط، بلا userinfo.
+/// أو BMP يُفك)، ثم SVG (يُرسم عندنا إلى PNG)، ثم GIF
+/// (أول إطار LZW نقي) وWebP (libwebp النظامية dlopen).
+/// http/https وdata:image/png|jpeg|svg|gif|webp فقط،
+/// بلا userinfo.
 #[must_use]
 pub fn choose_favicon_url(urls: &[String]) -> Option<String> {
     fn rank(u: &str) -> Option<u8> {
@@ -366,6 +367,9 @@ pub fn choose_favicon_url(urls: &[String]) -> Option<String> {
         }
         if lower.starts_with("data:image/svg") {
             return Some(3);
+        }
+        if lower.starts_with("data:image/gif") || lower.starts_with("data:image/webp") {
+            return Some(4);
         }
         if !(lower.starts_with("http://") || lower.starts_with("https://")) {
             return None;
@@ -385,9 +389,9 @@ pub fn choose_favicon_url(urls: &[String]) -> Option<String> {
         } else if path.ends_with(".svg") {
             Some(3) // يُرسم عندنا (favicon_raster) إلى PNG
         } else if path.ends_with(".gif") || path.ends_with(".webp") {
-            None // لا مفكك عندنا؛ المضيف يجرب /favicon.ico
+            Some(4) // يُفك عندنا (favicon_raster) إلى PNG
         } else {
-            Some(4) // بلا امتداد: قد يكون PNG فعليًا، يُفحص بالبايتات
+            Some(5) // بلا امتداد: قد يكون PNG فعليًا، يُفحص بالبايتات
         }
     }
     urls.iter()
@@ -493,6 +497,13 @@ pub fn normalize_favicon(bytes: &[u8]) -> Option<Vec<u8>> {
         let (w, h) = jpeg_dimensions(bytes)?;
         return (w >= 1 && h >= 1 && w <= 512 && h <= 512).then(|| bytes.to_vec());
     }
+    // GIF/WebP: يُفكان إلى PNG (أول إطار / libwebp).
+    if matches!(&bytes[0..6.min(bytes.len())], b"GIF87a" | b"GIF89a") {
+        return crate::favicon_raster::gif_to_png(bytes);
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return crate::favicon_raster::webp_to_png(bytes);
+    }
     // SVG نصي: يُرسم إلى PNG 64×64 بمجموعتنا الفرعية
     // الصريحة؛ ما خارجها None وبلاطة الحرف تبقى.
     {
@@ -559,7 +570,9 @@ pub fn normalize_favicon_data_url(url: &str) -> Option<Vec<u8>> {
         return normalize_favicon(&bytes);
     }
     if !(lower.starts_with("data:image/png;base64,")
-        || lower.starts_with("data:image/jpeg;base64,"))
+        || lower.starts_with("data:image/jpeg;base64,")
+        || lower.starts_with("data:image/gif;base64,")
+        || lower.starts_with("data:image/webp;base64,"))
     {
         return None;
     }
@@ -1311,7 +1324,23 @@ mod tests {
             choose_favicon_url(&["https://x.example/i.svg".into()]).unwrap(),
             "https://x.example/i.svg"
         );
-        assert!(choose_favicon_url(&["https://x.example/i.gif".into()]).is_none());
+        assert_eq!(
+            choose_favicon_url(&["https://x.example/i.gif".into()]).unwrap(),
+            "https://x.example/i.gif"
+        );
+        assert_eq!(
+            choose_favicon_url(&["https://x.example/i.webp".into()]).unwrap(),
+            "https://x.example/i.webp"
+        );
+        // PNG ما زال أولًا على GIF/WebP عند اجتماعهما.
+        assert_eq!(
+            choose_favicon_url(&[
+                "https://x.example/i.webp".into(),
+                "https://x.example/i.png".into()
+            ])
+            .unwrap(),
+            "https://x.example/i.png"
+        );
         assert!(choose_favicon_url(&["javascript:alert(1)".into()]).is_none());
         assert!(choose_favicon_url(&["https://user@x.example/i.png".into()]).is_none());
         assert_eq!(

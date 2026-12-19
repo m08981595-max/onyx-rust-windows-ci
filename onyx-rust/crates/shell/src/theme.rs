@@ -105,7 +105,7 @@ pub const IDENTITY_CHIP_TEXT: Rgb = TAB_ACTIVE_TEXT;
 /// فواصل صفوف بعرض اللوحة وحد دافئ خافت، ومفتاح
 /// تشغيل أبيض ممتلئ بمقبض داكن كما الصورة حرفيًا
 /// (لا ذهبي الإعدادات) وإيقاف إطار كريمي بمقبض فاتح.
-pub const SHIELDS_BG: Rgb = Rgb(0x26, 0x23, 0x1e);
+pub const SHIELDS_BG: Rgb = Rgb(0x33, 0x2b, 0x22);
 pub const SHIELDS_BORDER: Rgb = Rgb(0x5a, 0x50, 0x42);
 pub const SHIELDS_SEPARATOR: Rgb = Rgb(0x4d, 0x42, 0x34);
 pub const SHIELDS_TEXT: Rgb = Rgb(0xf2, 0xea, 0xd8);
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(OMNIBOX_BG.css(), "#2d2711");
         assert_eq!(IDENTITY_CHIP_BG, TOOLBAR_BG);
         // TEAM18-SHIELDS عينات لوحة الصورة بالحرف:
-        assert_eq!(SHIELDS_BG.css(), "#26231e");
+        assert_eq!(SHIELDS_BG.css(), "#332b22");
         assert_eq!(SHIELDS_BORDER.css(), "#5a5042");
         assert_eq!(SHIELDS_SEPARATOR.css(), "#4d4234");
         assert_eq!(SHIELDS_TEXT.css(), "#f2ead8");

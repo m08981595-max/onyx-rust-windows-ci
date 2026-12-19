@@ -48,6 +48,7 @@
 #include <unistd.h>
 #include <dlfcn.h>
 #include "sandbox_gate.h"
+#include "ntp_background.h"  // TEAM19: خلفية NTP + زجاج السكة
 #include "stage23_core.h"
 // حدود المحرك Rust فعليًا (R-01): قرار/حقن/عدّاد/عنوان من
 // crates/shell/src/ffi.rs خلف EngineBoundary.
@@ -265,7 +266,7 @@ constexpr int kVerticalTabsWidth = 220;  // brave_tab_prefs.cc
 constexpr int kSidebarWidth = 42;
 constexpr int kSidebarEdge = 1;
 constexpr int kSidebarButton = 32;
-constexpr int kSidebarIcon = 24;
+constexpr int kSidebarIcon = 20;  // TEAM19: رسم أرق كما الصورة
 constexpr int kToolbarIcon = 20;         // layout_constants.cc
 constexpr int kTabIcon = 16;
 }  // namespace layout
@@ -288,7 +289,21 @@ constexpr cef_color_t kTabActive = CefColorSetARGB(255, 242, 242, 242);
 constexpr cef_color_t kStrip = CefColorSetARGB(255, 0x26, 0x1f, 0x0c);
 constexpr cef_color_t kToolbar = CefColorSetARGB(255, 0x46, 0x3a, 0x20);
 constexpr cef_color_t kPill = CefColorSetARGB(255, 0x2d, 0x27, 0x11);
-constexpr cef_color_t kPillBorder = CefColorSetARGB(255, 0x57, 0x4a, 0x2a);
+// TEAM20: حد الحبة في المعتمدة خافت (~#453a22 عند
+// الحافة العلوية) لا #574a2a الفاتح الذي رسم خطًا صريحًا.
+constexpr cef_color_t kPillBorder = CefColorSetARGB(255, 0x45, 0x3a, 0x22);
+// TEAM20: مرور أزرار الكروم: مستطيل مدوّر أفتح درجة
+// واحدة داخل الزر (نعومة Chrome) لا مربع ثيم كامل.
+constexpr cef_color_t kChromeHover = CefColorSetARGB(255, 0x55, 0x48, 0x2c);
+constexpr cef_color_t kStripHover = CefColorSetARGB(255, 0x33, 0x2a, 0x12);
+constexpr cef_color_t kCreamDisabled = CefColorSetARGB(255, 0x8a, 0x7c, 0x5c);
+// TEAM20 mix: أزرار CEF ترسم لون ثيم واحدًا حول صورها
+// (حواف 6px) وعنوان التبويب بلا صورة (النص يختفي معها
+// مقاسًا)، فلا لون يطابق الشريط والتولبار معًا. الوسيط
+// #342a16 مقاس بمسح MAE على بكسلات الحواف/العنوان
+// (أفضل مرآة) فيذوب على السطحين بدل مستطيلات صريحة:
+// نعومة/تلامس الصورة على أشكال Brave/ONYX.
+constexpr cef_color_t kButtonBg = CefColorSetARGB(255, 0x34, 0x2a, 0x16);
 constexpr cef_color_t kCream = CefColorSetARGB(255, 0xe8, 0xdd, 0xbf);
 constexpr cef_color_t kCreamMuted = CefColorSetARGB(255, 0xb8, 0xab, 0x8c);
 // TEAM18-SIDEBAR: سكة الصورة شبه شفافة فوق الخلفية
@@ -302,7 +317,7 @@ constexpr cef_color_t kSidebarEdge = CefColorSetARGB(255, 0x4c, 0x41, 0x30);
 // (مرآة theme.rs SHIELDS_*): زجاج داكن دافئ فوق
 // صورة، أساسه الصلب عينة أعلاه #26231e، حد وفواصل
 // دافئة خافتة، نص كريمي وثانويه، وعداد/موقع ذهبي.
-constexpr cef_color_t kShieldsBg = CefColorSetARGB(255, 0x26, 0x23, 0x1e);
+constexpr cef_color_t kShieldsBg = CefColorSetARGB(255, 0x33, 0x2b, 0x22);  // TEAM19 نحو متوسط المعتمدة
 constexpr cef_color_t kShieldsBorder = CefColorSetARGB(255, 0x5a, 0x50, 0x42);
 constexpr cef_color_t kShieldsSep = CefColorSetARGB(255, 0x4d, 0x42, 0x34);
 constexpr cef_color_t kShieldsText = CefColorSetARGB(255, 0xf2, 0xea, 0xd8);
@@ -329,15 +344,22 @@ enum Kind {
   // TEAM18-SIDEBAR: صفحات متراكبة/تنزيل بصينية/ترس
   // كما أيقونات سكة الصورة المعتمدة حرفيًا.
   kPages, kTrayDownload, kGear,
+  // TEAM20: قائمة ⋮ عمودية كما المعتمدة لا ☰.
+  kMenuDots,
 };
 struct Canvas {
   int n;                 // الحجم بالبكسل (مربع)
+  int w, h;              // TEAM20: أبعاد فعلية لصور أزرار مستطيلة
   std::vector<uint8_t> px;  // RGBA مستقيم الألفا
-  explicit Canvas(int size) : n(size), px(size * size * 4, 0) {}
+  explicit Canvas(int size)
+      : n(size), w(size), h(size), px(size * size * 4, 0) {}
+  Canvas(int width, int height)
+      : n(std::max(width, height)), w(width), h(height),
+        px(width * height * 4, 0) {}
   void Blend(int x, int y, uint8_t r, uint8_t g, uint8_t b, float a) {
-    if (x < 0 || y < 0 || x >= n || y >= n || a <= 0) return;
+    if (x < 0 || y < 0 || x >= w || y >= h || a <= 0) return;
     a = std::min(1.0f, a);
-    uint8_t* p = &px[(y * n + x) * 4];
+    uint8_t* p = &px[(y * w + x) * 4];
     float old_a = p[3] / 255.0f;
     float out_a = a + old_a * (1 - a);
     if (out_a <= 0) return;
@@ -415,8 +437,8 @@ struct Pen {
       return;
     }
     float s = scale();
-    for (int y = 0; y < c.n; ++y)
-      for (int x = 0; x < c.n; ++x) {
+    for (int y = 0; y < c.h; ++y)
+      for (int x = 0; x < c.w; ++x) {
         float px = (x + 0.5f - ox) / s, py = (y + 0.5f - oy) / s;
         bool inside = false;
         for (size_t i = 0, j = pts.size() - 1; i < pts.size(); j = i++) {
@@ -432,8 +454,8 @@ struct Pen {
   void RoundRect(float x0, float y0, float x1, float y1, float rad, bool fill,
                  float w = 2.0f) {
     float s = scale();
-    for (int y = 0; y < c.n; ++y)
-      for (int x = 0; x < c.n; ++x) {
+    for (int y = 0; y < c.h; ++y)
+      for (int x = 0; x < c.w; ++x) {
         float px = (x + 0.5f - ox) / s, py = (y + 0.5f - oy) / s;
         float qx = std::clamp(px, x0 + rad, x1 - rad);
         float qy = std::clamp(py, y0 + rad, y1 - rad);
@@ -456,16 +478,85 @@ struct Pen {
   }
 };
 
+// TEAM19: زجاج السكة — عيّنة ثنائية الخطية من شريط
+// الصورة اليسرى المموّه المغطى بزجاج داكن دافئ
+// (ntp_background.h من assets/make-ntp-background.py).
+// y0/rail_h موضع الشريحة داخل السكة، وx_off إزاحتها
+// الأفقية داخل 42px، فتتصل الصورة تحت السكة بلا قطع
+// كما شفافية الصورة المعتمدة (لا لون صلب #282118).
+inline void FillSidebarGlass(std::vector<uint8_t>& px, int w, int h,
+                             int y0, int rail_h, int x_off) {
+  for (int y = 0; y < h; ++y) {
+    float fy = rail_h > 1
+                   ? static_cast<float>(y0 + y) / (rail_h - 1) *
+                         (kSidebarGlassH - 1)
+                   : 0.0f;
+    int sy = std::clamp(static_cast<int>(fy), 0, kSidebarGlassH - 2);
+    float ty = std::clamp(fy - sy, 0.0f, 1.0f);
+    for (int x = 0; x < w; ++x) {
+      int sx = std::clamp(x_off + x, 0, kSidebarGlassW - 2);
+      float tx = 0.0f;
+      const uint8_t* a =
+          &kSidebarGlassRgb[(sy * kSidebarGlassW + sx) * 3];
+      const uint8_t* b =
+          &kSidebarGlassRgb[((sy + 1) * kSidebarGlassW + sx) * 3];
+      uint8_t* out = &px[(y * w + x) * 4];
+      for (int c = 0; c < 3; ++c)
+        out[c] = static_cast<uint8_t>(a[c] * (1 - ty) + b[c] * ty +
+                                      tx * 0);
+      out[3] = 255;
+    }
+  }
+}
+inline CefRefPtr<CefImage> SidebarGlassImage(int w, int h, int y0,
+                                             int rail_h, int x_off,
+                                             bool sep_line = false) {
+  std::vector<uint8_t> px(w * h * 4, 0);
+  FillSidebarGlass(px, w, h, y0, rail_h, x_off);
+  if (sep_line) {
+    // فاصل الصورة: خط 26x1 متمركز بلون بني خافت.
+    int x0 = (w - 26) / 2;
+    for (int x = x0; x < x0 + 26 && x < w; ++x) {
+      uint8_t* out = &px[x * 4];
+      out[0] = 0x8a; out[1] = 0x76; out[2] = 0x55; out[3] = 255;
+    }
+  }
+  auto image = CefImage::CreateImage();
+  image->AddBitmap(1.0f, w, h, CEF_COLOR_TYPE_RGBA_8888,
+                   CEF_ALPHA_TYPE_POSTMULTIPLIED, px.data(), px.size());
+  return image;
+}
+
+inline void DrawGlyph(Canvas& canvas, Pen& pen, Kind kind);
 inline CefRefPtr<CefImage> Make(Kind kind, int size, cef_color_t color,
-                                cef_color_t bg = 0, int glyph = 0) {
-  static std::map<std::tuple<int, int, uint32_t>, CefRefPtr<CefImage>> cache;
-  auto key = std::make_tuple(static_cast<int>(kind), size,
-                             static_cast<uint32_t>(color) ^
-                                 (static_cast<uint32_t>(bg) << 1) ^
-                                 static_cast<uint32_t>(glyph << 24));
+                                cef_color_t bg = 0, int glyph = 0,
+                                int glass_y = -1, int rail_h = 0,
+                                bool hover = false) {
+  static std::map<std::tuple<int, int, uint32_t, int, int, int>,
+                  CefRefPtr<CefImage>>
+      cache;
+  auto key = std::make_tuple(
+      static_cast<int>(kind), size,
+      static_cast<uint32_t>(color) ^ (static_cast<uint32_t>(bg) << 1) ^
+          static_cast<uint32_t>(glyph << 24),
+      glass_y, rail_h, hover ? 1 : 0);
   if (auto it = cache.find(key); it != cache.end()) return it->second;
   Canvas canvas(size);
-  if (bg) {
+  if (glass_y >= 0) {
+    // زر سكة بعرضها كاملًا (42) وارتفاعه size: الصورة
+    // مربعة الحاوية لكن الرسم يملأ صفوفها كلها زجاجًا،
+    // والرمز متمركز عبر glyph/off أدناه.
+    FillSidebarGlass(canvas.px, size, size, glass_y, rail_h, 0);
+    if (hover) {
+      // مرور الصورة: مربع مدوّر أفتح قليلًا حول الرمز.
+      for (int y = 2; y < size - 2; ++y)
+        for (int x = 5; x < size - 5; ++x) {
+          uint8_t* out = &canvas.px[(y * size + x) * 4];
+          for (int c = 0; c < 3; ++c)
+            out[c] = static_cast<uint8_t>(out[c] + (255 - out[c]) * 0.10f);
+        }
+    }
+  } else if (bg) {
     for (int i = 0; i < size * size; ++i) {
       canvas.px[i * 4] = static_cast<uint8_t>(CefColorGetR(bg));
       canvas.px[i * 4 + 1] = static_cast<uint8_t>(CefColorGetG(bg));
@@ -479,6 +570,18 @@ inline CefRefPtr<CefImage> Make(Kind kind, int size, cef_color_t color,
   Pen pen{canvas, static_cast<uint8_t>(CefColorGetR(color)),
           static_cast<uint8_t>(CefColorGetG(color)),
           static_cast<uint8_t>(CefColorGetB(color)), glyph_px, off, off};
+  DrawGlyph(canvas, pen, kind);
+  auto image = CefImage::CreateImage();
+  image->AddBitmap(1.0f, size, size, CEF_COLOR_TYPE_RGBA_8888,
+                   CEF_ALPHA_TYPE_POSTMULTIPLIED, canvas.px.data(),
+                   canvas.px.size());
+  cache[key] = image;
+  return image;
+}
+
+// TEAM20: رسم الرمز وحده على Pen مهيأة (موضع/مقياس/لون)
+// حتى تشاركه Make المربعة وMakeRect المستطيلة أدناه.
+inline void DrawGlyph(Canvas& canvas, Pen& pen, Kind kind) {
   const float pi = 3.14159265f;
   switch (kind) {
     case kBack:
@@ -620,10 +723,12 @@ inline CefRefPtr<CefImage> Make(Kind kind, int size, cef_color_t color,
     case kFind:
       pen.Ring(10.5f, 10.5f, 6.2f);
       pen.Stroke(15.2f, 15.2f, 20, 20, 2.4f); break;
-    case kPuzzle:  // قطعة إضافات كما هدف Brave/ONYX
-      pen.RoundRect(5, 8, 19, 20, 2, false);
-      pen.Ring(12, 8, 3.0f, 2.0f, -pi, 0);
-      pen.Disc(12, 14.5f, 1.4f); break;
+    case kPuzzle:  // قطعة إضافات: جسم ونتوء علوي
+      pen.Stroke(6, 20, 18, 20); pen.Stroke(6, 9, 6, 20);
+      pen.Stroke(18, 9, 18, 20); pen.Stroke(6, 9, 9.2f, 9);
+      pen.Stroke(14.8f, 9, 18, 9);
+      pen.Ring(12, 7.2f, 2.8f, 1.9f, -pi, 0);
+      pen.Disc(12, 14.5f, 1.3f); break;
     case kProfile:  // دائرة بروفايل برأس وكتفين
       pen.Ring(12, 12, 8.5f);
       pen.Disc(12, 9.5f, 2.6f);
@@ -673,12 +778,12 @@ inline CefRefPtr<CefImage> Make(Kind kind, int size, cef_color_t color,
       pen.Stroke(19, 16.5f, 19, 20, 1.9f);
       pen.Stroke(5, 20, 19, 20, 1.9f); break;
     case kGear:  // TEAM18-SIDEBAR: ترس بثمانية أسنان
-      pen.Ring(12, 12, 3.2f, 1.9f);
-      pen.Ring(12, 12, 6.2f, 1.9f);
+      pen.Ring(12, 12, 3.0f, 1.7f);
+      pen.Ring(12, 12, 6.0f, 1.7f);
       for (int i = 0; i < 8; ++i) {
         float a = i * pi / 4;
-        pen.Stroke(12 + 6.0f * std::cos(a), 12 + 6.0f * std::sin(a),
-                   12 + 8.6f * std::cos(a), 12 + 8.6f * std::sin(a), 2.6f);
+        pen.Stroke(12 + 5.8f * std::cos(a), 12 + 5.8f * std::sin(a),
+                   12 + 8.4f * std::cos(a), 12 + 8.4f * std::sin(a), 1.9f);
       }
       break;
     case kTools:  // TEAM18: شمس أدوات أخرى كما الصورة
@@ -689,12 +794,115 @@ inline CefRefPtr<CefImage> Make(Kind kind, int size, cef_color_t color,
                    12 + 8.4f * std::cos(a), 12 + 8.4f * std::sin(a), 1.9f);
       }
       break;
+    case kMenuDots:  // TEAM20: ⋮ كما المعتمدة
+      pen.Disc(12, 5.5f, 1.7f); pen.Disc(12, 12, 1.7f);
+      pen.Disc(12, 18.5f, 1.7f); break;
   }
+}
+
+// TEAM20: صورة زر كروم كاملة الحجم (w×h): خلفية الزر
+// مرسومة فيها لأن أزرار CEF ترسم لون ثيم التولبار فوق
+// SetBackgroundColor (مقاس باللقطة: تبويبات غير نشطة
+// وأزرار نافذة/نجمة ظهرت مستطيلات #463a20 على شريط/
+// حبة أغمق). hover: مستطيل مدوّر أفتح داخل الحواف
+// (inset/radius) كما نعومة Chrome؛ outline: إطار مدوّر
+// خافت (زر بحث التبويبات في المعتمدة).
+inline CefRefPtr<CefImage> MakeRect(Kind kind, int w, int h, int glyph,
+                                    cef_color_t fg, cef_color_t bg,
+                                    cef_color_t hover_fill = 0,
+                                    cef_color_t outline = 0) {
+  Canvas canvas(w, h);
+  for (int i = 0; i < w * h; ++i) {
+    canvas.px[i * 4] = static_cast<uint8_t>(CefColorGetR(bg));
+    canvas.px[i * 4 + 1] = static_cast<uint8_t>(CefColorGetG(bg));
+    canvas.px[i * 4 + 2] = static_cast<uint8_t>(CefColorGetB(bg));
+    canvas.px[i * 4 + 3] = 255;
+  }
+  auto rounded = [&](cef_color_t c, float inset, float radius,
+                     bool border_only) {
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        float qx = std::clamp(x + 0.5f, inset + radius, w - inset - radius);
+        float qy = std::clamp(y + 0.5f, inset + radius, h - inset - radius);
+        float d = std::sqrt((x + 0.5f - qx) * (x + 0.5f - qx) +
+                            (y + 0.5f - qy) * (y + 0.5f - qy));
+        float a = std::clamp(radius - d + 0.5f, 0.0f, 1.0f);
+        if (border_only)
+          a *= std::clamp(d - (radius - 1.2f) + 0.5f, 0.0f, 1.0f);
+        canvas.Blend(x, y, static_cast<uint8_t>(CefColorGetR(c)),
+                     static_cast<uint8_t>(CefColorGetG(c)),
+                     static_cast<uint8_t>(CefColorGetB(c)), a);
+      }
+  };
+  if (hover_fill) rounded(hover_fill, 2.0f, 8.0f, false);
+  if (outline) rounded(outline, 1.5f, 8.0f, true);
+  float off_x = (w - glyph) / 2.0f, off_y = (h - glyph) / 2.0f;
+  Pen pen{canvas, static_cast<uint8_t>(CefColorGetR(fg)),
+          static_cast<uint8_t>(CefColorGetG(fg)),
+          static_cast<uint8_t>(CefColorGetB(fg)),
+          static_cast<float>(glyph), off_x, off_y};
+  DrawGlyph(canvas, pen, kind);
   auto image = CefImage::CreateImage();
-  image->AddBitmap(1.0f, size, size, CEF_COLOR_TYPE_RGBA_8888,
+  image->AddBitmap(1.0f, w, h, CEF_COLOR_TYPE_RGBA_8888,
                    CEF_ALPHA_TYPE_POSTMULTIPLIED, canvas.px.data(),
                    canvas.px.size());
-  cache[key] = image;
+  return image;
+}
+
+// TEAM20: تركيب صورة قائمة (favicon حقيقي/بلاطة حرف)
+// متمركزة فوق خلفية زر كاملة الحجم، بنفس سبب MakeRect.
+inline CefRefPtr<CefImage> CompositeOnBg(CefRefPtr<CefImage> glyph_img,
+                                         int w, int h, cef_color_t bg,
+                                         cef_color_t hover_fill = 0) {
+  Canvas canvas(w, h);
+  for (int i = 0; i < w * h; ++i) {
+    canvas.px[i * 4] = static_cast<uint8_t>(CefColorGetR(bg));
+    canvas.px[i * 4 + 1] = static_cast<uint8_t>(CefColorGetG(bg));
+    canvas.px[i * 4 + 2] = static_cast<uint8_t>(CefColorGetB(bg));
+    canvas.px[i * 4 + 3] = 255;
+  }
+  if (hover_fill) {
+    for (int y = 0; y < h; ++y)
+      for (int x = 0; x < w; ++x) {
+        float qx = std::clamp(x + 0.5f, 10.0f, w - 10.0f);
+        float qy = std::clamp(y + 0.5f, 10.0f, h - 10.0f);
+        float d = std::sqrt((x + 0.5f - qx) * (x + 0.5f - qx) +
+                            (y + 0.5f - qy) * (y + 0.5f - qy));
+        canvas.Blend(x, y, static_cast<uint8_t>(CefColorGetR(hover_fill)),
+                     static_cast<uint8_t>(CefColorGetG(hover_fill)),
+                     static_cast<uint8_t>(CefColorGetB(hover_fill)),
+                     std::clamp(8.0f - d + 0.5f, 0.0f, 1.0f));
+      }
+  }
+  int pw = 0, ph = 0;
+  if (glyph_img) {
+    auto bmp = glyph_img->GetAsBitmap(1.0f, CEF_COLOR_TYPE_RGBA_8888,
+                                      CEF_ALPHA_TYPE_POSTMULTIPLIED, pw, ph);
+    if (bmp && pw > 0 && ph > 0) {
+      std::vector<uint8_t> raw(static_cast<size_t>(pw) * ph * 4);
+      bmp->GetData(raw.data(), raw.size(), 0);
+      // VIS2: favicon 32px داخل زر 20x24 كان يُقصّ شريطًا
+      // عموديًا؛ تصغير فقط عند تجاوز الحاوية مع حفظ النسبة.
+      int dw = pw, dh = ph;
+      if (pw > w - 4 || ph > h - 4) {
+        float scale = std::min((w - 4) / static_cast<float>(pw),
+                               (h - 4) / static_cast<float>(ph));
+        dw = std::max(1, static_cast<int>(pw * scale));
+        dh = std::max(1, static_cast<int>(ph * scale));
+      }
+      int ox = (w - dw) / 2, oy = (h - dh) / 2;
+      for (int y = 0; y < dh; ++y)
+        for (int x = 0; x < dw; ++x) {
+          int sx = x * pw / dw, sy = y * ph / dh;
+          const uint8_t* p = &raw[(sy * pw + sx) * 4];
+          canvas.Blend(ox + x, oy + y, p[0], p[1], p[2], p[3] / 255.0f);
+        }
+    }
+  }
+  auto image = CefImage::CreateImage();
+  image->AddBitmap(1.0f, w, h, CEF_COLOR_TYPE_RGBA_8888,
+                   CEF_ALPHA_TYPE_POSTMULTIPLIED, canvas.px.data(),
+                   canvas.px.size());
   return image;
 }
 
@@ -2040,6 +2248,23 @@ static bool IsStage7Page(const std::string& page) {
          page == "talk" || page == "account" ||
          page == "host-surfaces";
 }
+// VIS2: عنوان تبويب صفحة داخلية باسمها المقروء بلغة
+// الواجهة كما Brave (الإعدادات لا settings)؛ OnTitleChange
+// لا يحدّث عناوين onyx:// فالمصدر هنا لمساري الفتح والتنقل.
+static std::string InternalTabTitle(const std::string& page) {
+  bool ar = g_profile.Ar();
+  auto titled = [&](const char* slug, const char* a, const char* e) {
+    return page == slug ? std::string(ar ? a : e) : std::string();
+  };
+  std::string t = titled("settings", "الإعدادات", "Settings");
+  if (t.empty()) t = titled("history", "السجل", "History");
+  if (t.empty()) t = titled("bookmarks", "الإشارات", "Bookmarks");
+  if (t.empty()) t = titled("downloads", "التنزيلات", "Downloads");
+  if (t.empty()) t = titled("extensions", "الإضافات", "Extensions");
+  if (t.empty()) t = titled("wallet", "المحفظة", "Wallet");
+  return t.empty() ? page : t;
+}
+
 static bool IsHostPage(const std::string& page) {
   return page == "version" || page == "shortcuts";
 }
@@ -4275,6 +4500,7 @@ enum ButtonId {
   // TEAM17: إضافات/بروفايل (التلات زراير الجانبية مع
   // زر اللوحة)، درع داخل حبة العنوان، إضافة للجانبي.
   kBtnExtensions, kBtnProfile, kBtnShieldsIn, kBtnSidebarAdd,
+  kBtnSidebarGlass = 49,      // زجاج سكة خامل (فواصل/مسافة)
   kBtnSidebarBase = 50,       // + فهرس عنصر الشريط الجانبي
   kBtnSuggestionBase = 70,    // + فهرس اقتراح (حتى 8)
   kBtnFindPrev = 80, kBtnFindNext, kBtnFindClose,
@@ -4344,12 +4570,13 @@ static void ApplyOnyxTheme(CefRefPtr<CefWindow> window) {
       // SetBackgroundColor (مقاس باللقطة: كل زر رسم
       // #0a0a0a رغم ضبطه)؛ لون التولبار فيندمج
       // النشط/أزرار التولبار كما الصورة.
-      {CEF_ColorButtonBackground, color::kToolbar},
-      {CEF_ColorButtonBackgroundTonal, color::kToolbar},
-      {CEF_ColorButtonBackgroundProminent, color::kToolbar},
-      {CEF_ColorMenuButtonBackground, color::kToolbar},
+      // TEAM20 mix: لون أزرار وسيط kButtonBg (انظر تعريفه).
+      {CEF_ColorButtonBackground, color::kButtonBg},
+      {CEF_ColorButtonBackgroundTonal, color::kButtonBg},
+      {CEF_ColorButtonBackgroundProminent, color::kButtonBg},
+      {CEF_ColorMenuButtonBackground, color::kButtonBg},
       {CEF_ColorTabBackgroundHighlighted, color::kToolbar},
-      {CEF_ColorButtonBackgroundPressed, color::kPillBorder},
+      {CEF_ColorButtonBackgroundPressed, color::kChromeHover},
       {CEF_ColorMenuBackground, color::kSurface},
       {CEF_ColorTabForeground, color::kCreamMuted},
       {CEF_ColorTabForegroundSelected, color::kCream},
@@ -4374,14 +4601,14 @@ static void ApplyOnyxTheme(CefRefPtr<CefWindow> window) {
       {CEF_ColorMenuButtonBackgroundSelected, color::kSurfaceHover},
       {CEF_ColorButtonForeground, color::kWhite},
       {CEF_ColorButtonForegroundTonal, color::kWhite},
-      {CEF_ColorButtonBorder, color::kBorder},
+      {CEF_ColorButtonBorder, color::kStrip},  // TEAM19: بلا إطارات رمادية
       {CEF_ColorTabBorderSelected, color::kToolbar},
-      {CEF_ColorTabContentSeparator, color::kBorder},
+      {CEF_ColorTabContentSeparator, CefColorSetARGB(255, 0x4a, 0x3f, 0x24)},
       {CEF_ColorAppMenuRowBackgroundHovered, color::kSurfaceHover},
       // TEAM10: THEME_PROBE أثبت أن PrimaryBackground بقي
       // فاتحًا (fff6f5f4) وهو خلفية الأزرار/القائمة
       // البيضاء؛ كل حاويات السطح داكنة صراحة.
-      {CEF_ColorPrimaryBackground, color::kToolbar},
+      {CEF_ColorPrimaryBackground, color::kButtonBg},
       {CEF_ColorPrimaryForeground, color::kCream},
       {CEF_ColorSysSurfaceVariant, color::kSurface},
       {CEF_ColorSysSurface1, color::kSurface},
@@ -4414,10 +4641,20 @@ static void ApplyOnyxTheme(CefRefPtr<CefWindow> window) {
       {CEF_ColorSysOnTonalContainer, color::kWhite},
   };
   for (const auto& t : kTheme) window->SetThemeColor(t.id, t.c);
-  window->SetThemeColor(CEF_ColorTextfieldBackground, color::kSurface);
-  window->SetThemeColor(CEF_ColorTextfieldForeground, color::kWhite);
+  // TEAM19: حقل العنوان بلون الحبة نفسه في كل حالاته
+  // (الثيم كان يفرض #1a1a1a فيرسم مستطيلًا داخل الحبة).
+  window->SetThemeColor(CEF_ColorTextfieldBackground, color::kPill);
+  window->SetThemeColor(CEF_ColorTextfieldFilledBackground, color::kPill);
+  window->SetThemeColor(CEF_ColorTextfieldHover, color::kPill);
+  window->SetThemeColor(CEF_ColorTextfieldBackgroundDisabled, color::kPill);
+  window->SetThemeColor(CEF_ColorTextfieldOutline, color::kPill);
+  window->SetThemeColor(CEF_ColorTextfieldOutlineDisabled, color::kPill);
+  window->SetThemeColor(CEF_ColorNativeTextfieldBorderUnfocused,
+                        color::kPill);
+  window->SetThemeColor(CEF_ColorTextfieldFilledUnderline, color::kPill);
+  window->SetThemeColor(CEF_ColorTextfieldForeground, color::kCream);
   window->SetThemeColor(CEF_ColorTextfieldForegroundPlaceholder,
-                        color::kMuted);
+                        color::kCreamMuted);
   window->SetThemeColor(CEF_ColorTextfieldSelectionBackground, color::kAccent);
   window->SetThemeColor(CEF_ColorTextfieldSelectionForeground, color::kBlack);
 }
@@ -4503,10 +4740,12 @@ class ShellWindow : public CefWindowDelegate,
                              const CefRect& bounds) override {
     // HARD-02: حد 1080 نافذ عبر عرض مفضل لحاوية العنوان.
     if (!omnibox_delegate_) return;
-    // TEAM11: حجز أزرار 400 (brave_layout.rs) لا 560.
+    // TEAM11/TEAM19: حجز أزرار 300 (كان 400 Brave فحبة
+    // 756 عند 1344؛ الصورة المعتمدة حبتها ~960 وعنقودنا
+    // أكبر منها، فحجز فعلي 300 يعطي حبة 856 بلا قصّ).
     // TEAM18-SIDEBAR: السكة تحت التولبار فلا تخصم من
     // عرض حبة العنوان (التولبار بعرض النافذة كاملًا).
-    int avail = bounds.width - 400 -
+    int avail = bounds.width - 300 -
                 (vertical_tabs_ ? (vertical_collapsed_ ? 56 : 220) : 0);
     // TEAM9/VIS-10: عرض/هامش بمنطق Brave الحرفي في Rust.
     int margin = 0;
@@ -5046,8 +5285,15 @@ class ShellWindow : public CefWindowDelegate,
                                            int height = layout::kToolbarButton,
                                            int icon_size = layout::kToolbarIcon,
                                            const std::string& text = "");
+  // TEAM20: زر كروم بصورة خلفية كاملة الحجم وhover مدوّر
+  // (أزرار CEF ترسم لون الثيم فوق خلفيتها المضبوطة).
+  CefRefPtr<CefLabelButton> MakeChromeIconButton(
+      icon::Kind ic, int id, const std::string& name, cef_color_t fg,
+      int width, int height, int glyph, cef_color_t bg,
+      cef_color_t hover_fill = color::kChromeHover,
+      cef_color_t outline = 0);
   CefRefPtr<CefPanel> MakeTabPill(size_t index, int width, bool vertical);
-  CefRefPtr<CefLabelButton> MakeGroupChip(size_t index, int width,
+  CefRefPtr<CefView> MakeGroupChip(size_t index, int width,
                                           int height, bool collapsed_label);
   void RebuildTabStrip();
   // H4: تجميع إعادة بناء الشريط/تحديث الكروم/حفظ
@@ -5155,6 +5401,14 @@ class ShellWindow : public CefWindowDelegate,
     bool top = true;
   };
   std::map<size_t, std::vector<PillCornerBtn>> pill_corner_btns_;
+  // TEAM20: صور أزرار الحبة (عادية/hover) حتى يبدّلها
+  // hover أي جزء فلا تبقى أزرار بلون قديم على حبة ملونة.
+  struct PillBtnImages {
+    CefRefPtr<CefLabelButton> btn;
+    CefRefPtr<CefImage> normal;
+    CefRefPtr<CefImage> hover;
+  };
+  std::map<size_t, std::vector<PillBtnImages>> pill_btn_images_;
   CefRefPtr<ShieldsPopup> shields_popup_;
   CefRefPtr<CefOverlayController> find_overlay_;
   CefRefPtr<CefTextfield> find_field_;
@@ -6676,6 +6930,34 @@ CefRefPtr<CefLabelButton> ShellWindow::MakeIconButton(
   return btn;
 }
 
+CefRefPtr<CefLabelButton> ShellWindow::MakeChromeIconButton(
+    icon::Kind ic, int id, const std::string& name, cef_color_t fg, int width,
+    int height, int glyph, cef_color_t bg, cef_color_t hover_fill,
+    cef_color_t outline) {
+  auto btn = CefLabelButton::CreateLabelButton(this, "");
+  btn->SetID(id);
+  btn->SetBackgroundColor(bg);
+  int iw = width;
+  int ih = height;
+  btn->SetEnabledTextColors(fg);
+  btn->SetTextColor(CEF_BUTTON_STATE_DISABLED, color::kCreamDisabled);
+  btn->SetMinimumSize(CefSize(width, height));
+  btn->SetMaximumSize(CefSize(width, height));
+  btn->SetAccessibleName(name);
+  btn->SetImage(CEF_BUTTON_STATE_NORMAL,
+                icon::MakeRect(ic, iw, ih, glyph, fg, bg, 0, outline));
+  btn->SetImage(CEF_BUTTON_STATE_HOVERED,
+                icon::MakeRect(ic, iw, ih, glyph, fg, bg, hover_fill,
+                               outline));
+  btn->SetImage(CEF_BUTTON_STATE_PRESSED,
+                icon::MakeRect(ic, iw, ih, glyph, fg, bg, hover_fill,
+                               outline));
+  btn->SetImage(CEF_BUTTON_STATE_DISABLED,
+                icon::MakeRect(ic, iw, ih, glyph, color::kCreamDisabled, bg,
+                               0, outline));
+  return btn;
+}
+
 size_t ShellWindow::PinnedCount() const {
   size_t n = 0;
   while (n < tabs_.size() && tabs_[n].pinned) ++n;
@@ -6770,8 +7052,11 @@ CefRefPtr<CefPanel> ShellWindow::MakeTabPill(size_t index, int width,
     else if (tab.url.find("leo") != std::string::npos) ic = icon::kLeo;
     else if (tab.url.find("news") != std::string::npos) ic = icon::kNews;
     else if (tab.url.find("playlist") != std::string::npos) ic = icon::kPlaylist;
-    fav_img = icon::Make(ic, layout::kTabIcon,
-                         ic == icon::kOnyx ? color::kAccent : fg);
+    // TEAM20: معيّن النشط كريمي وغير النشط ذهبي كما
+    // المعتمدة (أيقونة النشط فيها فاتحة).
+    fav_img = icon::Make(
+        ic, layout::kTabIcon,
+        ic == icon::kOnyx ? (active ? color::kCream : color::kAccent) : fg);
   } else if (!fav_img && !host.empty() &&
              ((host[0] >= 'a' && host[0] <= 'z') ||
               (host[0] >= 'A' && host[0] <= 'Z') ||
@@ -6781,20 +7066,36 @@ CefRefPtr<CefPanel> ShellWindow::MakeTabPill(size_t index, int width,
   } else if (!fav_img) {
     fav_img = icon::Make(icon::kGlobe, layout::kTabIcon, fg);
   }
-  fav->SetImage(CEF_BUTTON_STATE_NORMAL, fav_img);
-  fav->SetImage(CEF_BUTTON_STATE_HOVERED, fav_img);
-  fav->SetImage(CEF_BUTTON_STATE_PRESSED, fav_img);
+  // TEAM20: خلفية زر الأيقونة مرسومة في صورته كاملة
+  // الحجم فلا مستطيل ثيم حولها؛ hover الحبة يبدّلها.
+  const cef_color_t hover_bg = active ? pill_bg : color::kStripHover;
+  auto fav_normal = icon::CompositeOnBg(fav_img, 20, 24, pill_bg);
+  auto fav_hover = icon::CompositeOnBg(fav_img, 20, 24, hover_bg);
+  fav->SetImage(CEF_BUTTON_STATE_NORMAL, fav_normal);
+  fav->SetImage(CEF_BUTTON_STATE_HOVERED, fav_hover);
+  fav->SetImage(CEF_BUTTON_STATE_PRESSED, fav_hover);
+  if (!active) pill_btn_images_[index].push_back({fav, fav_normal, fav_hover});
 
   std::string title = tab.title;
   if (title == "New Tab" && Rtl()) title = "تبويب جديد";
   if (tab.audible && !tab.muted) title += " ♪";
   // CLOSE-02: شفاف يرسم أبيض في CEF Views؛ خلفية داكنة
   // معتمة متسقة مع الشريط ونص فاتح عالي التباين.
+  // TEAM20 mix: زر العنوان بعرض نصه فقط (خلفية الثيم
+  // الوسيطة حول النص وحده) وفاصل مرن بلون الحبة يملأ
+  // الباقي، فلا مستطيل بعرض التبويب ولا نص مختفٍ خلف
+  // صورة (مقاس: النص+صورة كاملة = لا نص بأي محاذاة).
+  int title_w = 24;
+  for (size_t i = 0; i < title.size();) {
+    unsigned char c = static_cast<unsigned char>(title[i]);
+    title_w += c < 0x80 ? 7 : 9;
+    i += c < 0x80 ? 1 : (c >= 0xf0 ? 4 : (c >= 0xe0 ? 3 : 2));
+  }
+  title_w = std::clamp(title_w, 56, std::max(56, width - 62));
   auto btn = MakeButton(title, kBtnTabBase + static_cast<int>(index),
-                        std::max(24, width - 62),
-                        pill_bg, fg);
-  btn->SetMinimumSize(CefSize(std::max(24, width - 62), 24));
-  btn->SetMaximumSize(CefSize(std::max(24, width - 62), 24));
+                        title_w, pill_bg, fg);
+  btn->SetMinimumSize(CefSize(title_w, 24));
+  btn->SetMaximumSize(CefSize(title_w, 24));
   btn->SetHorizontalAlignment(Rtl() ? CEF_HORIZONTAL_ALIGNMENT_RIGHT
                                     : CEF_HORIZONTAL_ALIGNMENT_LEFT);
   btn->SetAccessibleName(
@@ -6805,25 +7106,42 @@ CefRefPtr<CefPanel> ShellWindow::MakeTabPill(size_t index, int width,
   tabs_[index].button = btn;
 
   CefRefPtr<CefLabelButton> close;
-  if (tab.pinned && !vertical) {
-    close = MakeIconButton(icon::kPin, kBtnTabBase + static_cast<int>(index),
-                           Rtl() ? "تبويب مثبت" : "Pinned tab", fg, 20, 24, 14);
-  } else {
-    close = MakeIconButton(icon::kClose,
-                           kBtnTabCloseBase + static_cast<int>(index),
-                           Rtl() ? "إغلاق التبويب" : "Close tab", fg, 22, 24,
-                           14);
+  {
+    // TEAM20: إغلاق بصورة كاملة الخلفية ودائرة hover
+    // مدوّرة حول × كما Chrome، لا مستطيل ثيم.
+    icon::Kind close_ic = (tab.pinned && !vertical) ? icon::kPin : icon::kClose;
+    int close_id = (tab.pinned && !vertical)
+                       ? kBtnTabBase + static_cast<int>(index)
+                       : kBtnTabCloseBase + static_cast<int>(index);
+    int close_w = (tab.pinned && !vertical) ? 20 : 22;
+    const char* close_name =
+        (tab.pinned && !vertical)
+            ? (Rtl() ? "تبويب مثبت" : "Pinned tab")
+            : (Rtl() ? "إغلاق التبويب" : "Close tab");
+    close = MakeChromeIconButton(close_ic, close_id, close_name, fg, close_w,
+                                 24, 14, pill_bg, color::kPillBorder);
+    if (!active) {
+      auto close_normal =
+          icon::MakeRect(close_ic, close_w, 24, 14, fg, pill_bg);
+      auto close_hover = icon::MakeRect(close_ic, close_w, 24, 14, fg,
+                                        hover_bg, color::kPillBorder);
+      pill_btn_images_[index].push_back({close, close_normal, close_hover});
+    }
   }
-  close->SetBackgroundColor(pill_bg);
   tabs_[index].close_button = close;
 
+  auto flex_spacer = CefPanel::CreatePanel(
+      new SizedPanelDelegate(0, 24, pill_bg));
+  flex_spacer->SetBackgroundColor(pill_bg);
+  pill_bgs_.push_back({flex_spacer, pill_bg});
+  pill_hover_panels_[index].push_back(flex_spacer);
   std::vector<CefRefPtr<CefView>> parts;
   if (vertical && vertical_collapsed_) {
     parts = {fav};
   } else if (tab.pinned && !vertical) {
     parts = {fav, close};
   } else {
-    parts = {fav, btn, close};
+    parts = {fav, btn, flex_spacer, close};
   }
   // فواصل داخلية صريحة بدل تباعد layout (أعلاه).
   auto spacer = [&](int w) {
@@ -6844,19 +7162,43 @@ CefRefPtr<CefPanel> ShellWindow::MakeTabPill(size_t index, int width,
   if (Rtl()) std::reverse(parts.begin(), parts.end());
   // جانبا الحد الكامل: بداية ذهبية للنشط، ونهاية
   // ذهبية/فاصل لغيره (في RTL تنعكس الجهتان بصريًا).
+  // TEAM20 mix: حد النشط الناعم أفتح درجة (تحديد حبة
+  // Brave) وقاعه يذوب في التولبار (تلامس الصورة).
+  const cef_color_t active_edge =
+      active ? color::kChromeHover : pill_border;
   auto side_start = CefPanel::CreatePanel(
-      new SizedPanelDelegate(1, 24, pill_border));
-  side_start->SetBackgroundColor(pill_border);
+      new SizedPanelDelegate(1, 24, active_edge));
+  side_start->SetBackgroundColor(active_edge);
   auto side_end = CefPanel::CreatePanel(
-      new SizedPanelDelegate(1, 24, active ? pill_border : pill_sep));
-  side_end->SetBackgroundColor(active ? pill_border : pill_sep);
+      new SizedPanelDelegate(1, 24, active ? active_edge : pill_bg));
+  side_end->SetBackgroundColor(active ? active_edge : pill_bg);
+  if (!active) {
+    // TEAM20: فاصل المعتمدة قصير متمركز (~18 من 24)
+    // لا خط بكامل ارتفاع الصف.
+    CefBoxLayoutSettings sep_vs;
+    sep_vs.horizontal = false;
+    sep_vs.inside_border_horizontal_spacing = 0;
+    sep_vs.inside_border_vertical_spacing = 0;
+    sep_vs.between_child_spacing = 0;
+    side_end->SetToBoxLayout(sep_vs);
+    auto sep_piece = [&](int h, cef_color_t c, bool hover_track) {
+      auto piece = CefPanel::CreatePanel(new SizedPanelDelegate(1, h, c));
+      piece->SetBackgroundColor(c);
+      pill_bgs_.push_back({piece, c});
+      if (hover_track) pill_hover_panels_[index].push_back(piece);
+      side_end->AddChildView(piece);
+    };
+    sep_piece(3, pill_bg, true);
+    sep_piece(18, pill_sep, false);
+    sep_piece(3, pill_bg, true);
+  }
   row->AddChildView(side_start);
   for (auto& v : parts) row->AddChildView(v);
   row->AddChildView(side_end);
-  pill_bgs_.push_back({side_start, pill_border});
-  pill_bgs_.push_back({side_end, active ? pill_border : pill_sep});
+  pill_bgs_.push_back({side_start, active_edge});
+  pill_bgs_.push_back({side_end, active ? active_edge : pill_bg});
   if ((!tab.pinned || vertical) && !(vertical && vertical_collapsed_))
-    layout_ptr->SetFlexForView(btn, 1);
+    layout_ptr->SetFlexForView(flex_spacer, 1);
   // TEAM18: شريطا حد بزوايا قوس AA نصف قطرها 12 كما
   // الصورة؛ البنية 6 + صف 24 + 6 = 36 (عمودي 4+24+4).
   // خارج القوس لون الشريط، والنشط بلا إطار مرئي لأن
@@ -6880,9 +7222,14 @@ CefRefPtr<CefPanel> ShellWindow::MakeTabPill(size_t index, int width,
       c->SetBackgroundColor(color::kStrip);
       c->SetMinimumSize(CefSize(layout::kMirrorTabRadius, band_h));
       c->SetMaximumSize(CefSize(layout::kMirrorTabRadius, band_h));
-      auto img = icon::PillCornerR(left, top, layout::kMirrorTabRadius,
-                                   band_h, 24, pill_bg, pill_border,
-                                   color::kStrip);
+      // TEAM20: قاع النشط يندمج في التولبار بلا شق
+      // مدوّر (في المعتمدة جوانبه تتسع نحو التولبار)؛
+      // القوس العلوي وحده مدوّر.
+      auto img = (!top && active && !vertical)
+                     ? icon::Rect(layout::kMirrorTabRadius, band_h, pill_bg)
+                     : icon::PillCornerR(left, top, layout::kMirrorTabRadius,
+                                         band_h, 24, pill_bg, pill_border,
+                                         color::kStrip);
       c->SetImage(CEF_BUTTON_STATE_NORMAL, img);
       c->SetImage(CEF_BUTTON_STATE_HOVERED, img);
       c->SetImage(CEF_BUTTON_STATE_PRESSED, img);
@@ -7020,14 +7367,16 @@ void ShellWindow::ApplyToolbarCluster(int window_width) {
 void ShellWindow::RebuildSidebar() {
   if (!sidebar_rail_) return;
   sidebar_rail_->RemoveAllChildViews();
-  // TEAM18-SIDEBAR: سكة الصورة المعتمدة حرفيًا يسارًا
-  // تحت التولبار: فوق إشارات/إضافات/صفحات (قائمة
-  // التشغيل عندنا) ثم فاصل ثم +، وتحت سجل/تنزيلات/
-  // قراءة/إعدادات. زر 32 مراكزه كل 40 (تباعد 8)
-  // وأيقونة 24 رسمها 16-17 كريمية على بني داكن؛
-  // أول مركز 24 من أعلى السكة وآخر مركز 24 من
-  // أسفلها كما الصورة (113.5 و731 عند 756). Leo/
-  // المحفظة باقيان في التولبار لا محذوفان من التطبيق.
+  // TEAM18-SIDEBAR/TEAM19: سكة الصورة المعتمدة يسارًا
+  // تحت التولبار: فوق إشارات/إضافات/صفحات ثم فاصل ثم
+  // +، وتحت سجل/تنزيلات/قراءة/إعدادات. زر 42x32
+  // بعرض السكة كاملًا مراكزه كل 40 وأيقونة 24 رسمها
+  // 16-17 كريمية؛ أول مركز 24 من أعلى السكة وآخره 24
+  // من أسفلها كما الصورة (113.5 و731 عند 756).
+  // TEAM19: خلفية كل عنصر شريحة زجاج من صورة NTP
+  // نفسها عند موضعه الرأسي (شفافية الصورة المعتمدة)
+  // لا صلب #282118؛ الفواصل/المسافة عناصر زجاجية أيضًا
+  // فلا خطوط صلبة، والمرور مربع أفتح مدوّر الحواف.
   struct Item { icon::Kind ic; const char* ar; const char* en; };
   static const Item kItems[] = {
       {icon::kBookmark, "الإشارات", "Bookmarks"},
@@ -7040,33 +7389,46 @@ void ShellWindow::RebuildSidebar() {
       {icon::kReader, "وضع القراءة", "Speedreader"},
       {icon::kGear, "الإعدادات", "Settings"},
   };
+  const int rail_h = std::max(200, g_opt.height - 90);
   int page_index = 0;
-  // فواصل صريحة 8: inside_border_vertical_spacing
-  // لا يُحترم في CEF Views (لقطة أولى: أول زر ملتصق
-  // بأعلى السكة وآخرها بأسفلها)، فالمسافات عناصر.
-  auto gap = [&]() {
-    auto g = CefPanel::CreatePanel(new SizedPanelDelegate(
-        layout::kSidebarButton, 8, color::kSidebarBg));
-    g->SetBackgroundColor(color::kSidebarBg);
-    sidebar_rail_->AddChildView(g);
+  int cursor = 0;  // y الحالي داخل السكة
+  auto glass_btn = [&](int h, bool sep_line = false) {
+    auto b = CefLabelButton::CreateLabelButton(this, "");
+    b->SetID(kBtnSidebarGlass);
+    b->SetMinimumSize(CefSize(layout::kSidebarWidth, h));
+    b->SetMaximumSize(CefSize(layout::kSidebarWidth, h));
+    b->SetBackgroundColor(color::kSidebarBg);
+    auto img = icon::SidebarGlassImage(layout::kSidebarWidth, h, cursor,
+                                       rail_h, 0, sep_line);
+    b->SetImage(CEF_BUTTON_STATE_NORMAL, img);
+    b->SetImage(CEF_BUTTON_STATE_HOVERED, img);
+    b->SetImage(CEF_BUTTON_STATE_PRESSED, img);
+    sidebar_rail_->AddChildView(b);
+    cursor += h;
+    return b;
   };
-  auto dress = [&](CefRefPtr<CefLabelButton> btn, icon::Kind ic) {
-    // صورة الزر كاملة بخلفية السكة: خلفية زر الثيم
-    // (#463a20) كانت ترسم مربعًا فاتحًا حول كل أيقونة.
-    auto img = icon::Make(ic, layout::kSidebarButton, color::kSidebarIcon,
-                          color::kSidebarBg, layout::kSidebarIcon);
-    btn->SetImage(CEF_BUTTON_STATE_NORMAL, img);
-    btn->SetImage(CEF_BUTTON_STATE_HOVERED, img);
-    btn->SetImage(CEF_BUTTON_STATE_PRESSED, img);
-    btn->SetBackgroundColor(color::kSidebarBg);
-  };
-  auto add_item = [&](const Item& item) {
-    auto btn = MakeIconButton(item.ic, kBtnSidebarBase + page_index++,
+  auto gap = [&]() { glass_btn(8); };
+  auto add_item = [&](const Item& item, int id_override = -1) {
+    auto btn = MakeIconButton(
+        item.ic,
+        id_override >= 0 ? id_override : kBtnSidebarBase + page_index++,
                               Rtl() ? item.ar : item.en,
-                              color::kSidebarIcon, layout::kSidebarButton,
+                              color::kSidebarIcon, layout::kSidebarWidth,
                               layout::kSidebarButton, layout::kSidebarIcon);
-    dress(btn, item.ic);
+    // صورة 42x42 في زر 42x32 تُقصّ 5px من كل جهة رأسيًا،
+    // فإزاحة الزجاج -5 لاتصال الصورة بلا قفزة.
+    auto img = icon::Make(item.ic, layout::kSidebarWidth,
+                          color::kSidebarIcon, 0, layout::kSidebarIcon,
+                          cursor - 5, rail_h);
+    auto hover = icon::Make(item.ic, layout::kSidebarWidth,
+                            color::kSidebarIcon, 0, layout::kSidebarIcon,
+                            cursor - 5, rail_h, true);
+    btn->SetImage(CEF_BUTTON_STATE_NORMAL, img);
+    btn->SetImage(CEF_BUTTON_STATE_HOVERED, hover);
+    btn->SetImage(CEF_BUTTON_STATE_PRESSED, hover);
+    btn->SetBackgroundColor(color::kSidebarBg);
     sidebar_rail_->AddChildView(btn);
+    cursor += layout::kSidebarButton;
   };
   gap();
   for (size_t i = 0; i < sizeof(kItems) / sizeof(kItems[0]); ++i) {
@@ -7074,37 +7436,29 @@ void ShellWindow::RebuildSidebar() {
     add_item(kItems[i]);
   }
   gap();
-  // فاصل الصورة: خط 26×1 عند y≈219 (129 تحت التولبار)؛
-  // زر بصورة الخط لأن خلفية لوحة متداخلة لا تُرسم.
+  // فاصل الصورة: خط 26x1 عند y~219 (129 تحت التولبار)
+  // فوق زجاج السكة، ونقرته إضافة موقع كما قبل.
   {
-    auto sep = CefLabelButton::CreateLabelButton(this, "");
+    auto sep = glass_btn(1, true);
     sep->SetID(kBtnSidebarAdd);
-    sep->SetMinimumSize(CefSize(26, 1));
-    sep->SetMaximumSize(CefSize(26, 1));
-    sep->SetBackgroundColor(color::kSidebarBg);
-    auto img = icon::Rect(26, 1, color::kSidebarSep);
-    sep->SetImage(CEF_BUTTON_STATE_NORMAL, img);
-    sep->SetImage(CEF_BUTTON_STATE_HOVERED, img);
-    sep->SetImage(CEF_BUTTON_STATE_PRESSED, img);
     sep->SetAccessibleName(Rtl() ? "إضافة موقع للشريط الجانبي"
                                   : "Add site to sidebar");
-    sidebar_rail_->AddChildView(sep);
   }
   gap();
-  auto add_btn = MakeIconButton(
-      icon::kPlus, kBtnSidebarAdd,
-      Rtl() ? "إضافة موقع للشريط الجانبي" : "Add site to sidebar",
-      color::kSidebarIcon, layout::kSidebarButton, layout::kSidebarButton,
-      layout::kSidebarIcon);
-  dress(add_btn, icon::kPlus);
-  sidebar_rail_->AddChildView(add_btn);
-  auto spacer = CefPanel::CreatePanel(
-      new SizedPanelDelegate(layout::kSidebarButton, 0, color::kSidebarBg));
-  spacer->SetBackgroundColor(color::kSidebarBg);
-  sidebar_rail_->AddChildView(spacer);
+  add_item({icon::kPlus, "إضافة موقع للشريط الجانبي",
+            "Add site to sidebar"},
+           kBtnSidebarAdd);
+  // مسافة مرنة زجاجية بارتفاع النافذة الحالي؛ عند تغيير
+  // الحجم تتمركز صورتها وخلفها لون زجاج وسطي احتياطي.
+  const int bottom_h = 4 * layout::kSidebarButton + 4 * 8;
+  const int spacer_h = std::max(0, rail_h - cursor - bottom_h);
+  auto spacer = glass_btn(std::max(1, spacer_h));
+  spacer->SetMinimumSize(CefSize(layout::kSidebarWidth, 0));
+  spacer->SetMaximumSize(CefSize(layout::kSidebarWidth, 100000));
   if (auto layout_ptr = sidebar_rail_->GetLayout()) {
     if (auto box = layout_ptr->AsBoxLayout()) box->SetFlexForView(spacer, 1);
   }
+  cursor = rail_h - bottom_h;
   for (size_t i = 0; i < sizeof(kBottom) / sizeof(kBottom[0]); ++i) {
     if (i) gap();
     add_item(kBottom[i]);
@@ -7117,6 +7471,13 @@ void ShellWindow::RebuildSidebar() {
         "side=left width=42+1 button=32 icon=24 centers=40 "
         "top=bookmarks,extensions,pages,sep,add "
         "bottom=history,downloads,reader,settings");
+    Log("TEAM19_VISUAL",
+        "sidebar_glass=photo-strip alpha=0.50 hover=1 "
+        "ntp_photo=generated-mountain omnibox_reserve=266");
+    Log("TEAM20_CHROME",
+        "mix=brave-onyx-smooth tab_width=200 fullbg_buttons=1 "
+        "hover=rounded menu=dots omnibox_border=soft reserve=266 "
+        "button_bg=342a16");
   }
 }
 
@@ -7577,8 +7938,7 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   {
     CefBoxLayoutSettings ss;
     ss.horizontal = false;
-    ss.inside_border_horizontal_spacing =
-        (layout::kSidebarWidth - layout::kSidebarButton) / 2;
+    ss.inside_border_horizontal_spacing = 0;  // TEAM19: زر 42 كامل
     ss.inside_border_vertical_spacing = 0;
     ss.between_child_spacing = 0;  // فواصل صريحة 8 في RebuildSidebar
     ss.minimum_cross_axis_size = layout::kSidebarWidth;
@@ -7603,7 +7963,10 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
     edge->SetMinimumSize(CefSize(layout::kSidebarEdge, 0));
     edge->SetMaximumSize(CefSize(layout::kSidebarEdge, 100000));
     edge->SetBackgroundColor(color::kSidebarEdge);
-    auto edge_img = icon::Rect(1, 64, color::kSidebarEdge);
+    // TEAM19: حد أيمن زجاجي من عمود الصورة الأخير.
+    auto edge_img = icon::SidebarGlassImage(
+        1, std::max(200, g_opt.height - 90),
+        0, std::max(200, g_opt.height - 90), 42);
     edge->SetImage(CEF_BUTTON_STATE_NORMAL, edge_img);
     edge->SetImage(CEF_BUTTON_STATE_HOVERED, edge_img);
     edge->SetImage(CEF_BUTTON_STATE_PRESSED, edge_img);
@@ -7667,7 +8030,7 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   bar_settings.horizontal = true;
   bar_settings.inside_border_horizontal_spacing = 6;
   bar_settings.inside_border_vertical_spacing = 6;
-  bar_settings.between_child_spacing = 4;
+  bar_settings.between_child_spacing = 2;  // TEAM20: حبة أوسع
   bar_settings.cross_axis_alignment = CEF_AXIS_ALIGNMENT_CENTER;
   bar_settings.minimum_cross_axis_size = layout::kToolbarHeight;
   auto bar_layout = toolbar_->SetToBoxLayout(bar_settings);
@@ -7676,12 +8039,11 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   // على خلفية التولبار، مراكزها كل 36.
   auto mirror_btn = [&](icon::Kind ic, int id, const std::string& name,
                         cef_color_t fg) {
-    auto b = MakeIconButton(ic, id, name, fg,
-                            layout::kMirrorToolbarButton,
-                            layout::kMirrorToolbarButton,
-                            layout::kMirrorToolbarIcon);
-    b->SetBackgroundColor(color::kToolbar);
-    return b;
+    // TEAM20: صورة كاملة الخلفية وhover مدوّر أفتح درجة.
+    return MakeChromeIconButton(ic, id, name, fg,
+                                layout::kMirrorToolbarButton,
+                                layout::kMirrorToolbarButton,
+                                layout::kMirrorToolbarIcon, color::kToolbar);
   };
   vertical_btn_ = mirror_btn(icon::kVerticalTabs, kBtnVerticalToggle,
                              rtl ? "التبويبات العمودية" : "Vertical tabs",
@@ -7698,11 +8060,10 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   // TEAM18: قفل/معلومات موقع داخل حبة العنوان عند
   // بداية الاتجاه للويب، وشريحة هوية ONYX RUST
   // للصفحات الداخلية مكان شريحة Chrome في الصورة.
-  site_info_btn_ = MakeIconButton(
+  site_info_btn_ = MakeChromeIconButton(
       icon::kGlobe, kBtnSiteInfo,
-      rtl ? "معلومات الموقع" : "Site information", color::kCreamMuted,
-      28, 24, 18);
-  site_info_btn_->SetBackgroundColor(color::kPill);
+      rtl ? "معلومات الموقع" : "Site information", color::kCreamMuted, 28, 24,
+      18, color::kPill, color::kToolbar);
   omnibox_ = CefTextfield::CreateTextfield(this);
   omnibox_->SetPlaceholderText(rtl ? "ابحث أو اكتب عنوانًا"
                                    : "Search or type a URL");
@@ -7717,16 +8078,16 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   window->SetThemeColor(CEF_ColorTextfieldFilledBackground, color::kPill);
   window->SetThemeColor(CEF_ColorTextfieldHover, color::kPill);
   window->SetThemeColor(CEF_ColorTextfieldBackgroundDisabled, color::kPill);
-  window->SetThemeColor(CEF_ColorTextfieldForeground, color::kWhite);
+  window->SetThemeColor(CEF_ColorTextfieldForeground, color::kCream);
   window->SetThemeColor(CEF_ColorTextfieldForegroundPlaceholder,
                         color::kCreamMuted);
   window->SetThemeColor(CEF_ColorTextfieldSelectionBackground, color::kWhite);
   window->SetThemeColor(CEF_ColorTextfieldSelectionForeground, color::kBlack);
-  omnibox_->SetFontList("sans-serif, 14px");
+  omnibox_->SetFontList("sans-serif, 13px");  // TEAM20 كما المعتمدة
   {
     int margin = 0;
     omnibox_width_ = std::clamp(
-        onyx_location_bar_layout(g_opt.width, g_opt.width - 400, 240,
+        onyx_location_bar_layout(g_opt.width, g_opt.width - 266, 240,
                                  &margin),
         240, 1080);
     Log("LOCATION_BAR_LAYOUT",
@@ -7822,9 +8183,10 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
     // معيّننا الذهبي + «ONYX RUST» كريمي مكان شريحة
     // Chrome في الصورة؛ زواياها قوس AA وخارجها الحبة.
     {
+      // TEAM20 mix: الشريحة بلون الأزرار الوسيط موحدة
       identity_chip_ = CefPanel::CreatePanel(
-          new SizedPanelDelegate(104, 24, color::kToolbar));
-      identity_chip_->SetBackgroundColor(color::kToolbar);
+          new SizedPanelDelegate(104, 24, color::kButtonBg));
+      identity_chip_->SetBackgroundColor(color::kButtonBg);
       CefBoxLayoutSettings cvs;
       cvs.horizontal = false;
       cvs.inside_border_horizontal_spacing = 0;
@@ -7833,8 +8195,8 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
       identity_chip_->SetToBoxLayout(cvs);
       auto chip_band = [&](bool top) {
         auto b = CefPanel::CreatePanel(
-            new SizedPanelDelegate(104, 4, color::kToolbar));
-        b->SetBackgroundColor(color::kToolbar);
+            new SizedPanelDelegate(104, 4, color::kButtonBg));
+        b->SetBackgroundColor(color::kButtonBg);
         CefBoxLayoutSettings hs2;
         hs2.horizontal = true;
         hs2.inside_border_horizontal_spacing = 0;
@@ -7847,7 +8209,7 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
           c->SetMinimumSize(CefSize(12, 4));
           c->SetMaximumSize(CefSize(12, 4));
           auto img = icon::PillCornerR(left, top, 12, 4, 16,
-                                       color::kToolbar, color::kToolbar,
+                                       color::kButtonBg, color::kButtonBg,
                                        color::kPill);
           c->SetImage(CEF_BUTTON_STATE_NORMAL, img);
           c->SetImage(CEF_BUTTON_STATE_HOVERED, img);
@@ -7856,8 +8218,8 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
           return CefRefPtr<CefView>(c);
         };
         auto mid = CefPanel::CreatePanel(
-            new SizedPanelDelegate(80, 4, color::kToolbar));
-        mid->SetBackgroundColor(color::kToolbar);
+            new SizedPanelDelegate(80, 4, color::kButtonBg));
+        mid->SetBackgroundColor(color::kButtonBg);
         b->AddChildView(corner(true));
         b->AddChildView(mid);
         b->AddChildView(corner(false));
@@ -7865,18 +8227,19 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
         return b;
       };
       auto chip_row = CefPanel::CreatePanel(
-          new SizedPanelDelegate(104, 16, color::kToolbar));
-      chip_row->SetBackgroundColor(color::kToolbar);
+          new SizedPanelDelegate(104, 16, color::kButtonBg));
+      chip_row->SetBackgroundColor(color::kButtonBg);
       CefBoxLayoutSettings chs;
       chs.horizontal = true;
       chs.inside_border_horizontal_spacing = 0;
       chs.between_child_spacing = 2;
       auto chip_layout = chip_row->SetToBoxLayout(chs);
-      auto chip_icon = MakeIconButton(icon::kOnyx, kBtnSiteInfo, "ONYX RUST",
-                                      color::kAccent, 20, 16, 14);
-      chip_icon->SetBackgroundColor(color::kToolbar);
+      auto chip_icon = MakeChromeIconButton(icon::kOnyx, kBtnSiteInfo,
+                                            "ONYX RUST", color::kAccent, 20,
+                                            16, 14, color::kButtonBg,
+                                            color::kButtonBg);
       auto chip_text = MakeButton("ONYX RUST", kBtnSiteInfo, 76,
-                                  color::kToolbar, color::kCream);
+                                  color::kButtonBg, color::kCream);
       chip_text->SetMinimumSize(CefSize(76, 16));
       chip_text->SetMaximumSize(CefSize(76, 16));
       chip_text->SetFontList("sans-serif, 12px");
@@ -7889,15 +8252,16 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
       identity_chip_->AddChildView(chip_row);
       identity_chip_->AddChildView(chip_band(false));
     }
-    auto shields_in = MakeIconButton(
+    // TEAM20: درع/نجمة داخل الحبة كريميان كما المعتمدة
+    // (نجمتها كريمية) لا ذهبيين، وبلا صندوق ثيم.
+    auto shields_in = MakeChromeIconButton(
         icon::kShield, kBtnShieldsIn,
-        rtl ? "درع الحماية Shields" : "Shields", color::kAccent,
-        28, 24, 18);
-    shields_in->SetBackgroundColor(color::kPill);
-    star_btn_ = MakeIconButton(icon::kStar, kBtnStar,
-                               rtl ? "إضافة إشارة" : "Bookmark this tab",
-                               color::kCream, 28, 24, 18);
-    star_btn_->SetBackgroundColor(color::kPill);
+        rtl ? "درع الحماية Shields" : "Shields", color::kCream, 28, 24, 18,
+        color::kPill, color::kToolbar);
+    star_btn_ = MakeChromeIconButton(icon::kStar, kBtnStar,
+                                     rtl ? "إضافة إشارة" : "Bookmark this tab",
+                                     color::kCream, 28, 24, 18, color::kPill,
+                                     color::kToolbar);
     // ترتيب منطقي: [حد][حشو][شريحة/قفل][نص][درع]
     // [نجمة][حشو][حد]؛ ينعكس كاملًا في RTL فالشريحة
     // يمينًا والدرع/النجمة يسارًا عند نهاية الاتجاه.
@@ -7936,7 +8300,7 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   // بهويتنا (Shields/إضافات/جانبي/محفظة/Leo/بروفايل).
   shields_btn_ = MakeIconButton(icon::kShield, kBtnShields,
                                 rtl ? "درع الحماية Shields" : "Shields",
-                                color::kAccent, 52,
+                                color::kCream, 46,
                                 layout::kMirrorToolbarButton,
                                 layout::kMirrorToolbarIcon, "0");
   shields_btn_->SetFontList("sans-serif, 12px");
@@ -7951,7 +8315,7 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
                            rtl ? "المحفظة" : "Wallet", color::kCreamMuted);
   leo_btn_ = mirror_btn(icon::kLeo, kBtnLeo, "Leo", color::kCreamMuted);
   profile_btn_ = mirror_btn(icon::kProfile, kBtnProfile,
-                            rtl ? "البروفايل" : "Profile", color::kAccent);
+                            rtl ? "البروفايل" : "Profile", color::kCream);
   menu_btn_ = CefMenuButton::CreateMenuButton(this, "");
   menu_btn_->SetAccessibleName(rtl ? "القائمة الرئيسية" : "Main menu");
   menu_btn_->SetBackgroundColor(color::kToolbar);
@@ -7961,11 +8325,18 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   menu_btn_->SetMaximumSize(CefSize(layout::kMirrorToolbarButton,
                                     layout::kMirrorToolbarButton));
   {
-    auto img =
-        icon::Make(icon::kMenu, layout::kMirrorToolbarIcon, color::kCream);
+    // TEAM20: قائمة ⋮ عمودية كما المعتمدة، كاملة الخلفية.
+    auto img = icon::MakeRect(icon::kMenuDots, layout::kMirrorToolbarButton,
+                              layout::kMirrorToolbarButton,
+                              layout::kMirrorToolbarIcon, color::kCream,
+                              color::kToolbar);
+    auto img_hover = icon::MakeRect(
+        icon::kMenuDots, layout::kMirrorToolbarButton,
+        layout::kMirrorToolbarButton, layout::kMirrorToolbarIcon,
+        color::kCream, color::kToolbar, color::kChromeHover);
     menu_btn_->SetImage(CEF_BUTTON_STATE_NORMAL, img);
-    menu_btn_->SetImage(CEF_BUTTON_STATE_HOVERED, img);
-    menu_btn_->SetImage(CEF_BUTTON_STATE_PRESSED, img);
+    menu_btn_->SetImage(CEF_BUTTON_STATE_HOVERED, img_hover);
+    menu_btn_->SetImage(CEF_BUTTON_STATE_PRESSED, img_hover);
   }
 
   std::vector<CefRefPtr<CefView>> bar_views = {
@@ -8191,6 +8562,7 @@ void ShellWindow::OnWindowDestroyed(CefRefPtr<CefWindow>) {
   pill_hover_panels_.clear();
   pill_hover_btns_.clear();
   pill_corner_btns_.clear();
+  pill_btn_images_.clear();
   tab_pills_.clear();
   coalesce_strip_ = coalesce_chrome_ = coalesce_session_ = false;
   if (private_window_ && !private_dir_.empty()) {
@@ -8300,7 +8672,7 @@ void ShellWindow::LoadIntoTab(Tab& tab, const std::string& url) {
   } else if (url.rfind("onyx://", 0) == 0) {
     std::string page = url.substr(7, url.find('?') == std::string::npos ? std::string::npos : url.find('?') - 7);
     std::string prev_title = tab.title;
-    tab.title = page;
+    tab.title = InternalTabTitle(page);
     if (IsHostPage(page)) {
       load = DataUrl(HostPageHtml(page));
     } else if (IsInternalPage(page)) {
@@ -8494,7 +8866,7 @@ void ShellWindow::OpenTab(const std::string& url_in, bool activate,
     tab.url = "onyx://newtab";
   } else if (url.rfind("onyx://", 0) == 0) {
     std::string page = url.substr(7, url.find('?') == std::string::npos ? std::string::npos : url.find('?') - 7);
-    tab.title = page;
+    tab.title = InternalTabTitle(page);
     if (IsHostPage(page)) {
       load = DataUrl(HostPageHtml(page));
       tab.url = SafeInternalTabUrl(url);
@@ -9842,28 +10214,26 @@ static cef_color_t GroupChipColor(int group_id, bool* black_text,
 // رقائق ألوان محرر المجموعة الناجحة. التكديس السابق (لوحة
 // Fill فيها صورة ثم زر شفاف) رسم خلفية ثيم بيضاء فوق اللون
 // فظهرت الرقاقة بيضاء بلا لون في لقطة مجس مستقلة.
-CefRefPtr<CefLabelButton> ShellWindow::MakeGroupChip(size_t index,
-                                                     int width, int height,
-                                                     bool collapsed_label) {
+CefRefPtr<CefView> ShellWindow::MakeGroupChip(size_t index,
+                                              int width, int height,
+                                              bool collapsed_label) {
   bool black_text = true;
   cef_color_t chip_color = GroupChipColor(tabs_[index].group_id,
                                           &black_text,
                                           tabs_[index].group_color);
-  (void)black_text;
-  // HARD-03 بمجسات لقطات: تكديس Fill (صورة حبة ثم زر نص)
-  // يرسم خلفية الزر البيضاء فوق اللون، وزر واحد بصورة بعرض
-  // الرقاقة كلها يطرد النص خارجها. الشغال: زر واحد بقطعة
-  // حبة ملونة عريضة بجانب الاسم المقروء على الداكن؛ ليست
-  // رقاقة Brave الممتلئة كلها باللون، والفرق معلن.
+  // VIS2: رقاقة ممتلئة بلون المجموعة كاملة كما Brave
+  // (title_chip_ في brave_tab_group_header.cc يمتد بعرض
+  // الرقاقة ولونه لون المجموعة ونصه بأقصى تباين)، لا قطعة
+  // ملونة بجانب اسم على الداكن كما HARD-03. البنية كبنية
+  // حبة التبويب: شريطا زاوية قوس AA فوق/تحت وصف زر
+  // بصورة خلفية كاملة بلون الرقاقة في الوسط، فلا يرسم
+  // ثيم CEF مستطيل تولبار فوق اللون.
   std::string label = collapsed_label
       ? std::string()
       : tabs_[index].group_name +
             (collapsed_groups_.count(tabs_[index].group_id) ? "  ›"
                                                             : "  ⌄");
   {
-    // TEAM9/VIS-09: عرض رقاقة بمنطق Rust (اسم كامل
-    // أو قص معلن)؛ تقدير عرض الاسم 7px/حرف عند
-    // المضيف، والاسم الكامل في الاسم الميسّر.
     int truncated = 0;
     int name_px = static_cast<int>(tabs_[index].group_name.size()) * 7;
     int chip_w = onyx_group_chip_layout(name_px + 36, width, &truncated);
@@ -9871,21 +10241,99 @@ CefRefPtr<CefLabelButton> ShellWindow::MakeGroupChip(size_t index,
     if (truncated)
       Log("GROUP_CHIP_TRUNCATED", tabs_[index].group_name);
   }
-  auto chip = CefLabelButton::CreateLabelButton(this, label);
-  chip->SetID(kBtnGroupBase + tabs_[index].group_id);
-  chip->SetAccessibleName(tabs_[index].group_name);
-  chip->SetBackgroundColor(color::kBg);
-  // TEAM10: بلا تعطيل InkDrop (كان يبيّض الزر)؛ النص
-  // أبيض على الداكن وقطعة اللون بجانبه.
-  chip->SetEnabledTextColors(color::kWhite);
-  chip->SetMinimumSize(CefSize(width, height));
-  chip->SetMaximumSize(CefSize(width, height));
-  chip->SetFontList("sans-serif, 13px");
-  int seg = collapsed_label ? width : std::min(28, width / 3);
-  auto img = icon::Pill(seg, height, chip_color, 8);
-  chip->SetImage(CEF_BUTTON_STATE_NORMAL, img);
-  chip->SetImage(CEF_BUTTON_STATE_HOVERED, img);
-  chip->SetImage(CEF_BUTTON_STATE_PRESSED, img);
+  const int band_h = std::max(2, (height - 24) / 2);
+  const int radius = 8;
+  auto chip = CefPanel::CreatePanel(
+      new SizedPanelDelegate(width, height, color::kStrip));
+  chip->SetBackgroundColor(color::kStrip);
+  CefBoxLayoutSettings vs;
+  vs.horizontal = false;
+  vs.inside_border_horizontal_spacing = 0;
+  vs.inside_border_vertical_spacing = 0;
+  vs.between_child_spacing = 0;
+  chip->SetToBoxLayout(vs);
+  auto band = [&](bool top) {
+    auto b = CefPanel::CreatePanel(
+        new SizedPanelDelegate(width, band_h, color::kStrip));
+    b->SetBackgroundColor(color::kStrip);
+    CefBoxLayoutSettings hs;
+    hs.horizontal = true;
+    hs.inside_border_horizontal_spacing = 0;
+    hs.between_child_spacing = 0;
+    auto bl = b->SetToBoxLayout(hs);
+    auto corner = [&](bool left) {
+      auto c = CefLabelButton::CreateLabelButton(this, "");
+      c->SetID(kBtnGroupBase + tabs_[index].group_id);
+      c->SetBackgroundColor(color::kStrip);
+      c->SetMinimumSize(CefSize(radius, band_h));
+      c->SetMaximumSize(CefSize(radius, band_h));
+      auto img = icon::PillCornerR(left, top, radius, band_h, 24,
+                                   chip_color, chip_color, color::kStrip);
+      c->SetImage(CEF_BUTTON_STATE_NORMAL, img);
+      c->SetImage(CEF_BUTTON_STATE_HOVERED, img);
+      c->SetImage(CEF_BUTTON_STATE_PRESSED, img);
+      c->SetAccessibleName(tabs_[index].group_name);
+      return CefRefPtr<CefView>(c);
+    };
+    auto mid = CefPanel::CreatePanel(new SizedPanelDelegate(
+        std::max(1, width - 2 * radius), band_h, chip_color));
+    mid->SetBackgroundColor(chip_color);
+    pill_bgs_.push_back({mid, chip_color});
+    b->AddChildView(corner(true));
+    b->AddChildView(mid);
+    b->AddChildView(corner(false));
+    if (bl) bl->SetFlexForView(mid, 1);
+    return b;
+  };
+  auto btn = CefLabelButton::CreateLabelButton(this, label);
+  btn->SetID(kBtnGroupBase + tabs_[index].group_id);
+  btn->SetAccessibleName(tabs_[index].group_name);
+  btn->SetBackgroundColor(chip_color);
+  btn->SetEnabledTextColors(black_text ? color::kBlack : color::kWhite);
+  // VIS2: صورة كاملة العرض تطرد النص في CefLabelButton
+  // (مقاس بلقطة: رقاقة ممتلئة بلا اسم)، فالزر بعرض نصه
+  // فقط وفواصل بلون الرقاقة تملأ الباقي كما عنوان
+  // التبويب؛ خلفية الثيم حول النص وحده حد CEF موثق.
+  int label_w = 24;
+  for (size_t i = 0; i < label.size();) {
+    unsigned char c = static_cast<unsigned char>(label[i]);
+    label_w += c < 0x80 ? 7 : 9;
+    i += c < 0x80 ? 1 : (c >= 0xf0 ? 4 : (c >= 0xe0 ? 3 : 2));
+  }
+  label_w = std::clamp(label_w, 40, width);
+  btn->SetMinimumSize(CefSize(label_w, 24));
+  btn->SetMaximumSize(CefSize(label_w, 24));
+  btn->SetFontList("sans-serif, 13px");
+  btn->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
+  auto mid_row = CefPanel::CreatePanel(
+      new SizedPanelDelegate(width, 24, chip_color));
+  mid_row->SetBackgroundColor(chip_color);
+  pill_bgs_.push_back({mid_row, chip_color});
+  CefBoxLayoutSettings ms;
+  ms.horizontal = true;
+  ms.between_child_spacing = 0;
+  auto mid_bl = mid_row->SetToBoxLayout(ms);
+  auto spacer = [&]() {
+    auto sp = CefPanel::CreatePanel(
+        new SizedPanelDelegate(1, 24, chip_color));
+    sp->SetBackgroundColor(chip_color);
+    pill_bgs_.push_back({sp, chip_color});
+    return sp;
+  };
+  auto sp_l = spacer();
+  auto sp_r = spacer();
+  mid_row->AddChildView(sp_l);
+  mid_row->AddChildView(btn);
+  mid_row->AddChildView(sp_r);
+  mid_bl->SetFlexForView(sp_l, 1);
+  mid_bl->SetFlexForView(sp_r, 1);
+  chip->AddChildView(band(true));
+  chip->AddChildView(mid_row);
+  chip->AddChildView(band(false));
+  Log("GROUP_CHIP_FILLED",
+      "group=" + std::to_string(tabs_[index].group_id) +
+          " width=" + std::to_string(width) +
+          " black_text=" + std::to_string(black_text ? 1 : 0));
   return chip;
 }
 
@@ -10574,6 +11022,7 @@ void ShellWindow::RebuildTabStrip() {
   pill_hover_panels_.clear();
   pill_hover_btns_.clear();
   pill_corner_btns_.clear();
+  pill_btn_images_.clear();
   tab_pills_.clear();
   if (vertical_tabs_ && vtab_panel_) {
     vtab_panel_->RemoveAllChildViews();
@@ -10674,7 +11123,9 @@ void ShellWindow::RebuildTabStrip() {
     int each = (available - used_pinned - chips -
                 layout::kTabGap * static_cast<int>(normal)) /
                static_cast<int>(normal);
-    width = std::clamp(each, layout::kTabMinWidth, layout::kTabMaxWidth);
+    // TEAM20: تبويب المعتمدة ~200 (MIRROR_TAB_WIDTH)
+    // لا 240؛ الحد الأقصى للمرآة هنا.
+    width = std::clamp(each, layout::kTabMinWidth, 200);
   }
   std::vector<CefRefPtr<CefView>> views;
   // زر بحث التبويبات في بداية الشريط كما Brave combo button.
@@ -10685,10 +11136,16 @@ void ShellWindow::RebuildTabStrip() {
   tab_search_btn_->SetMinimumSize(CefSize(32, 36));
   tab_search_btn_->SetMaximumSize(CefSize(32, 36));
   {
-    auto img = icon::Make(icon::kChevronDown, 18, color::kCream);
+    // TEAM20: شيفرون داخل إطار مدوّر خافت كما المعتمدة،
+    // بصورة كاملة الخلفية بلون الشريط.
+    auto img = icon::MakeRect(icon::kChevronDown, 32, 36, 16, color::kCream,
+                              color::kStrip, 0, color::kPillBorder);
+    auto img_hover = icon::MakeRect(icon::kChevronDown, 32, 36, 16,
+                                    color::kCream, color::kStrip,
+                                    color::kStripHover, color::kPillBorder);
     tab_search_btn_->SetImage(CEF_BUTTON_STATE_NORMAL, img);
-    tab_search_btn_->SetImage(CEF_BUTTON_STATE_HOVERED, img);
-    tab_search_btn_->SetImage(CEF_BUTTON_STATE_PRESSED, img);
+    tab_search_btn_->SetImage(CEF_BUTTON_STATE_HOVERED, img_hover);
+    tab_search_btn_->SetImage(CEF_BUTTON_STATE_PRESSED, img_hover);
   }
   // TEAM11: حارس حافة بداية الاتجاه؛ زر البحث كان يُقصّ
   // عند حافة RTL رغم الحشو (تجاوز تخطيط CEF مقاس باللقطة).
@@ -10701,7 +11158,7 @@ void ShellWindow::RebuildTabStrip() {
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (tabs_[i].group_id > 0 && tabs_[i].group_id != last_group) {
       last_group = tabs_[i].group_id;
-      views.push_back(MakeGroupChip(i, 152, 32, false));
+      views.push_back(MakeGroupChip(i, 152, 36, false));
     }
     if (tabs_[i].group_id == 0) last_group = 0;
     if (tabs_[i].group_id > 0 && collapsed_groups_.count(tabs_[i].group_id) &&
@@ -10711,10 +11168,10 @@ void ShellWindow::RebuildTabStrip() {
         i, tabs_[i].pinned ? layout::kPinnedTabWidth : width, false));
   }
   {
-    auto plus = MakeIconButton(icon::kPlus, kBtnNewTab,
-                               rtl ? "تبويب جديد" : "New tab",
-                               color::kCream, 32, 36, 18);
-    plus->SetBackgroundColor(color::kStrip);
+    auto plus = MakeChromeIconButton(icon::kPlus, kBtnNewTab,
+                                     rtl ? "تبويب جديد" : "New tab",
+                                     color::kCream, 32, 36, 16, color::kStrip,
+                                     color::kStripHover);
     views.push_back(plus);
   }
   auto spacer = CefPanel::CreatePanel(
@@ -10727,9 +11184,12 @@ void ShellWindow::RebuildTabStrip() {
        {std::tuple{icon::kMinimize, kBtnMin, "تصغير", "Minimize"},
         std::tuple{icon::kMaximize, kBtnMax, "تكبير", "Maximize"},
         std::tuple{icon::kClose, kBtnCloseWin, "إغلاق", "Close"}}) {
-    auto wb = MakeIconButton(ic, id, rtl ? ar : en, color::kCream, 46, 36,
-                             16);
-    wb->SetBackgroundColor(color::kStrip);
+    // TEAM20: أزرار نافذة بلا صناديق ثيم؛ رمز أرقّ 13
+    // كما المعتمدة وhover مدوّر (إغلاق بلمحة حمراء خافتة).
+    auto wb = MakeChromeIconButton(
+        ic, id, rtl ? ar : en, color::kCream, 46, 36, 13, color::kStrip,
+        id == kBtnCloseWin ? CefColorSetARGB(255, 0x6e, 0x35, 0x26)
+                           : color::kStripHover);
     views.push_back(wb);
   }
   if (rtl) std::reverse(views.begin(), views.end());
@@ -11110,6 +11570,14 @@ void ShellWindow::OnButtonStateChanged(CefRefPtr<CefButton> button) {
     btn->SetBackgroundColor(bg);
     btn->SetEnabledTextColors(fg);
   }
+  // TEAM20: صور الأزرار كاملة الخلفية تتبع hover الحبة.
+  for (auto& bi : pill_btn_images_[index]) {
+    if (!bi.btn) continue;
+    auto img = hovered ? bi.hover : bi.normal;
+    bi.btn->SetImage(CEF_BUTTON_STATE_NORMAL, img);
+    bi.btn->SetImage(CEF_BUTTON_STATE_HOVERED, img);
+    bi.btn->SetImage(CEF_BUTTON_STATE_PRESSED, img);
+  }
   // TEAM18: زوايا مدوّرة بلون hover نفسه وخارجها لون
   // الشريط (حد غير النشط هو لون الحبة أصلًا).
   for (auto& corner : pill_corner_btns_[index]) {
@@ -11312,14 +11780,14 @@ void ShellWindow::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
   // TEAM18-MENU حكم بصري: ألفا 242 لا 224 حتى لا
   // تنفذ شرائح NTP من صف خروج، وسطح أفتح قليلًا
   // نحو وسيط الصورة (35,32,27) فوق خلفية داكنة.
-  const cef_color_t kMenuBg = CefColorSetARGB(242, 30, 26, 20);
+  const cef_color_t kMenuBg = CefColorSetARGB(238, 34, 29, 23);  // TEAM19 زجاج أدفأ فوق الصورة
   const cef_color_t kClear = CefColorSetARGB(0, 0, 0, 0);
   const cef_color_t kMenuText = CefColorSetARGB(255, 242, 234, 216);
-  const cef_color_t kMenuMuted = CefColorSetARGB(255, 184, 171, 140);
+  const cef_color_t kMenuMuted = CefColorSetARGB(255, 175, 162, 132);
   const cef_color_t kMenuIcon = CefColorSetARGB(255, 216, 205, 178);
   const cef_color_t kMenuDisabled = CefColorSetARGB(255, 120, 110, 92);
-  const cef_color_t kMenuSep = CefColorSetARGB(255, 84, 70, 46);
-  const cef_color_t kMenuBorder = CefColorSetARGB(255, 110, 92, 58);
+  const cef_color_t kMenuSep = CefColorSetARGB(255, 70, 58, 40);
+  const cef_color_t kMenuBorder = CefColorSetARGB(255, 92, 76, 52);
   int rows = 0, seps = 0;
   for (auto& e : entries) (e.separator ? seps : rows)++;
   if (!title.empty()) rows++;  // صف رجوع
