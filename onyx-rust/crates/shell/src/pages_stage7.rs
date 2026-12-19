@@ -3352,10 +3352,7 @@ fn handle_action_channel(page: &str, dir: &Path, query: &str, secret_channel: bo
                 return "TEAM16_NEEDS_CONFIRM".into();
             }
             let (event, fields) = if page == "talk" {
-                (
-                    "talk-decide",
-                    format!("{}\t0\t0\tcreate", dir.display()),
-                )
+                ("talk-decide", format!("{}\t0\t0\tcreate", dir.display()))
             } else {
                 (
                     "account-decide",
@@ -5162,8 +5159,12 @@ mod tests {
         assert_eq!(models.len(), 15);
         assert!(models.iter().all(|m| m.server_ready));
         // فعل أساسي مفعّل فقط حيث هدف + جاهزية:
-        // البحث له صفحة، والحساب بلا هدف يبقى معطّلًا
-        // بسببه رغم جاهزية الخادم.
+        // البحث له صفحة، وTEAM16 أعطى الحساب صفحة
+        // مخصصة (`onyx://account`) ففعله يفتحها فوق
+        // جاهزية الخادم، لكن عائق الميزة/التهيئة يبقى
+        // معلنًا والدخول نفسه محجوب ببوابته عليها.
+        // خدمة بلا هدف (الإعلانات) تبقى معطّلة رغم
+        // جاهزية خادمها.
         let search = models
             .iter()
             .find(|m| m.service == onyx_rust_services::ServiceId::Search)
@@ -5173,9 +5174,17 @@ mod tests {
             .iter()
             .find(|m| m.service == onyx_rust_services::ServiceId::Account)
             .unwrap();
-        assert!(!account.primary_enabled && account.blocker_ar.is_some());
+        assert_eq!(account.primary_target, Some("onyx://account"));
+        assert!(account.primary_enabled && account.blocker_ar.is_some());
+        let ads = models
+            .iter()
+            .find(|m| m.service == onyx_rust_services::ServiceId::Ads)
+            .unwrap();
+        assert!(ads.primary_target.is_none() && !ads.primary_enabled);
         let detail = render_page("services", &dir, "service=account");
-        assert!(detail.contains("لا صفحة مخصصة لهذه الخدمة بعد"), "{detail}");
+        assert!(detail.contains("onyx://account"), "{detail}");
+        assert!(detail.contains("العائق الحالي:"), "{detail}");
+        assert!(!detail.contains("لا صفحة مخصصة لهذه الخدمة بعد"), "{detail}");
         // وجهة Brave/بمسار/باعتماد/بلا تأكيد/خاصة/
         // مجهولة: رفض بلا كتابة فوق القائمة.
         for (query, want) in [
