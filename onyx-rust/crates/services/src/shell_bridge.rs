@@ -656,10 +656,7 @@ mod tests {
             primary_action_target(ServiceId::Account),
             Some("onyx://account")
         );
-        assert_eq!(
-            primary_action_target(ServiceId::Talk),
-            Some("onyx://talk")
-        );
+        assert_eq!(primary_action_target(ServiceId::Talk), Some("onyx://talk"));
     }
 
     #[test]
