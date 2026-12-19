@@ -39,9 +39,9 @@ fn row_meta(id: ServiceId) -> (&'static str, &'static str, Surface, &'static str
     match id {
         ServiceId::Sync => (
             "المزامنة",
-            "سلسلة أجهزة بلا حساب",
+            "ملغاة — محلي فقط بقرار عبد الله",
             Surface::Settings,
-            "بدء سلسلة مزامنة",
+            "ملغاة",
         ),
         ServiceId::Translate => (
             "الترجمة",
@@ -57,9 +57,9 @@ fn row_meta(id: ServiceId) -> (&'static str, &'static str, Surface, &'static str
         ),
         ServiceId::News => (
             "الأخبار",
-            "خلاصة مخصصة محليًا",
+            "ملغاة — محلي فقط بقرار عبد الله",
             Surface::NewTab,
-            "تخصيص الخلاصة",
+            "ملغاة",
         ),
         ServiceId::Search => (
             "البحث",
@@ -179,10 +179,10 @@ pub fn service_from_key(key: &str) -> Option<ServiceId> {
 /// الفعل معطّلًا ببوابته لا رابطًا ميتًا.
 pub fn primary_action_target(id: ServiceId) -> Option<&'static str> {
     match id {
-        ServiceId::Sync => Some("onyx://sync"),
+        // بند 40: مزامنة/أخبار ملغاتان، لا هدف فعل.
+        ServiceId::Sync | ServiceId::News => None,
         ServiceId::Translate => Some("onyx://translate"),
         ServiceId::Leo => Some("onyx://leo"),
-        ServiceId::News => Some("onyx://news"),
         ServiceId::Search => Some("onyx://search"),
         // TEAM16: صفحتا Talk/حساب مخصصتان في shell
         // (بواباتهما وقراراتهما عليهما) ففعلهما
@@ -253,15 +253,13 @@ pub fn decision_from_config_values_for(
     consent: &str,
 ) -> ServiceDecision {
     match id {
+        // بند 40: مزامنة/أخبار ملغاتان مهما حُفظ قديمًا.
+        ServiceId::Sync | ServiceId::News => ServiceDecision {
+            enabled: false,
+            consent: false,
+        },
         ServiceId::P3a => {
             let on = enabled != "0";
-            ServiceDecision {
-                enabled: on,
-                consent: on,
-            }
-        }
-        ServiceId::Sync => {
-            let on = enabled == "1";
             ServiceDecision {
                 enabled: on,
                 consent: on,
@@ -368,10 +366,12 @@ pub fn page_models(services: &OwnServices) -> Vec<PageModel> {
                 Option<&'static str>,
                 Option<&'static str>,
             ) = match id {
+                // بند 40: لا مزامنة أصلًا — ملغاة بقرار
+                // عبد الله، لا محلي جاهز ولا زر مفعّل.
                 ServiceId::Sync => (
-                    true,
-                    Some("سلسلة بلا حساب وخادم صندوق أعمى محليان؛ مطفأة حتى بدء/انضمام صريح، والنشر قرار تشغيل"),
+                    false,
                     None,
+                    Some("المزامنة ملغاة بقرار عبد الله — محلي فقط، لا خدمة مزامنة"),
                 ),
                 ServiceId::Translate => (
                     true,
@@ -387,23 +387,18 @@ pub fn page_models(services: &OwnServices) -> Vec<PageModel> {
                         Some("اتفاق أول استعمال لم يُقبل بعد")
                     },
                 ),
-                // بوابة الصفحة هي `IsEnabled` الأصل
-                // (TEAM13): إظهار اليوم والانضمام معًا
-                // وبلا تعطيل سياسة مُدار، لا الانضمام وحده.
+                // بند 40: لا أخبار أصلًا — ملغاة بقرار
+                // عبد الله ولو إظهار/انضمام/سياسة.
                 ServiceId::News => (
-                    services.news.is_enabled(),
-                    Some("خلاصة محلية وRSS مباشر بلا خادمنا"),
-                    if services.news.is_enabled() {
-                        None
-                    } else if services.news.disabled_by_policy_managed
-                        && services.news.disabled_by_policy
-                    {
-                        Some("الأخبار معطلة بسياسة مُدارة")
-                    } else {
-                        Some("الأخبار غير مفعّلة من المستخدم بعد")
-                    },
+                    false,
+                    None,
+                    Some("الأخبار ملغاة بقرار عبد الله — محلي فقط، لا خدمة أخبار"),
                 ),
-                ServiceId::Search => (true, Some("فهرس محلي واقتراحات من سجلك فقط"), None),
+                ServiceId::Search => (
+                    true,
+                    Some("فهرس محلي فقط؛ لا اقتراحات بحث، والبحث بعد Enter للمحرك المختار"),
+                    None,
+                ),
                 // التهيئة وحدها لا جاهزية (TEAM15): ميزة
                 // الحساب مطفأة افتراضيًا في الأصل
                 // (TEAM14) فالصفحة لا تعلن محليًا جاهزًا
@@ -460,9 +455,7 @@ pub fn page_models(services: &OwnServices) -> Vec<PageModel> {
                     Some("قواعد موقعة محليًا بموافقتك ومعاينتك"),
                     match &services.psst {
                         None => Some("يحتاج مفتاح مكونات من المضيف للتهيئة"),
-                        Some(p) if !p.feature_enabled => {
-                            Some("ميزة PSST مطفأة افتراضيًا كما الأصل")
-                        }
+                        Some(p) if !p.feature_enabled => Some("ميزة PSST مطفأة افتراضيًا كما الأصل"),
                         Some(p) if !p.is_enabled() => Some("PSST مطفأ من إعداد البروفايل"),
                         Some(_) => None,
                     },
@@ -677,21 +670,16 @@ mod tests {
                 consent: false
             }
         );
-        // Sync: مطفأ حتى opt-in صريح.
-        assert_eq!(
-            decision_from_config_values_for(ServiceId::Sync, "", "1"),
-            ServiceDecision {
-                enabled: false,
-                consent: false
-            }
-        );
-        assert_eq!(
-            decision_from_config_values_for(ServiceId::Sync, "1", ""),
-            ServiceDecision {
-                enabled: true,
-                consent: true
-            }
-        );
+        // Sync/News ملغاتان (بند 40) ولو قيمة محفوظة 1.
+        for id in [ServiceId::Sync, ServiceId::News] {
+            assert_eq!(
+                decision_from_config_values_for(id, "1", "1"),
+                ServiceDecision {
+                    enabled: false,
+                    consent: false
+                }
+            );
+        }
         // وجهة P3A مضبوطة + افتراضي الأصل = جاهز؛
         // وبلا وجهة = غير مهيأ لا إرسال.
         let mut services = OwnServices::new();
@@ -712,12 +700,17 @@ mod tests {
         let mut services = OwnServices::new();
         services
             .registry
-            .configure(ServiceId::Sync, Some("http://localhost:8443"), true, true)
+            .configure(
+                ServiceId::Translate,
+                Some("http://localhost:8443"),
+                true,
+                true,
+            )
             .unwrap();
         let row = services
             .rows()
             .into_iter()
-            .find(|r| r.service == ServiceId::Sync)
+            .find(|r| r.service == ServiceId::Translate)
             .unwrap();
         assert_eq!(row.gate, Gate::ReadyLocal);
         assert_eq!(shell_gate(row.gate), "ReadyLocal");
@@ -768,11 +761,18 @@ mod tests {
             },
         );
         let models = services.page_models();
-        let sync = models
+        // بند 40: مزامنة/أخبار ملغاتان ولو وجهة محلية
+        // وموافقة كاملة؛ غيرهما محلي جاهز.
+        for id in [ServiceId::Sync, ServiceId::News] {
+            let m = models.iter().find(|m| m.service == id).unwrap();
+            assert_eq!(m.gate, Gate::DisabledByDecision, "{id:?}");
+            assert!(!m.server_ready && !m.primary_enabled, "{id:?}");
+        }
+        let translate = models
             .iter()
-            .find(|m| m.service == ServiceId::Sync)
+            .find(|m| m.service == ServiceId::Translate)
             .unwrap();
-        assert!(sync.server_ready && sync.primary_enabled);
+        assert!(translate.server_ready && translate.primary_enabled);
         let talk = models
             .iter()
             .find(|m| m.service == ServiceId::Talk)
@@ -831,16 +831,17 @@ mod tests {
         services.news.show_on_ntp = true;
         services.talk.as_mut().unwrap().disabled_by_policy = true;
         let models = services.page_models();
-        for id in [
-            ServiceId::Account,
-            ServiceId::Psst,
-            ServiceId::EmailAliases,
-            ServiceId::News,
-        ] {
+        for id in [ServiceId::Account, ServiceId::Psst, ServiceId::EmailAliases] {
             let m = models.iter().find(|m| m.service == id).unwrap();
             assert!(m.local_ready, "{id:?}");
             assert!(m.blocker_ar.is_none(), "{id:?}");
         }
+        // أخبار ملغاة (بند 40): إظهار/انضمام لا يفتحانها.
+        let news = models
+            .iter()
+            .find(|m| m.service == ServiceId::News)
+            .unwrap();
+        assert!(!news.local_ready && news.blocker_ar.is_some());
         let talk = models
             .iter()
             .find(|m| m.service == ServiceId::Talk)

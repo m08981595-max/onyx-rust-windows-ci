@@ -13,13 +13,13 @@
 //! لا موافقة ثانية منفصلة عن مفتاح التفعيل في الأصل،
 //! فلا نخترعها هنا.
 //!
-//! قيد الخادم المعلن (لا انحراف سلوكي): لا مجمّع
-//! منشور عندنا ولا وجهة/مفتاح Brave، فالتفعيل
-//! الافتراضي لا يرسل شيئًا حتى تُضبط وجهة مقابلنا
-//! صراحة في التهيئة؛ قبلها البوابة `NotConfigured`
-//! ولا جمع ولا إرسال. الأسئلة معلنة بنصها، والتجميع
-//! محلي، ولا رقم يخرج دون عتبة عينة، ولا معرّف في
-//! الرسالة. التدلاء من كريت p3a الحالي عبر واجهته.
+//! محلي فقط (قرار عبد الله 2026-12-19 بند 40، ينسخ
+//! إرسال P3A لنظير خادمي): التسجيل والتجميع والعرض
+//! والحذف على الجهاز وحده، ولا إرسال لأي وجهة خارجية
+//! مهما هُيئت؛ رسالة الإصدار لوجهة محلية صريحة فقط.
+//! الأسئلة معلنة بنصها، ولا رقم يخرج دون عتبة عينة،
+//! ولا معرّف في الرسالة. التدلاء من كريت p3a الحالي
+//! عبر واجهته.
 
 use crate::{Gate, ServiceConfig, ServiceId};
 use std::collections::BTreeMap;
@@ -108,17 +108,14 @@ impl P3aService {
         }
     }
 
-    /// هل يجوز الجمع الآن؟ مفتاح الإعدادات مفعّل
-    /// (افتراضي الأصل) ووجهة مقابلنا مضبوطة ومفعّلة
-    /// في التهيئة. لا موافقة ثانية: المفتاح هو التحكم
-    /// الوحيد في الأصل. بلا وجهة: لا جمع ولا إرسال
-    /// رغم التفعيل الافتراضي (قيد خادم معلن).
+    /// هل يجوز التسجيل المحلي الآن؟ مفتاح الإعدادات
+    /// مفعّل (افتراضي الأصل) وحده؛ لا موافقة ثانية ولا
+    /// وجهة لازمة لأن التسجيل محلي فقط (بند 40):
+    /// يُسجَّل ويُجمَّع ويُعرض ويُحذف على الجهاز وحده،
+    /// ولا يُرسل لأي وجهة خارجية مهما هُيئت.
     fn collection_gate(&self) -> Option<Gate> {
         if !self.enabled_in_settings || !self.config.enabled {
             return Some(Gate::DisabledByDecision);
-        }
-        if self.config.endpoint.is_none() {
-            return Some(Gate::NotConfigured);
         }
         None
     }
@@ -147,6 +144,13 @@ impl P3aService {
     pub fn aggregate_message(&mut self, question: &str) -> Option<Vec<u8>> {
         if self.collection_gate().is_some() {
             return None;
+        }
+        // بند 40: رسالة الإصدار لوجهة محلية صريحة فقط؛
+        // بلا وجهة أو بوجهة خارجية لا رسالة أصلًا،
+        // والتسجيل يبقى محليًا في العدّادات.
+        match self.config.endpoint.as_ref() {
+            Some(ep) if ep.is_local() => {}
+            _ => return None,
         }
         let total: u64 = self
             .counts
@@ -207,15 +211,11 @@ impl P3aService {
     /// بوابة العرض في صفحات الخدمات لهذه الحالة.
     pub fn gate(&self) -> Gate {
         self.collection_gate().unwrap_or_else(|| {
-            if self
-                .config
-                .endpoint
-                .as_ref()
-                .is_some_and(|ep| ep.is_local())
-            {
-                Gate::ReadyLocal
-            } else {
-                Gate::ReadyConfiguredUnverified
+            match self.config.endpoint.as_ref() {
+                // محلي فقط (بند 40): خارجي مرفوض بالبوابة.
+                Some(ep) if ep.is_local() => Gate::ReadyLocal,
+                Some(_) => Gate::DisabledByDecision,
+                None => Gate::NotConfigured,
             }
         })
     }
@@ -248,15 +248,23 @@ mod tests {
         assert!(p.enabled_in_settings && p.stats_usage_ping_enabled);
         assert!(p.notice_acknowledged);
         assert!(!P3aService::with_first_run(false).notice_acknowledged);
-        // قيد الخادم: بلا وجهة مقابلنا لا جمع ولا
-        // إرسال رغم التفعيل الافتراضي.
-        assert_eq!(
+        // بند 40 تسجيل محلي: بلا وجهة يُسجَّل محليًا
+        // ولا رسالة إرسال ولا سجل إرسال أصلًا.
+        assert!(matches!(
             p.record("onyx.tabs.open_count", 7),
-            P3aOutcome::Gated(Gate::NotConfigured)
-        );
+            P3aOutcome::RecordedLocally { .. }
+        ));
+        for _ in 1..MIN_SAMPLE_TO_RELEASE {
+            p.record("onyx.tabs.open_count", 7);
+        }
         assert!(p.aggregate_message("onyx.tabs.open_count").is_none());
         assert!(p.sent_log().is_empty());
         assert_eq!(p.gate(), Gate::NotConfigured);
+        // وجهة خارجية مزروعة لا تفتح إصدارًا أيضًا.
+        p.config.endpoint = Some(Endpoint::parse("https://p3a.example.com").unwrap());
+        assert!(p.aggregate_message("onyx.tabs.open_count").is_none());
+        assert!(p.sent_log().is_empty());
+        assert_eq!(p.gate(), Gate::DisabledByDecision);
     }
 
     #[test]

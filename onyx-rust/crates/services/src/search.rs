@@ -1,16 +1,22 @@
 //! Search — مقابلنا الخاص: محركنا في موضع محرك الأصل
-//! بنفس اختيار المحركات والاقتراحات وقواعد الخاص/Tor،
-//! وخدمة نتائج على وجهتنا عند تهيئتها (مزود مرخص خلفها
-//! قرار عبد الله وميزانيته). محليًا: فهرس مقلوب حقيقي
-//! فوق وثائق يزودها المنادي واقتراحات من سجل المستخدم
-//! فقط — لا استعلام يغادر بلا وجهة وموافقة. واصف
-//! DuckDuckGo من كريت search الحالي كخيار مستخدم.
+//! بنفس اختيار المحركات وقواعد الخاص/Tor، وخدمة نتائج
+//! على وجهتنا عند تهيئتها (مزود مرخص خلفها قرار
+//! عبد الله وميزانيته). محليًا: فهرس مقلوب حقيقي فوق
+//! وثائق يزودها المنادي — لا استعلام يغادر بلا وجهة
+//! وموافقة. واصف DuckDuckGo من كريت search الحالي
+//! كخيار مستخدم.
+//!
+//! انحراف معلن عن Brave (قرار عبد الله 2026-12-19،
+//! SPEC بند 39): لا اقتراحات بحث إطلاقًا — لا خدمة
+//! اقتراحات ولا خوادم/وجهات خارجية لها ولا قالب رابط
+//! اقتراحات في واصف أي محرك. البحث نفسه لا يخرج إلا
+//! بعد Enter إلى المحرك المختار؛ الكتابة قبل Enter
+//! صفر طلبات بحث/اقتراحات.
 
 use crate::{bounded_text, valid_web_url, Endpoint, Gate, ServiceConfig, ServiceId};
 
 /// حدود فهرس/سجل/استعلام محلية.
 pub const MAX_INDEX_DOCS: usize = 10_000;
-pub const MAX_HISTORY_TERMS: usize = 1_000;
 pub const MAX_QUERY_CHARS: usize = 512;
 pub const MAX_LOCAL_RESULTS: usize = 50;
 use std::collections::BTreeMap;
@@ -20,7 +26,6 @@ pub struct EngineDescriptor {
     pub name: String,
     pub keyword: String,
     pub search_url_template: String,
-    pub suggest_url_template: Option<String>,
     pub is_ours: bool,
 }
 
@@ -39,24 +44,14 @@ pub enum SearchOutcome {
         url: String,
     },
     Gated(Gate),
-    /// استعلام صارم مرفوض قبل أي إرسال اقتراحات.
+    /// استعلام صارم مرفوض قبل أي إرسال بحث.
     StrictQueryRejected,
 }
 
 pub struct SearchService {
     pub config: ServiceConfig,
-    /// `search.suggest_enabled`: افتراضيه في الأصل false
-    /// (`brave_profile_prefs.cc:247-249` «Disable search
-    /// suggestion»)، ولا يصير افتراضيه true إلا بمسار أول
-    /// تشغيل لبلد مستهدف (انظر الدالتين أسفل).
-    pub suggestions_enabled: bool,
-    /// `brave.enable_search_suggestions_by_default` (local
-    /// state): مسجل false (`brave_local_state_prefs.cc:223`)
-    /// ويُضبط عند أول تشغيل فقط.
-    pub enable_search_suggestions_by_default: bool,
     index: BTreeMap<String, Vec<usize>>,
     docs: Vec<(String, String, String)>, // title,url,text
-    history_terms: Vec<String>,
     backup_used_today: u32,
     backup_day: i64,
     pub backup_daily_limit: u32,
@@ -72,52 +67,23 @@ impl SearchService {
     pub fn new() -> Self {
         Self {
             config: ServiceConfig::default(),
-            suggestions_enabled: false,
-            enable_search_suggestions_by_default: false,
             index: BTreeMap::new(),
             docs: Vec::new(),
-            history_terms: Vec::new(),
             backup_used_today: 0,
             backup_day: i64::MIN,
             backup_daily_limit: 20,
         }
     }
 
-    /// `PrepareSearchSuggestionsConfig` حرفيًا
-    /// (`search_engine_provider_util.cc:142-154`): عند أول
-    /// تشغيل فقط يُضبط علم local state بحسب بلد افتراضي
-    /// ضمن القائمة المستهدفة حرفيًا (سطرا 35-37)؛ غير أول
-    /// تشغيل لا يمس شيئًا.
-    pub fn prepare_search_suggestions_config(&mut self, first_run: bool, country_code: &str) {
-        if !first_run {
-            return;
-        }
-        const TARGET_COUNTRIES: [&str; 12] = [
-            "AR", "AT", "BR", "CA", "DE", "ES", "FR", "GB", "IN", "IT", "MX", "US",
-        ];
-        self.enable_search_suggestions_by_default = TARGET_COUNTRIES.contains(&country_code);
-    }
-
-    /// `UpdateDefaultSearchSuggestionsPrefs` حرفيًا
-    /// (سطور 156-164): إن كان علم local state مفعّلًا صار
-    /// افتراضي `search.suggest_enabled` هو true؛ وإلا لا
-    /// يُمس. هنا الحقل هو القيمة الفعالة للمستخدم الذي لم
-    /// يختر بعد، فالتفعيل يرفعه ولا يطفئ اختيارًا قائمًا.
-    pub fn update_default_search_suggestions_prefs(&mut self) {
-        if self.enable_search_suggestions_by_default {
-            self.suggestions_enabled = true;
-        }
-    }
-
     /// واصف محركنا من وجهتنا المهيأة؛ بلا وجهة لا واصف
     /// مخترع (يبقى خيار الطرف الثالث من الكريت الحالي).
     pub fn our_engine(&self) -> Option<EngineDescriptor> {
-        let ep = self.config.endpoint.as_ref()?;
+        // محلي فقط (بند 40): وجهة خارجية لا تصنع محركًا.
+        let ep = self.config.endpoint.as_ref().filter(|ep| ep.is_local())?;
         Some(EngineDescriptor {
             name: "ONYX Search".into(),
             keyword: "onyx".into(),
             search_url_template: ep.url("search?q={searchTerms}"),
-            suggest_url_template: Some(ep.url("api/suggest?q={searchTerms}")),
             is_ours: true,
         })
     }
@@ -128,13 +94,12 @@ impl SearchService {
             name: e.name,
             keyword: e.keyword,
             search_url_template: e.search_url.unwrap_or_default(),
-            suggest_url_template: e.suggest_url,
             is_ours: false,
         }
     }
 
-    /// فحص استعلام صارم قبل الاقتراحات: لا روابط ولا
-    /// بريد ولا أرقام طويلة تغادر كاقتراح.
+    /// فحص استعلام صارم قبل إرسال البحث: لا روابط ولا
+    /// بريد ولا أرقام طويلة تغادر تلقائيًا.
     pub fn strict_query_ok(query: &str) -> bool {
         let q = query.trim();
         !q.is_empty()
@@ -143,7 +108,7 @@ impl SearchService {
             && !q.contains('@')
             && !q.to_ascii_lowercase().starts_with("www.")
             // أرقام بأي كتابة (عربية مشرقية إلخ) لا ASCII فقط:
-            // رقم هاتف/بطاقة لا يغادر كاقتراح بأي صورة.
+            // رقم هاتف/بطاقة لا يغادر تلقائيًا بأي صورة.
             && q.chars().filter(|c| c.is_numeric()).count() < 7
     }
 
@@ -165,41 +130,6 @@ impl SearchService {
         }
         self.docs.push((title.into(), url.into(), text.into()));
         true
-    }
-
-    pub fn record_history_term(&mut self, term: &str) {
-        // لا يُحفظ أصلًا ما لا يجوز اقتراحه (بريد/رابط/
-        // أرقام طويلة): كان يُحفظ ثم يظهر باقتراح جزئي.
-        let term = term.trim();
-        if !Self::strict_query_ok(term)
-            || self
-                .history_terms
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case(term))
-        {
-            return;
-        }
-        if self.history_terms.len() >= MAX_HISTORY_TERMS {
-            self.history_terms.remove(0);
-        }
-        self.history_terms.push(term.into());
-    }
-    pub fn clear_history_terms(&mut self) {
-        self.history_terms.clear();
-    }
-
-    /// اقتراحات محلية من سجل المستخدم فقط.
-    pub fn suggest(&self, prefix: &str) -> Vec<String> {
-        if !self.suggestions_enabled || !Self::strict_query_ok(prefix) {
-            return Vec::new();
-        }
-        let p = prefix.to_lowercase();
-        self.history_terms
-            .iter()
-            .filter(|t| t.to_lowercase().starts_with(&p))
-            .take(8)
-            .cloned()
-            .collect()
     }
 
     /// بحث: وجهة مهيأة وموافق ← طلب لخدمتنا؛ غير ذلك
@@ -300,7 +230,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_index_suggest_and_gate() {
+    fn local_index_and_gate() {
         let mut s = SearchService::new();
         s.index_document(
             "ONYX browser",
@@ -316,12 +246,6 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(matches!(s.search("zzzqqq", false), SearchOutcome::Gated(_)));
-        s.record_history_term("onyx rust");
-        // الافتراضي معطّل كما الأصل: لا اقتراح قبل تفعيل.
-        assert!(s.suggest("ony").is_empty());
-        s.suggestions_enabled = true;
-        assert_eq!(s.suggest("ony"), vec!["onyx rust".to_string()]);
-        assert!(s.suggest("user@example.com").is_empty());
         assert!(s.our_engine().is_none());
         assert!(!SearchService::third_party_default().is_ours);
     }
@@ -330,15 +254,15 @@ mod tests {
     fn configured_own_engine_and_backup_limit() {
         let mut s = SearchService::new();
         s.config = ServiceConfig {
-            endpoint: Some(Endpoint::parse("https://search.example.com").unwrap()),
+            endpoint: Some(Endpoint::parse("http://localhost:8443").unwrap()),
             enabled: true,
             consent: true,
         };
         let engine = s.our_engine().unwrap();
-        assert!(engine.is_ours && engine.search_url_template.contains("search.example.com"));
+        assert!(engine.is_ours && engine.search_url_template.contains("localhost:8443"));
         match s.search("hello world", false) {
             SearchOutcome::RemoteRequest { url } => {
-                assert_eq!(url, "https://search.example.com/search?q=hello+world")
+                assert_eq!(url, "http://localhost:8443/search?q=hello+world")
             }
             other => panic!("{other:?}"),
         }
@@ -349,10 +273,10 @@ mod tests {
         assert!(s.backup_results_allowed(20_001));
     }
     #[test]
-    fn private_window_never_sends_and_sensitive_terms_not_stored() {
+    fn private_window_never_sends_and_sensitive_query_rejected() {
         let mut s = SearchService::new();
         s.config = ServiceConfig {
-            endpoint: Some(Endpoint::parse("https://search.example.com").unwrap()),
+            endpoint: Some(Endpoint::parse("http://localhost:8443").unwrap()),
             enabled: true,
             consent: true,
         };
@@ -371,41 +295,58 @@ mod tests {
             s.search("٠١٢٣٤٥٦٧٨٩٠", false),
             SearchOutcome::StrictQueryRejected
         );
-        // ولا يُحفظ في سجل الاقتراحات أصلًا.
-        s.suggestions_enabled = true;
-        s.record_history_term("user@example.com");
-        s.record_history_term("onyx rust");
-        assert!(s.suggest("user").is_empty());
-        assert_eq!(s.suggest("ony"), vec!["onyx rust".to_string()]);
-        s.clear_history_terms();
-        assert!(s.suggest("ony").is_empty());
         // وثيقة برابط سكربت أو مكررة لا تدخل الفهرس.
         assert!(!s.index_document("x", "javascript:alert(1)", "private"));
         assert!(!s.index_document("dup", "https://example.com/onyx", "private"));
     }
 
     #[test]
-    fn team14_suggestions_default_off_first_run_countries() {
-        // افتراضي الأصل: معطّلة، وعلم local state معطّل.
+    fn no_search_suggestions_service_or_endpoint() {
+        // انحراف معلن (SPEC بند 39): لا قالب اقتراحات في
+        // واصف محركنا ولا محرك الطرف الثالث، فلا وجهة
+        // اقتراحات يمكن أن يخرج لها طلب قبل Enter أصلًا.
+        // غياب الحقل نفسه من EngineDescriptor يثبته
+        // المترجم؛ هنا نثبت أن قالب البحث وحده هو
+        // الخارج وأن لا مسار suggest في أي قالب.
         let mut s = SearchService::new();
-        assert!(!s.suggestions_enabled);
-        assert!(!s.enable_search_suggestions_by_default);
-        s.update_default_search_suggestions_prefs();
-        assert!(!s.suggestions_enabled);
-        // غير أول تشغيل: لا ضبط ولو بلد مستهدف.
-        s.prepare_search_suggestions_config(false, "US");
-        assert!(!s.enable_search_suggestions_by_default);
-        // أول تشغيل بلد غير مستهدف: يبقى معطّلًا.
-        s.prepare_search_suggestions_config(true, "EG");
-        assert!(!s.enable_search_suggestions_by_default);
-        s.update_default_search_suggestions_prefs();
-        assert!(!s.suggestions_enabled);
-        // أول تشغيل بلد مستهدف: العلم ثم الافتراضي true.
-        let mut t = SearchService::new();
-        t.prepare_search_suggestions_config(true, "DE");
-        assert!(t.enable_search_suggestions_by_default);
-        assert!(!t.suggestions_enabled, "العلم وحده لا يفعّل قبل التحديث");
-        t.update_default_search_suggestions_prefs();
-        assert!(t.suggestions_enabled);
+        s.config = ServiceConfig {
+            endpoint: Some(Endpoint::parse("http://localhost:8443").unwrap()),
+            enabled: true,
+            consent: true,
+        };
+        for engine in [
+            s.our_engine().unwrap(),
+            SearchService::third_party_default(),
+        ] {
+            assert!(
+                !engine
+                    .search_url_template
+                    .to_ascii_lowercase()
+                    .contains("suggest"),
+                "{}",
+                engine.search_url_template
+            );
+            assert!(!engine.keyword.to_ascii_lowercase().contains("suggest"));
+        }
+        // وجهة خارجية لا محرك ولا طلب (محلي فقط، بند 40).
+        let mut external = SearchService::new();
+        external.config = ServiceConfig {
+            endpoint: Some(Endpoint::parse("https://search.example.com").unwrap()),
+            enabled: true,
+            consent: true,
+        };
+        assert!(external.our_engine().is_none());
+        assert!(matches!(
+            external.search("hello", false),
+            SearchOutcome::Gated(Gate::DisabledByDecision)
+        ));
+        // بلا وجهة مهيأة لا محرك لنا ولا طلب: بحث فارغ
+        // الفهرس بوابة صريحة لا RemoteRequest.
+        let mut bare = SearchService::new();
+        assert!(bare.our_engine().is_none());
+        assert!(matches!(
+            bare.search("hello", false),
+            SearchOutcome::Gated(_)
+        ));
     }
 }

@@ -1,8 +1,11 @@
-//! مقابلات خدمات ONYX RUST الخاصة بنا — SPEC بندا 25/26
-//! (قرارا عبد الله 2026-12-18 15:26 و16:31 Cairo): الخدمات
-//! كاملة زي Brave في الشكل والاستعمال والقدرات، بخدماتنا
-//! المقابلة الخاصة حيث الخدمة خادمية، لا بنسخ نقاط Brave
-//! أو مفاتيحها أو وجهاتها.
+//! مقابلات خدمات ONYX RUST المحلية — SPEC بنود 25/26
+//! ثم قرار عبد الله الأوسع 2026-12-19 (بند 40): محلي
+//! فقط لخصوصية أكثر. لا Cloudflare ولا خدمات خارجية
+//! ولا مزامنة ولا أخبار ولا اقتراحات بحث (بند 39)؛
+//! أي وجهة غير محلية بوابتها `DisabledByDecision`
+//! مهما كانت التهيئة/الموافقة، والمزامنة والأخبار
+//! ملغاتان أصلًا ولو بوجهة محلية. البحث بعد Enter
+//! للمحرك المختار فقط، والتسجيل/السجل محلي.
 //!
 //! ما هنا: لكل خدمة من الخمس عشرة مقابل محلي كامل المنطق
 //! (حالة وبروتوكول وقرارات) مختبر، وواجهة تهيئة صريحة
@@ -151,6 +154,12 @@ impl ServiceId {
     pub const fn requires_consent(self) -> bool {
         !matches!(self, ServiceId::Updates | ServiceId::Tor)
     }
+
+    /// ملغاة بقرار عبد الله (بند 40): لا مزامنة ولا
+    /// أخبار كخدمة، ولو بوجهة محلية أو موافقة كاملة.
+    pub const fn cancelled_local_only(self) -> bool {
+        matches!(self, ServiceId::Sync | ServiceId::News)
+    }
 }
 
 /// بوابة أي فعل خدمي. المعنى مطابق لبوابة shell الحالية
@@ -166,8 +175,8 @@ pub enum Gate {
     NeedsConsent,
     /// المقابل المحلي جاهز ويعمل بلا خادم (اختبار/محلي).
     ReadyLocal,
-    /// وجهة خدمتنا مهيأة وصالحة الشكل؛ لم تُتحقق حيًا هنا
-    /// ولا يُدّعى أنها منشورة أو تعمل.
+    /// تاريخي: وجهة خارجية مهيأة. منذ بند 40 لا ترجعها
+    /// البوابة أبدًا (محلي فقط)؛ تبقى للتوافق في العرض.
     ReadyConfiguredUnverified,
 }
 
@@ -359,28 +368,28 @@ pub struct ServiceConfig {
 
 impl ServiceConfig {
     pub fn gate(&self, id: ServiceId) -> Gate {
-        if !self.enabled {
+        // بند 40 محلي فقط: مزامنة/أخبار ملغاتان، وأي
+        // وجهة خارجية (Cloudflare أو غيرها) مرفوضة
+        // بالبوابة نفسها قبل أي نقل، ولو مفعّلة وموافقًا.
+        if id.cancelled_local_only() || !self.enabled {
             return Gate::DisabledByDecision;
         }
         match &self.endpoint {
             None => Gate::NotConfigured,
-            Some(ep) => {
+            Some(ep) if !ep.is_local() => Gate::DisabledByDecision,
+            Some(_) => {
                 if id.requires_consent() && !self.consent {
                     Gate::NeedsConsent
-                } else if ep.is_local() {
-                    Gate::ReadyLocal
                 } else {
-                    Gate::ReadyConfiguredUnverified
+                    Gate::ReadyLocal
                 }
             }
         }
     }
     /// هل يجوز محاولة فعل خادمي عبر النقل المحقون؟
     pub fn may_call_server(&self, id: ServiceId) -> bool {
-        matches!(
-            self.gate(id),
-            Gate::ReadyLocal | Gate::ReadyConfiguredUnverified
-        )
+        // محلي فقط (بند 40): ReadyLocal وحدها تفتح.
+        matches!(self.gate(id), Gate::ReadyLocal)
     }
 }
 
@@ -692,49 +701,124 @@ mod tests {
 
     #[test]
     fn registry_fails_closed_until_configured_and_consented() {
+        // بند 40 محلي فقط: خدمة غير ملغاة (ترجمة) مثالًا.
         let mut reg = Registry::new();
         assert_eq!(reg.status_table().len(), 15);
         let mut no = NoTransport;
-        // افتراضيًا: مطفأ، فلا نقل.
         assert_eq!(
-            reg.call(&mut no, ServiceId::Sync, "POST", "v1/commit", vec![]),
+            reg.call(&mut no, ServiceId::Translate, "POST", "v1/commit", vec![]),
             Err(TransportError::Gated(Gate::DisabledByDecision))
         );
-        // مفعّل بلا وجهة: غير مهيأ.
         assert_eq!(
-            reg.configure(ServiceId::Sync, None, true, true).unwrap(),
+            reg.configure(ServiceId::Translate, None, true, true)
+                .unwrap(),
             Gate::NotConfigured
         );
-        // وجهة بعيدة بلا موافقة: يحتاج موافقة، ولا يُدّعى نشر.
+        // وجهة خارجية (Cloudflare/غيرها) مرفوضة بالبوابة
+        // ولو بموافقة كاملة: لا خدمة خارجية إطلاقًا.
+        for consent in [false, true] {
+            assert_eq!(
+                reg.configure(
+                    ServiceId::Translate,
+                    Some("https://translate.example.com"),
+                    true,
+                    consent
+                )
+                .unwrap(),
+                Gate::DisabledByDecision
+            );
+        }
+        assert_eq!(
+            reg.call(&mut no, ServiceId::Translate, "POST", "v1/commit", vec![1]),
+            Err(TransportError::Gated(Gate::DisabledByDecision))
+        );
+        // محلي بلا موافقة يحتاج موافقة؛ وبها جاهز محليًا،
+        // والنقل الافتراضي يفشل صراحة بدل نجاح كاذب.
         assert_eq!(
             reg.configure(
-                ServiceId::Sync,
-                Some("https://sync.example.com"),
+                ServiceId::Translate,
+                Some("http://localhost:8443"),
                 true,
                 false
             )
             .unwrap(),
             Gate::NeedsConsent
         );
+        reg.configure(
+            ServiceId::Translate,
+            Some("http://localhost:8443"),
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(reg.gate(ServiceId::Translate), Gate::ReadyLocal);
         assert_eq!(
-            reg.configure(
-                ServiceId::Sync,
-                Some("https://sync.example.com"),
-                true,
-                true
-            )
-            .unwrap(),
-            Gate::ReadyConfiguredUnverified
-        );
-        // محلي مهيأ + موافقة: جاهز محليًا، والنقل الافتراضي
-        // يفشل صراحة بدل نجاح كاذب.
-        reg.configure(ServiceId::Sync, Some("http://localhost:8443"), true, true)
-            .unwrap();
-        assert_eq!(reg.gate(ServiceId::Sync), Gate::ReadyLocal);
-        assert_eq!(
-            reg.call(&mut no, ServiceId::Sync, "POST", "v1/commit", vec![1]),
+            reg.call(&mut no, ServiceId::Translate, "POST", "v1/commit", vec![1]),
             Err(TransportError::NoTransport)
         );
+        // مزامنة/أخبار ملغاتان ولو محليًا وبموافقة كاملة.
+        for id in [ServiceId::Sync, ServiceId::News] {
+            assert!(id.cancelled_local_only());
+            assert_eq!(
+                reg.configure(id, Some("http://localhost:8443"), true, true)
+                    .unwrap(),
+                Gate::DisabledByDecision
+            );
+            assert_eq!(
+                reg.call(&mut no, id, "POST", "v1/commit", vec![1]),
+                Err(TransportError::Gated(Gate::DisabledByDecision))
+            );
+        }
+    }
+
+    #[test]
+    fn local_only_zero_unauthorized_external_requests_all_services() {
+        // بند 40 معيار قبول: نقل عدّاد يثبت أن لا خدمة
+        // من الخمس عشرة تصل للنقل أصلًا بوجهة خارجية،
+        // ولو مفعّلة وموافقًا عليها بالكامل؛ والمزامنة/
+        // الأخبار لا تصلان ولو بوجهة محلية.
+        struct CountingTransport {
+            hits: usize,
+        }
+        impl Transport for CountingTransport {
+            fn send(&mut self, _request: &Request) -> Result<Response, TransportError> {
+                self.hits += 1;
+                Ok(Response {
+                    status: 200,
+                    body: vec![],
+                })
+            }
+        }
+        let mut reg = Registry::new();
+        let mut transport = CountingTransport { hits: 0 };
+        for id in ServiceId::ALL {
+            for endpoint in ["https://service.example.com", "https://service.workers.dev"] {
+                assert_eq!(
+                    reg.configure(id, Some(endpoint), true, true).unwrap(),
+                    Gate::DisabledByDecision,
+                    "{id:?} {endpoint}"
+                );
+                assert_eq!(
+                    reg.call(&mut transport, id, "POST", "v1/commit", vec![1]),
+                    Err(TransportError::Gated(Gate::DisabledByDecision)),
+                    "{id:?} {endpoint}"
+                );
+            }
+            if id.cancelled_local_only() {
+                assert_eq!(
+                    reg.configure(id, Some("http://localhost:8443"), true, true)
+                        .unwrap(),
+                    Gate::DisabledByDecision,
+                    "{id:?} local"
+                );
+                assert_eq!(
+                    reg.call(&mut transport, id, "POST", "v1/commit", vec![1]),
+                    Err(TransportError::Gated(Gate::DisabledByDecision)),
+                    "{id:?} local"
+                );
+            }
+        }
+        assert_eq!(transport.hits, 0);
     }
 
     #[test]
@@ -785,8 +869,13 @@ mod tests {
     #[test]
     fn registry_rejects_injected_method_path_and_oversize() {
         let mut reg = Registry::new();
-        reg.configure(ServiceId::Sync, Some("http://localhost:8443"), true, true)
-            .unwrap();
+        reg.configure(
+            ServiceId::Translate,
+            Some("http://localhost:8443"),
+            true,
+            true,
+        )
+        .unwrap();
         let mut no = NoTransport;
         for (method, path) in [
             ("POST\r\nInjected: x", "v1/commit"),
@@ -801,7 +890,7 @@ mod tests {
             ("POST", "v1/..%2fadmin"),
         ] {
             assert_eq!(
-                reg.call(&mut no, ServiceId::Sync, method, path, vec![]),
+                reg.call(&mut no, ServiceId::Translate, method, path, vec![]),
                 Err(TransportError::InvalidRequest),
                 "{method} {path}"
             );
@@ -809,7 +898,7 @@ mod tests {
         assert_eq!(
             reg.call(
                 &mut no,
-                ServiceId::Sync,
+                ServiceId::Translate,
                 "POST",
                 "v1/commit",
                 vec![0u8; MAX_BODY_BYTES + 1]
@@ -826,7 +915,9 @@ mod tests {
     }
 
     #[test]
-    fn updates_need_no_consent_but_still_need_endpoint() {
+    fn updates_need_no_consent_but_local_only() {
+        // بند 40: وجهة تحديث خارجية مرفوضة بالبوابة؛
+        // محلية بلا موافقة جاهزة (تحديث لا opt-in).
         let mut reg = Registry::new();
         assert_eq!(
             reg.configure(
@@ -836,7 +927,17 @@ mod tests {
                 false
             )
             .unwrap(),
-            Gate::ReadyConfiguredUnverified
+            Gate::DisabledByDecision
+        );
+        assert_eq!(
+            reg.configure(
+                ServiceId::Updates,
+                Some("http://localhost:8443"),
+                true,
+                false
+            )
+            .unwrap(),
+            Gate::ReadyLocal
         );
     }
     #[test]

@@ -433,20 +433,26 @@ mod tests {
 
         let mut reg = Registry::new();
         // بلا موافقة: البوابة تمنع ولا يصل الخادم شيء.
-        reg.configure(ServiceId::Sync, Some(&server.origin()), true, false)
+        reg.configure(ServiceId::Translate, Some(&server.origin()), true, false)
             .unwrap();
         let mut transport = LoopbackTransport::default();
         assert_eq!(
-            reg.call(&mut transport, ServiceId::Sync, "POST", "v1/commit", vec![]),
+            reg.call(
+                &mut transport,
+                ServiceId::Translate,
+                "POST",
+                "v1/commit",
+                vec![]
+            ),
             Err(TransportError::Gated(Gate::NeedsConsent))
         );
         assert_eq!(hits.load(Ordering::SeqCst), 0);
 
-        reg.configure(ServiceId::Sync, Some(&server.origin()), true, true)
+        reg.configure(ServiceId::Translate, Some(&server.origin()), true, true)
             .unwrap();
-        assert_eq!(reg.gate(ServiceId::Sync), Gate::ReadyLocal);
+        assert_eq!(reg.gate(ServiceId::Translate), Gate::ReadyLocal);
         let envelope = Envelope {
-            service: ServiceId::Sync,
+            service: ServiceId::Translate,
             kind: 1,
             request_id: [9u8; 16],
             issued_at: 1000,
@@ -458,7 +464,7 @@ mod tests {
         let response = reg
             .call(
                 &mut transport,
-                ServiceId::Sync,
+                ServiceId::Translate,
                 "POST",
                 "v1/commit",
                 envelope,

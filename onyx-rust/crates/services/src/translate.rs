@@ -319,15 +319,15 @@ mod tests {
             svc.translate("quantum chromodynamics", "en", "ar"),
             TranslateOutcome::Gated(_)
         ));
-        // وجهتنا مهيأة وموافق: طلب لوجهتنا فقط.
+        // وجهة محلية مهيأة وموافق: طلب محلي فقط (بند 40).
         svc.config = ServiceConfig {
-            endpoint: Some(Endpoint::parse("https://translate.example.com").unwrap()),
+            endpoint: Some(Endpoint::parse("http://localhost:8443").unwrap()),
             enabled: true,
             consent: true,
         };
         match svc.translate("hello", "en", "ar") {
             TranslateOutcome::RemoteRequest { url, .. } => {
-                assert_eq!(url, "https://translate.example.com/v1/translate")
+                assert_eq!(url, "http://localhost:8443/v1/translate")
             }
             other => panic!("{other:?}"),
         }
@@ -357,7 +357,7 @@ mod tests {
     fn invalid_language_cannot_inject_json_and_response_escapes() {
         let mut svc = TranslateService::new();
         svc.config = ServiceConfig {
-            endpoint: Some(Endpoint::parse("https://translate.example.com").unwrap()),
+            endpoint: Some(Endpoint::parse("http://localhost:8443").unwrap()),
             enabled: true,
             consent: true,
         };
