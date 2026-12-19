@@ -486,20 +486,10 @@ impl Integration {
                     &stage7_config_get(dir, &decision_config_key(id, true)),
                 )
             });
-        let feeds = std::fs::read_to_string(dir.join("news-feeds.txt")).unwrap_or_default();
-        self.services.news.opted_in = stage7_config_get(dir, "service_news_local_opt_in") == "1"
-            || feeds.lines().any(|l| !l.trim().is_empty());
-        // IsEnabled الأصل يلزم إظهار اليوم والانضمام
-        // معًا؛ إظهار اليوم pref مستقل
-        // (`brave.new_tab_page.show_brave_news`) يُقرأ
-        // صراحة، وبروفايل قديم اشترك من صفحتنا قبل
-        // كتابة المفتاح يُعد إظهاره بقرار اشتراكه نفسه.
-        let show_today = stage7_config_get(dir, "brave.new_tab_page.show_brave_news");
-        self.services.news.show_on_ntp = match show_today.as_str() {
-            "1" => true,
-            "0" => false,
-            _ => self.services.news.opted_in,
-        };
+        // بند 40: أخبار ملغاة — مفاتيح/مصادر قديمة لا
+        // تفعّلها ولا تظهرها على NTP أبدًا.
+        self.services.news.opted_in = false;
+        self.services.news.show_on_ntp = false;
         self.services.assistant.agreement_accepted =
             stage7_config_get(dir, "service_assistant_agreement") == "1";
         // TEAM15: حقول/بوابات TEAM14 من البروفايل نفسه
@@ -508,10 +498,8 @@ impl Integration {
         // الحساب/Talk إن هُيئا بإنتروبيا مضيف تُضبط
         // حقولهما؛ غيابهما يبقى عائق PageModel صراحة
         // ولا يُبنى نموذج خادم بمفتاح مخترع هنا.
-        let search = crate::service_fields::search_from_dir(dir);
-        self.services.search.enable_search_suggestions_by_default =
-            search.enable_search_suggestions_by_default;
-        self.services.search.suggestions_enabled = search.suggestions_enabled;
+        // لا اقتراحات بحث (SPEC بند 39): لا حقول
+        // اقتراحات تُنسخ لنموذج البحث الحي أصلًا.
         let translate = crate::service_fields::translate_from_dir(dir);
         self.services.translate.features = translate.features;
         self.services.translate.auto_translate = translate.auto_translate;
@@ -1396,14 +1384,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("onyx-team15-int-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // بلد أول تشغيل مستهدف + ميزة ترجمة تلقائية
-        // واختيار «دائمًا» محفوظان في البروفايل.
-        assert_eq!(
-            crate::service_fields::prepare_search_first_run(&dir, "DE"),
-            crate::service_fields::SearchFirstRunOutcome::Prepared {
-                suggestions_by_default: true
-            }
-        );
+        // ميزة ترجمة تلقائية واختيار «دائمًا»
+        // محفوظان في البروفايل.
         crate::service_fields::config_set(
             &dir,
             crate::service_fields::AUTO_TRANSLATE_FEATURE_KEY,
@@ -1416,7 +1398,6 @@ mod tests {
         );
         let mut integration = Integration::new();
         let _models = integration.page_models_for_dir(&dir);
-        assert!(integration.services_mut().search.suggestions_enabled);
         assert!(integration.services_mut().translate.should_auto("en", "ar"));
         // Talk NTP: افتراضي ظاهر، إخفاء محفوظ يخفيه،
         // وسياسة تعطيل تخفيه ولو الإظهار مفعّلًا.
@@ -1624,11 +1605,23 @@ mod tests {
         std::fs::write(dir.join("stage7.txt"), &cfg).unwrap();
         let models = integration.page_models_for_dir(&dir);
         assert_eq!(models.len(), 15);
-        assert!(models
-            .iter()
-            .all(|m| m.gate == Gate::ReadyLocal && m.server_ready));
+        // بند 40: مزامنة/أخبار ملغاتان ولو محليًا وبقرارين؛
+        // الباقي ReadyLocal.
+        assert!(models.iter().all(|m| {
+            if m.service.cancelled_local_only() {
+                m.gate == Gate::DisabledByDecision && !m.server_ready
+            } else {
+                m.gate == Gate::ReadyLocal && m.server_ready
+            }
+        }));
         let rows = integration.services_rows_for_dir(&dir);
-        assert!(rows.iter().all(|r| r.gate == Gate::ReadyLocal));
+        assert!(rows.iter().all(|r| {
+            if r.service.cancelled_local_only() {
+                r.gate == Gate::DisabledByDecision
+            } else {
+                r.gate == Gate::ReadyLocal
+            }
+        }));
         // Brave لأي خدمة تسقط وحدها لغير مهيأة.
         let cfg = cfg.replace(
             "service_talk_endpoint=http://127.0.0.1:8443",

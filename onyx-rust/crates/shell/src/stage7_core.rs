@@ -1578,14 +1578,11 @@ pub fn is_brave_service_host(host: &str) -> bool {
     .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
 }
 
-/// endpoint خدمة صالح: https فقط، إلا http لخدمة محلية
-/// على جهاز المستخدم نفسه (loopback بأي صيغة يقنّنها
-/// المحرك). بلا userinfo وبلا query وبلا fragment:
-/// query قد تحمل مفتاحًا يُحفظ نصيًا ويُعاد عرضه في
-/// الصفحة (REV3-20)، والمفتاح مكانه حقل المفتاح
-/// write-only. لا endpoint افتراضي عندنا، ووجهة Brave
-/// مرفوضة دائمًا (بند 25)، وhttps لعنوان داخلي يبقى
-/// اختيار مستخدم صريح لخدمته.
+/// endpoint خدمة صالح: محلي فقط (SPEC بند 40: لا
+/// Cloudflare ولا خدمات خارجية). loopback/localhost
+/// وحده بأي صيغة يقنّنها المحرك، http أو https محلي.
+/// بلا userinfo وبلا query وبلا fragment، ووجهة Brave
+/// أو أي مضيف خارجي مرفوضة دائمًا.
 #[must_use]
 pub fn validate_service_endpoint(url: &str) -> bool {
     let url = url.trim();
@@ -1599,16 +1596,11 @@ pub fn validate_service_endpoint(url: &str) -> bool {
     if is_brave_service_host(host) {
         return false;
     }
-    match scheme.as_str() {
-        "https" => host.contains('.') || host.contains(':') || host == "localhost",
-        "http" => {
-            host == "localhost"
-                || host.ends_with(".localhost")
-                || host == "::1"
-                || parse_ipv4_aton(host).is_some_and(|addr| addr >> 24 == 127)
-        }
-        _ => false,
-    }
+    matches!(scheme.as_str(), "http" | "https")
+        && (host == "localhost"
+            || host.ends_with(".localhost")
+            || host == "::1"
+            || parse_ipv4_aton(host).is_some_and(|addr| addr >> 24 == 127))
 }
 
 /// طلب ترجمة بصيغة LibreTranslate الشائعة
@@ -2436,8 +2428,12 @@ mod tests {
 
     #[test]
     fn service_boundary_validation_and_shapes() {
-        assert!(validate_service_endpoint(
+        // محلي فقط (بند 40): خارجي مرفوض ولو https.
+        assert!(!validate_service_endpoint(
             "https://translate.example.com/translate"
+        ));
+        assert!(validate_service_endpoint(
+            "https://localhost:5000/translate"
         ));
         assert!(validate_service_endpoint("http://127.0.0.1:5000/translate"));
         assert!(!validate_service_endpoint("http://translate.example.com/"));
@@ -2456,8 +2452,16 @@ mod tests {
                 .as_deref(),
             Some("x")
         );
-        let chat = build_chat_request(
+        // بند 40: نموذج خارجي مرفوض، المحلي وحده يبني طلبًا.
+        assert!(build_chat_request(
             "https://api.example.com/v1/chat/completions",
+            "model-x",
+            "k",
+            &[("user".into(), "hi".into())],
+        )
+        .is_none());
+        let chat = build_chat_request(
+            "http://127.0.0.1:11434/v1/chat/completions",
             "model-x",
             "k",
             &[("user".into(), "hi".into())],
@@ -2963,13 +2967,16 @@ mod tests {
             assert!(!validate_service_endpoint(url), "{url}");
             assert!(build_chat_request(url, "m", "k", &[("user".into(), "hi".into())]).is_none());
         }
+        // محلي فقط (بند 40): أي مضيف خارجي مرفوض.
         for url in [
             "https://example.com/v1",
             "https://notbrave.com/v1",
             "https://brave.example.com/v1",
+            "https://workers.cloudflare.com/v1",
         ] {
-            assert!(validate_service_endpoint(url), "{url}");
+            assert!(!validate_service_endpoint(url), "{url}");
         }
+        assert!(validate_service_endpoint("http://127.0.0.1:5000/v1"));
         // حزمة بسطر إضافي ملحق مرفوضة كلها.
         let payload = build_sync_payload(&[("bookmarks", "a\n")]);
         let bundle = export_sync_bundle("passphrase-123", &payload).unwrap();

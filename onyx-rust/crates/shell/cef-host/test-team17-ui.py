@@ -22,7 +22,7 @@ BIN = os.environ.get(
     "ONYX_BIN", os.path.join(RUN, "onyx-team17-" + PHASE))
 BASE = os.path.expanduser("~/.cache/onyx-team17-%s-%d" % (PHASE, os.getpid()))
 PROFILE = os.path.join(BASE, "profile")
-SHOTS = os.path.join(HERE, "team17-shots", PHASE)
+SHOTS = os.path.join(HERE, "team17-chrome-shots", PHASE)
 RESULTS = []
 
 
@@ -109,8 +109,8 @@ def main():
         # 1) كروم كامل: 4 تبويبات pill + تولبار + عنقود جانبي
         shot = os.path.join(SHOTS, "01-chrome-ar.png")
         rc, out = run_host(display, base + ["--tabs=4",
-                                            "--hold-seconds=12"],
-                           hold=12, shot_at=9, shot_path=shot)
+                                            "--hold-seconds=24"],
+                           hold=24, shot_at=19, shot_path=shot)
         check("chrome run exit 0", rc == 0, rc)
         chrome = region_stats(shot, 0, 0, 1280, 112)
         print("chrome stats (dark,gold,white):", chrome)
@@ -129,8 +129,8 @@ def main():
         # 2) قائمة تطبيق داكنة بأيقونات بداية الصف
         shot = os.path.join(SHOTS, "02-menu-ar.png")
         rc, out = run_host(display, base + ["--state=menu",
-                                            "--hold-seconds=12"],
-                           hold=12, shot_at=8, shot_path=shot)
+                                            "--hold-seconds=24"],
+                           hold=24, shot_at=18, shot_path=shot)
         check("menu run exit 0", rc == 0, rc)
         menu = region_stats(shot, 0, 70, 340, 790)
         print("menu stats:", menu)
@@ -142,22 +142,32 @@ def main():
             check("menu dark surface", menu is not None
                   and menu[0] > 30000, menu)
 
-        # 3) sidebar بترتيب Brave الافتراضي (المتاح بصفحات حقيقية)
+        # 3) sidebar بترتيب صورة TEAM18 المعتمدة
         shot = os.path.join(SHOTS, "03-sidebar-ar.png")
         rc, out = run_host(display, base + ["--state=sidebar",
-                                            "--hold-seconds=12"],
-                           hold=12, shot_at=8, shot_path=shot)
+                                            "--hold-seconds=24"],
+                           hold=24, shot_at=18, shot_path=shot)
         check("sidebar run exit 0", rc == 0, rc)
-        # السايدبار في RTL عند حافة النهاية (يسار) عرض 36.
+        # السايدبار يسارًا تحت التولبار عرض 43 (42+1).
         rail = region_stats(shot, 0, 112, 44, 800)
         print("sidebar rail stats:", rail)
         if after:
-            check("sidebar order logged (leo,wallet,bookmarks,playlist,news)",
-                  "TEAM17_SIDEBAR" in out
-                  and "leo,wallet,bookmarks,playlist,news" in out,
+            check("sidebar order logged (TEAM18 top/bottom)",
+                  "TEAM18_SIDEBAR" in out
+                  and "bookmarks,extensions,pages,sep,add" in out
+                  and "history,downloads,reader,settings" in out,
                   out[-1200:])
             check("sidebar rail dark with icons",
                   rail is not None and rail[0] > 8000, rail)
+            # TEAM17-TAB-SIDEBAR: قياس الحدود نفسها لا
+            # substring عام؛ "width=36" الثابت في سطر
+            # TEAM17_SIDEBAR كان ينجّح الفحص والحدود
+            # الحية 28 فعلًا.
+            bounds = [ln for ln in out.splitlines()
+                      if "TEAM17_SIDEBAR_BOUNDS" in ln]
+            check("sidebar rail allocated full 43px (no icon clip)",
+                  bool(bounds) and "width=43" in bounds[-1]
+                  and "pref=43" in bounds[-1], bounds)
 
         # 4) ضيّق 800 RTL: عنقود مختصر بلا قصّ للعنوان/القائمة
         xvfb.terminate()
@@ -165,8 +175,8 @@ def main():
         shot = os.path.join(SHOTS, "04-narrow-ar.png")
         rc, out = run_host(display, base + ["--width=800", "--height=800",
                                             "--tabs=4",
-                                            "--hold-seconds=12"],
-                           hold=12, shot_at=9, shot_path=shot,
+                                            "--hold-seconds=24"],
+                           hold=24, shot_at=19, shot_path=shot,
                            width=800, height=800)
         check("narrow run exit 0", rc == 0, rc)
         narrow = region_stats(shot, 0, 0, 800, 112)

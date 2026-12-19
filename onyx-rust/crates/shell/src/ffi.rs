@@ -608,9 +608,10 @@ pub unsafe extern "C" fn onyx_resolve_input(
 /// اقتراحات شريط العنوان من منطق `visual_parity` المختبر.
 /// المدخلات: المكتوب، سجل `url\ttitle` بسطر لكل زيارة (الأقدم
 /// أولًا)، إشارات `title\turl`. المخرجات أسطر `kind\ttitle\turl`
-/// ‏(kind: typed/history/bookmark/internal/search). لا شبكة هنا:
-/// اقتراحات بحث خارجية ليست عندنا بعد (عيب مرقم في وثيقة
-/// التكافؤ البصري)، فلا تُرسل كتابة المستخدم لأي خادم.
+/// ‏(kind: typed/history/bookmark/internal/search). لا شبكة هنا
+/// إطلاقًا: لا اقتراحات بحث ولا خدمة/خوادم خارجية لها
+/// (انحراف معلن، SPEC بند 39)، فالكتابة قبل Enter صفر
+/// طلبات، والبحث بعد Enter للمحرك المختار فقط.
 #[no_mangle]
 pub unsafe extern "C" fn onyx_omnibox_suggestions(
     query: *const c_char,
@@ -1532,29 +1533,6 @@ pub unsafe extern "C" fn onyx_talk_ntp_visible(profile_dir: *const c_char) -> c_
     c_int::from(crate::service_fields::talk_widget_visible_for_dir(
         std::path::Path::new(&dir),
     ))
-}
-
-/// TEAM15: تهيئة اقتراحات بحث أول تشغيل ببلد
-/// المضيف: 1 هُيئ والافتراضي مفعّل (بلد مستهدف)،
-/// 0 هُيئ والافتراضي مطفأ، ‎-1 هُيئ سابقًا أو رمز
-/// بلد فاسد فلا كتابة. مرة واحدة كما الأصل.
-#[no_mangle]
-pub unsafe extern "C" fn onyx_search_prepare_first_run(
-    profile_dir: *const c_char,
-    country_code: *const c_char,
-) -> c_int {
-    let dir = unsafe { cstr(profile_dir) };
-    let country = unsafe { cstr(country_code) };
-    match crate::service_fields::prepare_search_first_run(std::path::Path::new(&dir), &country) {
-        crate::service_fields::SearchFirstRunOutcome::Prepared {
-            suggestions_by_default: true,
-        } => 1,
-        crate::service_fields::SearchFirstRunOutcome::Prepared {
-            suggestions_by_default: false,
-        } => 0,
-        crate::service_fields::SearchFirstRunOutcome::AlreadyPrepared
-        | crate::service_fields::SearchFirstRunOutcome::InvalidCountry => -1,
-    }
 }
 
 /// TEAM16: حدث قرار بحث/Talk/حساب واحد للمضيف الحي
@@ -2796,6 +2774,15 @@ pub unsafe extern "C" fn onyx_location_bar_layout(
     width
 }
 
+/// عنقود أزرار شريط الأدوات المتجاوب (TEAM17) بمنطق
+/// `brave_layout::toolbar_cluster`: بتات الأزرار
+/// الاختيارية الظاهرة عند عرض النافذة حتى لا يُقصّ
+/// العنوان/القائمة في RTL الضيّق.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_toolbar_cluster(window_width: c_int) -> c_int {
+    crate::brave_layout::toolbar_cluster(window_width)
+}
+
 /// عرض رقاقة مجموعة وقصّ اسمها المعلن (VIS-09).
 #[no_mangle]
 pub unsafe extern "C" fn onyx_group_chip_layout(
@@ -3463,11 +3450,13 @@ mod tests {
     }
     #[test]
     fn team9_visual_and_host_event_ffi() {
-        // حبة نشط ممتلئة بيضاء/أسود بنصف قطر 16.
+        // حبة نشط ممتلئة؛ نصف القطر 12 كما الصورة
+        // المعتمدة TEAM18 (MIRROR_TAB_RADIUS).
         let mut rgb = [0u8; 6];
         let radius = unsafe { onyx_tab_pill_style(1, 0, rgb.as_mut_ptr()) };
-        assert_eq!(radius, 8);
-        assert_eq!(rgb, [42, 42, 42, 255, 255, 255]);
+        assert_eq!(radius, 12);
+        // ألوان TEAM18: خلفية تولبار داكنة ذهبية ونص عاجي.
+        assert_eq!(rgb, [70, 58, 32, 242, 232, 208]);
         // سحب: نقرة لا تنقل، سحب فعلي ينقل.
         unsafe { onyx_tab_drag_press(0, 50) };
         let centers = std::ffi::CString::new("50,150,250,350").unwrap();

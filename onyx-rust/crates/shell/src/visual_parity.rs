@@ -8,9 +8,12 @@
 //! والمحفظة وLeo قبل قائمة التطبيق)، وقائمة سياق التبويب من
 //! `browser/ui/tabs/brave_tab_menu_model.cc` فوق قائمة Chromium
 //! (جديد يمينه، إعادة تحميل، كتم، تثبيت، تجميع، إغلاق...)،
-//! واقتراحات شريط العنوان سلوك Chromium الذي يرثه Brave
-//! (`browser/ui/omnibox/brave_omnibox_client_impl.cc` يعدّل القبول
-//! فقط). هنا القرارات فقط؛ الرسم في مضيف المحرك.
+//! وصفوف شريط العنوان المحلية (سجل/إشارات/داخلي/تبويب
+//! مفتوح) سلوك Chromium الذي يرثه Brave، لكن بلا
+//! اقتراحات بحث ولا خدمة خارجية لها (انحراف معلن،
+//! SPEC بند 39): الكتابة قبل Enter صفر طلبات، والبحث
+//! بعد Enter للمحرك المختار فقط. هنا القرارات فقط؛
+//! الرسم في مضيف المحرك.
 
 /// عملية إعادة ترتيب تبويبات: تُرجع الترتيب الجديد لمعرّفات
 /// التبويبات بعد نقل عنصر، مع احترام منطقة المثبتة: المثبت لا
@@ -644,8 +647,12 @@ pub fn tab_pill_style(active: bool, hovered: bool) -> TabPillStyle {
     TabPillStyle {
         bg,
         text,
-        radius: crate::brave_layout::TAB_PILL_RADIUS,
+        // TEAM18: نصف قطر زاوية التبويب العلوية في
+        // الصورة المعتمدة ≈12 لا 8 Brave.
+        radius: crate::brave_layout::MIRROR_TAB_RADIUS,
         filled_active: active,
+        // TEAM18: حد النشط بلون التولبار نفسه فلا
+        // إطار مرئي؛ الاندماج في التولبار هو الشكل.
         border: active.then_some(crate::theme::TAB_ACTIVE_BORDER),
         separator_visible: !active && !hovered,
     }
@@ -1191,6 +1198,67 @@ mod tests {
     }
 
     #[test]
+    fn typing_before_enter_zero_remote_search_requests() {
+        // SPEC بند 39: لا اقتراحات بحث ولا خدمة خارجية
+        // لها. محاكاة كتابة حرفًا حرفًا: كل صف إما
+        // المكتوب نفسه (typed/search برابط = النص، لا
+        // يُحسم لمحرك إلا عند Enter/اختيار) أو رابط
+        // محلي معروف سلفًا (سجل/إشارة/داخلي/تبويب
+        // مفتوح). لا رابط اقتراحات ولا مضيف محرك بحث
+        // يُبنى من الكتابة، فصفر طلبات قبل Enter.
+        let history = vec![("https://example.com/rust".into(), "Rust guide".into())];
+        let bookmarks = vec![("Rust book".into(), "https://doc.rust-lang.org/".into())];
+        let internal = vec![("Settings".into(), "onyx://settings".into())];
+        let tabs = vec![("Rust tab".into(), "https://example.com/tab".into(), 0)];
+        let local_urls = [
+            "https://example.com/rust",
+            "https://doc.rust-lang.org/",
+            "onyx://settings",
+            "https://example.com/tab",
+        ];
+        for prefix in ["r", "ru", "rus", "rust", "rust lang", "sett"] {
+            let rows =
+                omnibox_suggestions_with_tabs(prefix, &history, &bookmarks, &internal, &tabs);
+            for row in &rows {
+                assert!(
+                    !row.url.to_ascii_lowercase().contains("suggest"),
+                    "{prefix}: {}",
+                    row.url
+                );
+                for host in [
+                    "duckduckgo.com",
+                    "google.com/search",
+                    "bing.com",
+                    "search.brave",
+                ] {
+                    assert!(!row.url.contains(host), "{prefix}: {}", row.url);
+                }
+                match row.kind {
+                    SuggestionKind::Typed | SuggestionKind::Search => {
+                        assert_eq!(row.url, prefix, "المكتوب لا يتحول لرابط بحث قبل Enter")
+                    }
+                    _ => assert!(
+                        local_urls.contains(&row.url.as_str()),
+                        "{prefix}: رابط غير محلي {}",
+                        row.url
+                    ),
+                }
+            }
+        }
+        // خاصة: نفس الصفر، وبلا سجل/إشارات أصلًا.
+        for row in omnibox_suggestions_private("rust", &internal, &tabs) {
+            assert!(matches!(
+                row.kind,
+                SuggestionKind::Typed
+                    | SuggestionKind::Search
+                    | SuggestionKind::Internal
+                    | SuggestionKind::OpenTab
+            ));
+            assert!(!row.url.to_ascii_lowercase().contains("suggest"));
+        }
+    }
+
+    #[test]
     fn rtl_mirrors_chrome() {
         assert_eq!(chrome_order(4, false), vec![0, 1, 2, 3]);
         assert_eq!(chrome_order(4, true), vec![3, 2, 1, 0]);
@@ -1324,19 +1392,20 @@ mod tests {
     #[test]
     fn tab_pill_filled_active_and_hover() {
         let a = tab_pill_style(true, false);
-        assert!(a.filled_active && a.radius == 8);
-        // بند 33: نشط داكن مرتفع بنص أبيض كما المرجع
-        // المحسن، لا أبيض ممتلئ.
-        assert_eq!(a.bg, crate::theme::SURFACE_HOVER);
-        assert_eq!(a.text, crate::theme::WHITE);
+        assert!(a.filled_active && a.radius == 12);
+        // TEAM18: نشط بلون تولبار الصورة مندمجًا فيه
+        // بنص كريمي، وغير نشط يذوب في شريط الصورة.
+        assert_eq!(a.bg, crate::theme::TOOLBAR_BG);
+        assert_eq!(a.text, crate::theme::TAB_ACTIVE_TEXT);
+        assert_eq!(tab_pill_style(false, false).bg, crate::theme::TAB_STRIP_BG);
         assert_ne!(
             tab_pill_style(false, true).bg,
             tab_pill_style(false, false).bg
         );
         assert!(!tab_pill_style(false, true).filled_active);
-        // TEAM12: حد ذهبي كامل للنشط وحده، وفاصل لغير
-        // النشطة غير الممرورة فقط.
-        assert_eq!(a.border, Some(crate::theme::ACCENT));
+        // TEAM18: حد النشط بلون التولبار (لا إطار
+        // ذهبي)، وفاصل لغير النشطة غير الممرورة فقط.
+        assert_eq!(a.border, Some(crate::theme::TOOLBAR_BG));
         assert!(!a.separator_visible);
         assert_eq!(tab_pill_style(false, false).border, None);
         assert!(tab_pill_style(false, false).separator_visible);

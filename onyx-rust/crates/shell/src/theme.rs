@@ -37,27 +37,37 @@ pub const TEXT: Rgb = WHITE;
 pub const TEXT_MUTED: Rgb = Rgb(168, 168, 168);
 /// ذهبي الهوية (صاعقة الأيقونة): لمسة تمييز فقط.
 pub const ACCENT: Rgb = Rgb(255, 204, 0);
-/// التبويب النشط كما المرجع المحسن المعتمد (بند 33):
-/// حبة داكنة مرتفعة بنص أبيض وحافة ذهبية سفلية، لا
-/// مستطيل أبيض يبتلع الشريط. غير النشط يذوب في الشريط.
-pub const TAB_ACTIVE_BG: Rgb = SURFACE_HOVER;
-pub const TAB_ACTIVE_TEXT: Rgb = WHITE;
+/// TEAM18 — كروم الصورة المعتمدة (نسخة أخوه في كروم،
+/// `image-f7315df0.png` ‏1344×756): قياسات/ألوان مقاسة
+/// بالبكسل من الصورة نفسها لا مخترعة. شريط التبويبات
+/// بني/زيتي داكن، والتولبار أفتح منه، والتبويب النشط
+/// بلون التولبار نفسه مندمجًا فيه بلا إطار ذهبي (كما
+/// كروم)، وغير النشط يذوب في الشريط، والنص كريمي.
+/// الهوية هويتنا: شريحة «ONYX RUST» بمعيّننا مكان
+/// شريحة Chrome، وأيقونة التبويب معيّننا المعتمد.
+pub const TAB_STRIP_BG: Rgb = Rgb(0x26, 0x1f, 0x0c);
+/// خلفية التولبار (وشريط الإشارات) في الصورة.
+pub const TOOLBAR_BG: Rgb = Rgb(0x46, 0x3a, 0x20);
+pub const BOOKMARK_BAR_BG: Rgb = TOOLBAR_BG;
+/// نص الكروم الكريمي وأيقوناته، وثانويّه.
+pub const CHROME_TEXT: Rgb = Rgb(0xe8, 0xdd, 0xbf);
+pub const CHROME_MUTED: Rgb = Rgb(0xb8, 0xab, 0x8c);
+/// التبويب النشط بلون التولبار مندمجًا فيه (TEAM18)،
+/// نصه كريمي فاتح، وحدّه لون التولبار نفسه فلا إطار
+/// مرئي — الاندماج هو الشكل في الصورة المعتمدة.
+pub const TAB_ACTIVE_BG: Rgb = TOOLBAR_BG;
+pub const TAB_ACTIVE_TEXT: Rgb = Rgb(0xf2, 0xe8, 0xd0);
 pub const TAB_ACTIVE_ACCENT: Rgb = ACCENT;
-/// شريطا التبويبات والإشارات داكنان متسقان مع شريط
-/// العنوان، لا فاتحان أبيضان بعناوين باهتة (CLOSE-02).
-pub const TAB_STRIP_BG: Rgb = BACKGROUND;
-pub const BOOKMARK_BAR_BG: Rgb = BACKGROUND;
-/// تبويب غير نشط ومروره: سطح مرتفع ونص مقروء بتباين
-/// مقاس في الاختبارات (WCAG ‏4.5:1 على الأقل).
-pub const TAB_INACTIVE_BG: Rgb = BACKGROUND;
-pub const TAB_INACTIVE_TEXT: Rgb = TEXT_MUTED;
-pub const TAB_HOVER_BG: Rgb = SURFACE;
-pub const TAB_HOVER_TEXT: Rgb = WHITE;
-/// حد حبة التبويب النشط الذهبي الكامل (TEAM12): الهدف
-/// المعتمد حبة بحد ذهبي حولها لا خط سفلي وحده؛ غير
-/// النشط بلا حد وفاصله BORDER عند الحاجة.
-pub const TAB_ACTIVE_BORDER: Rgb = ACCENT;
-pub const TAB_SEPARATOR: Rgb = BORDER;
+pub const TAB_ACTIVE_BORDER: Rgb = TOOLBAR_BG;
+/// تبويب غير نشط يذوب في الشريط ومروره أفتح قليلًا
+/// (مشتق بين الشريط والتولبار، لا عينة مرور في
+/// الصورة)، ونص مقروء بتباين مقاس في الاختبارات.
+pub const TAB_INACTIVE_BG: Rgb = TAB_STRIP_BG;
+pub const TAB_INACTIVE_TEXT: Rgb = Rgb(0xc9, 0xbb, 0x9c);
+pub const TAB_HOVER_BG: Rgb = Rgb(0x33, 0x2a, 0x12);
+pub const TAB_HOVER_TEXT: Rgb = TAB_ACTIVE_TEXT;
+/// فاصل غير النشطة: أفتح من الشريط بدرجة الصورة.
+pub const TAB_SEPARATOR: Rgb = Rgb(0x4a, 0x3f, 0x24);
 /// قائمة داكنة بهوية ONYX (TEAM12) بدل قائمة CEF
 /// البيضاء في Alloy/Linux: سطح مرتفع قليلًا عن الخلفية،
 /// مرور أفتح، حد محايد وخط ذهبي علوي عند المضيف/HTML.
@@ -72,6 +82,37 @@ pub const MENU_DISABLED_TEXT: Rgb = Rgb(110, 110, 110);
 /// حدها الذهبي الشفاف في CSS، والسطح هنا أساسها الصلب.
 pub const NTP_WIDGET_BG: Rgb = SURFACE;
 pub const NTP_WIDGET_BORDER: Rgb = MENU_BORDER;
+/// حبة شريط العنوان (TEAM18، الصورة المعتمدة): غائرة
+/// أغمق من التولبار بحد خافت، داخلها عند بداية
+/// الاتجاه شريحة هوية «ONYX RUST» بلون التولبار
+/// ومعيّننا الذهبي (مكان شريحة Chrome في الصورة)،
+/// ودرع ذهبي ونجمة كريمية داخل نهايتها.
+pub const OMNIBOX_BG: Rgb = Rgb(0x2d, 0x27, 0x11);
+pub const OMNIBOX_BORDER: Rgb = Rgb(0x57, 0x4a, 0x2a);
+pub const OMNIBOX_ICON: Rgb = ACCENT;
+pub const OMNIBOX_STAR: Rgb = CHROME_TEXT;
+/// شريحة الهوية داخل الحبة: سطح التولبار ونص كريمي.
+pub const IDENTITY_CHIP_BG: Rgb = TOOLBAR_BG;
+pub const IDENTITY_CHIP_TEXT: Rgb = TAB_ACTIVE_TEXT;
+/// TEAM18-SHIELDS — لوحة Shields في الصورة المعتمدة
+/// (`image-26ffef27.png` ‏1344×756، لوحة يسار RTL):
+/// زجاج داكن دافئ شفاف فوق صورة جبال، فألوانه تتدرج
+/// مع ما خلفه (أعلى ≈`#25221d` ووسط دافئ ≈`#463626`
+/// وأسفل ≈`#21211f`)؛ الأساس الصلب هنا عينة الأعلى
+/// لأن مضيف CEF يرسمها نافذة معتمة لا زجاجًا فوق
+/// الصفحة (فرق معلن في TEAM18-MIRROR-SHIELDS-AR).
+/// موقع/عداد ذهبي، نص كريمي، ثانوي كريمي خافت،
+/// فواصل صفوف بعرض اللوحة وحد دافئ خافت، ومفتاح
+/// تشغيل أبيض ممتلئ بمقبض داكن كما الصورة حرفيًا
+/// (لا ذهبي الإعدادات) وإيقاف إطار كريمي بمقبض فاتح.
+pub const SHIELDS_BG: Rgb = Rgb(0x26, 0x23, 0x1e);
+pub const SHIELDS_BORDER: Rgb = Rgb(0x5a, 0x50, 0x42);
+pub const SHIELDS_SEPARATOR: Rgb = Rgb(0x4d, 0x42, 0x34);
+pub const SHIELDS_TEXT: Rgb = Rgb(0xf2, 0xea, 0xd8);
+pub const SHIELDS_MUTED: Rgb = CHROME_MUTED;
+pub const SHIELDS_GOLD: Rgb = ACCENT;
+pub const SHIELDS_TOGGLE_ON: Rgb = WHITE;
+pub const SHIELDS_TOGGLE_KNOB_OFF: Rgb = CHROME_TEXT;
 
 impl Rgb {
     /// إضاءة نسبية WCAG ‏2.x.
@@ -97,8 +138,8 @@ impl Rgb {
     }
 }
 
-/// كل ألوان الهوية، لاختبار حيادها دفعة واحدة.
-pub const PALETTE: [Rgb; 29] = [
+/// كل ألوان الهوية، لاختبارها دفعة واحدة.
+pub const PALETTE: [Rgb; 44] = [
     BLACK,
     WHITE,
     BACKGROUND,
@@ -110,7 +151,10 @@ pub const PALETTE: [Rgb; 29] = [
     TAB_ACTIVE_BG,
     TAB_ACTIVE_TEXT,
     TAB_STRIP_BG,
+    TOOLBAR_BG,
     BOOKMARK_BAR_BG,
+    CHROME_TEXT,
+    CHROME_MUTED,
     TAB_INACTIVE_BG,
     TAB_INACTIVE_TEXT,
     TAB_HOVER_BG,
@@ -128,6 +172,18 @@ pub const PALETTE: [Rgb; 29] = [
     MENU_DISABLED_TEXT,
     NTP_WIDGET_BG,
     NTP_WIDGET_BORDER,
+    OMNIBOX_BG,
+    OMNIBOX_BORDER,
+    OMNIBOX_ICON,
+    OMNIBOX_STAR,
+    IDENTITY_CHIP_BG,
+    IDENTITY_CHIP_TEXT,
+    SHIELDS_BG,
+    SHIELDS_BORDER,
+    SHIELDS_SEPARATOR,
+    SHIELDS_TEXT,
+    SHIELDS_MUTED,
+    SHIELDS_TOGGLE_KNOB_OFF,
 ];
 
 #[cfg(test)]
@@ -136,8 +192,45 @@ mod tests {
 
     #[test]
     fn palette_is_black_white_and_neutral_grays_only() {
-        // بند 33: الذهبي وحده غير محايد، وهو لمسة الهوية.
-        assert!(PALETTE.iter().all(|c| c.is_neutral() || *c == ACCENT));
+        // TEAM18: أسطح الصفحات أسود/أبيض/محايد وذهبي
+        // الهوية، والكروم وحده بني/كريمي مقاس من
+        // الصورة المعتمدة (شريط/تولبار/حبة/شريحة).
+        let chrome = [
+            TAB_STRIP_BG,
+            TOOLBAR_BG,
+            CHROME_TEXT,
+            CHROME_MUTED,
+            TAB_ACTIVE_TEXT,
+            TAB_INACTIVE_TEXT,
+            TAB_HOVER_BG,
+            TAB_SEPARATOR,
+            OMNIBOX_BG,
+            OMNIBOX_BORDER,
+            // TEAM18-SHIELDS: بني/كريمي لوحة الصورة.
+            SHIELDS_BG,
+            SHIELDS_BORDER,
+            SHIELDS_SEPARATOR,
+            SHIELDS_TEXT,
+            SHIELDS_MUTED,
+            SHIELDS_TOGGLE_KNOB_OFF,
+        ];
+        assert!(PALETTE
+            .iter()
+            .all(|c| c.is_neutral() || *c == ACCENT || chrome.contains(c)));
+        // عينات الصورة بالحرف (1344×756):
+        assert_eq!(TAB_STRIP_BG.css(), "#261f0c");
+        assert_eq!(TOOLBAR_BG.css(), "#463a20");
+        assert_eq!(TAB_ACTIVE_BG, TOOLBAR_BG);
+        assert_eq!(TAB_ACTIVE_BORDER, TOOLBAR_BG);
+        assert_eq!(OMNIBOX_BG.css(), "#2d2711");
+        assert_eq!(IDENTITY_CHIP_BG, TOOLBAR_BG);
+        // TEAM18-SHIELDS عينات لوحة الصورة بالحرف:
+        assert_eq!(SHIELDS_BG.css(), "#26231e");
+        assert_eq!(SHIELDS_BORDER.css(), "#5a5042");
+        assert_eq!(SHIELDS_SEPARATOR.css(), "#4d4234");
+        assert_eq!(SHIELDS_TEXT.css(), "#f2ead8");
+        assert_eq!(SHIELDS_GOLD, ACCENT);
+        assert_eq!(SHIELDS_TOGGLE_ON, WHITE);
         assert_eq!(ACCENT.css(), "#ffcc00");
         assert_eq!(BLACK.css(), "#000000");
         assert_eq!(WHITE.css(), "#ffffff");
@@ -163,6 +256,19 @@ mod tests {
             (MENU_SHORTCUT, MENU_BG),
             (TEXT, NTP_WIDGET_BG),
             (TEXT_MUTED, NTP_WIDGET_BG),
+            // TEAM18: كريمي الكروم على بني الصورة.
+            (CHROME_TEXT, TOOLBAR_BG),
+            (CHROME_MUTED, TAB_STRIP_BG),
+            (CHROME_MUTED, TOOLBAR_BG),
+            (TAB_INACTIVE_TEXT, TAB_STRIP_BG),
+            (IDENTITY_CHIP_TEXT, IDENTITY_CHIP_BG),
+            (WHITE, OMNIBOX_BG),
+            (ACCENT, TAB_STRIP_BG),
+            (ACCENT, TOOLBAR_BG),
+            // TEAM18-SHIELDS: نص/عداد/ثانوي اللوحة.
+            (SHIELDS_TEXT, SHIELDS_BG),
+            (SHIELDS_MUTED, SHIELDS_BG),
+            (SHIELDS_GOLD, SHIELDS_BG),
         ] {
             assert!(
                 fg.contrast_ratio(bg) >= 4.5,
@@ -175,6 +281,8 @@ mod tests {
         assert!(ACCENT.contrast_ratio(BLACK) > 7.0);
         assert!(WHITE.contrast_ratio(TAB_ACTIVE_BG) > 10.0);
         assert_eq!(ACCENT.contrast_ratio(BLACK), BLACK.contrast_ratio(ACCENT));
-        assert_eq!(TAB_STRIP_BG, BOOKMARK_BAR_BG);
+        // TEAM18: الإشارات بلون التولبار لا الشريط.
+        assert_eq!(TOOLBAR_BG, BOOKMARK_BAR_BG);
+        assert_ne!(TAB_STRIP_BG, TOOLBAR_BG);
     }
 }

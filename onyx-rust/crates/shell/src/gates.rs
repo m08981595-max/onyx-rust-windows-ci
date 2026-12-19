@@ -1584,7 +1584,7 @@ mod drm_threat_tests {
 
     fn config() -> ThreatSourceConfig {
         ThreatSourceConfig {
-            base_url: "https://threat.onyx.example/".to_string(),
+            base_url: "https://localhost/".to_string(),
             channel: "threat-list".to_string(),
             public_key: test_pubkey(),
         }
@@ -1598,7 +1598,7 @@ mod drm_threat_tests {
 
     impl CountingTransport {
         fn serving(manifest: &str, sig: &str, payload: &[u8]) -> Self {
-            let base = "https://threat.onyx.example";
+            let base = "https://localhost";
             let mut files = HashMap::new();
             files.insert(
                 format!("{base}/manifest.json"),
@@ -2659,10 +2659,15 @@ impl UpdateKind {
     }
 }
 
-/// تحقق وجهة تحديث مقابلنا: https فقط (http
-/// loopback للمرآة المحلية وحده)، بلا بيانات
-/// اعتماد/جزء، ولا وجهات Brave/Google/Chromium
-/// إطلاقًا (SPEC بند 25) حتى لو مرّرها إعداد فاسد.
+/// تحقق وجهة تحديث: محلي فقط (SPEC بند 40، ينسخ
+/// وجهة مقابلنا الخارجية في بند 25): loopback وحده
+/// (http/https) لمرآة/ملف محلي، وأي وجهة خارجية —
+/// Cloudflare أو GitHub Releases أو غيرهما — مرفوضة
+/// بالبوابة قبل أي نقل ولو هُيئت ووافق المستخدم.
+/// بلا بيانات اعتماد/جزء، ولا وجهات
+/// Brave/Google/Chromium إطلاقًا حتى لو مرّرها إعداد
+/// فاسد. يشمل هذا مصدر قائمة التهديد أيضًا لأنه يمرّ
+/// من هنا: حكم التهديد محلي فقط.
 pub fn validate_update_endpoint(url: &str) -> Result<(), &'static str> {
     if url.len() > 2048
         || url.contains('#')
@@ -2703,8 +2708,9 @@ pub fn validate_update_endpoint(url: &str) -> Result<(), &'static str> {
             .map(|ip| ip.is_loopback())
             .unwrap_or(false);
     match scheme.as_str() {
-        "https" => Ok(()),
-        "http" if loopback => Ok(()),
+        // بند 40 محلي فقط: الخارجي مرفوض ولو https.
+        "https" | "http" if loopback => Ok(()),
+        "https" => Err("update-endpoint-external-disabled-local-only"),
         _ => Err("update-endpoint-not-secure"),
     }
 }
@@ -4007,7 +4013,12 @@ mod update_tests {
 
     #[test]
     fn endpoint_validation_rejects_brave_google_and_plain_http() {
-        assert!(validate_update_endpoint("https://updates.onyx.example/m.json").is_ok());
+        assert!(validate_update_endpoint("https://localhost/m.json").is_ok());
+        // بند 40: وجهة خارجية مرفوضة ولو https صالحة الشكل.
+        assert_eq!(
+            validate_update_endpoint("https://updates.onyx.example/m.json"),
+            Err("update-endpoint-external-disabled-local-only")
+        );
         assert!(validate_update_endpoint("http://127.0.0.1:8080/m.json").is_ok());
         for bad in [
             "https://updates.brave.com/m.json",
@@ -4429,11 +4440,12 @@ mod team12_tests {
             assert_eq!(transport.fetch(&url, 1024), Err(want), "{path}");
         }
         server.join().unwrap();
-        // بلا مقبس أصلًا: HTTPS غير منفذ، http بعيد
-        // ووجهة Brave ومسار هارب مرفوضة قبل الاتصال.
+        // بلا مقبس أصلًا: خارجي https مقفول محليًا فقط
+        // (بند 40)، http بعيد ووجهة Brave ومسار هارب
+        // مرفوضة قبل الاتصال.
         assert_eq!(
             transport.fetch("https://updates.onyx.example/m.json", 1024),
-            Err("update-transport-https-not-implemented")
+            Err("update-endpoint-external-disabled-local-only")
         );
         assert_eq!(
             transport.fetch("http://example.com/m.json", 1024),
@@ -5020,19 +5032,21 @@ mod settings_tests {
         assert!(secure_origin("http://[::1]:8080"));
         assert!(!secure_origin("http://localhost@evil.com"));
 
-        assert_eq!(
-            validate_update_endpoint("https://example.com/update"),
-            Ok(())
-        );
-        assert_eq!(validate_update_endpoint("https://notbrave.com"), Ok(()));
-        assert_eq!(
-            validate_update_endpoint("https://brave.com.evil.com"),
-            Ok(())
-        );
-        assert_eq!(
-            validate_update_endpoint("https://evil.com/path@brave.com"),
-            Ok(())
-        );
+        // بند 40 محلي فقط: أي خارجي مرفوض ولو صالح الشكل
+        // وليس Brave؛ loopback وحده يمرّ.
+        for external in [
+            "https://example.com/update",
+            "https://notbrave.com",
+            "https://brave.com.evil.com",
+            "https://evil.com/path@brave.com",
+        ] {
+            assert_eq!(
+                validate_update_endpoint(external),
+                Err("update-endpoint-external-disabled-local-only"),
+                "{external}"
+            );
+        }
+        assert_eq!(validate_update_endpoint("https://localhost/update"), Ok(()));
         assert_eq!(
             validate_update_endpoint("https://brave.com"),
             Err("update-endpoint-forbidden-destination")
@@ -5100,8 +5114,9 @@ mod settings_tests {
         assert_eq!(validate_update_endpoint("http://[::1]:8080/m.json"), Ok(()));
         assert_eq!(
             validate_update_endpoint("HTTPS://updates.onyx.example/m.json"),
-            Ok(())
+            Err("update-endpoint-external-disabled-local-only")
         );
+        assert_eq!(validate_update_endpoint("HTTPS://localhost/m.json"), Ok(()));
         assert_eq!(normalize_host("brave.com%2eevil.com"), None);
         assert_eq!(normalize_host("example.com.."), None);
         assert_eq!(normalize_host("-bad.example"), None);

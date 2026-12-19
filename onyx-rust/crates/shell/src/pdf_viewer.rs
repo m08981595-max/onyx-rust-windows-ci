@@ -436,16 +436,24 @@ pub fn decide_pdf_response(
     content_type: &str,
     content_disposition: &str,
 ) -> PdfHostDecision {
-    if !pdf_url_input_valid(url)
-        || content_type.len() > MAX_PDF_HEADER_BYTES
+    if content_type.len() > MAX_PDF_HEADER_BYTES
         || content_disposition.len() > MAX_PDF_HEADER_BYTES
         || content_type.chars().any(|c| c.is_control())
         || content_disposition.chars().any(|c| c.is_control())
     {
         return PdfHostDecision::InvalidInput;
     }
+    // TEAM16-RECORDING: غير PDF ليس قرار PDF مهما
+    // طال رابطه؛ كان فحص طول الرابط أولًا فيرجع
+    // InvalidInput لصفحة داخلية data: ‏58KiB
+    // (onyx://services) فيحجبها مرشح المضيف
+    // LOAD_END -330 سوداء. طول الرابط حدٌّ لقرار
+    // PDF وحده بعد حسم النوع.
     if !is_pdf_mime(content_type) {
         return PdfHostDecision::NotPdf;
+    }
+    if !pdf_url_input_valid(url) {
+        return PdfHostDecision::InvalidInput;
     }
     match decide_pdf_navigation(behavior, url, content_disposition) {
         PdfNavigationDecision::OpenInViewer => PdfHostDecision::OpenInViewer,
@@ -844,6 +852,20 @@ mod tests {
         assert_eq!(
             decide_pdf_response(open, &long_url, "application/pdf", ""),
             InvalidInput
+        );
+        // TEAM16-RECORDING: رابط طويل غير PDF (صفحة
+        // داخلية data: كبيرة) مسار عادي لا حجب.
+        let long_data = format!(
+            "data:text/html;charset=utf-8,{}",
+            "%D8%A7".repeat(MAX_PDF_URL_BYTES)
+        );
+        assert_eq!(
+            decide_pdf_response(open, &long_data, "text/html", ""),
+            NotPdf
+        );
+        assert_eq!(
+            decide_pdf_response(open, &long_url, "text/html", ""),
+            NotPdf
         );
         let long_header = "a".repeat(MAX_PDF_HEADER_BYTES + 1);
         assert_eq!(

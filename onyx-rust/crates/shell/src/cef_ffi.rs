@@ -21,7 +21,7 @@
 use std::path::Path;
 
 use onyx_rust_services::account::AccountPageGate;
-use onyx_rust_services::search::SearchOutcome;
+use onyx_rust_services::search::{SearchOutcome, SearchService};
 use onyx_rust_services::shell_bridge::{
     decision_config_key, decision_from_config_values_for, ServiceDecision,
 };
@@ -103,7 +103,10 @@ fn server_block_reason(config: &ServiceConfig, id: ServiceId) -> &'static str {
 fn search_decide(dir: &Path, private: bool, query: &str) -> String {
     let (config, decision, endpoint_rejected) = config_for_dir(dir, ServiceId::Search);
     let gate = config.gate(ServiceId::Search);
-    let mut search = fields::search_from_dir(dir);
+    // لا اقتراحات بحث (SPEC بند 39): نموذج بحث بلا
+    // حقول اقتراحات، ومفاتيح اقتراحات قديمة في
+    // البروفايل لا تُقرأ ولا تفعّل شيئًا.
+    let mut search = SearchService::new();
     search.config = config;
     // فهرس محلي من سجل/إشارات هذا المجلد وحده كما
     // صفحة البحث؛ الخاصة مجلدها منفصل فلا ترى العادية.
@@ -126,7 +129,6 @@ fn search_decide(dir: &Path, private: bool, query: &str) -> String {
             search.index_document(title, url, title);
         }
     }
-    let suggestions_enabled = search.suggestions_enabled;
     let (action, reason, extra) = match search.search(query, private) {
         SearchOutcome::Local(results) => (
             "local",
@@ -161,7 +163,7 @@ fn search_decide(dir: &Path, private: bool, query: &str) -> String {
         ),
     };
     format!(
-        "{}{extra}suggestions_enabled\t{}\nprivate\t{}\n",
+        "{}{extra}private\t{}\n",
         base_lines(
             action,
             gate,
@@ -170,7 +172,6 @@ fn search_decide(dir: &Path, private: bool, query: &str) -> String {
             search.config.endpoint.is_some(),
             endpoint_rejected,
         ),
-        u8::from(suggestions_enabled),
         u8::from(private),
     )
 }
@@ -411,6 +412,23 @@ mod tests {
         let out = cef_service_event("search-decide", &format!("{d}\t0\thello world"));
         assert_ne!(kv(&out, "action"), "remote", "{out}");
         assert_eq!(kv(&out, "endpoint_rejected"), "1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_search_suggestions_gate_or_legacy_keys() {
+        // SPEC بند 39: مفاتيح اقتراحات قديمة مزروعة لا
+        // تفعّل شيئًا، وخرج بوابة البحث بلا حقل
+        // اقتراحات أصلًا، ولا remote_url قبل قرار بحث
+        // صريح بعد Enter.
+        let dir = tmpdir("no-suggest");
+        let d = dir.to_str().unwrap();
+        fields::config_set(&dir, "search.suggest_enabled", "1");
+        fields::config_set(&dir, "brave.enable_search_suggestions_by_default", "1");
+        let out = cef_service_event("search-decide", &format!("{d}\t0\trust"));
+        assert!(!out.contains("suggest"), "{out}");
+        assert!(!out.contains("remote_url"), "{out}");
+        assert_eq!(kv(&out, "action"), "gated", "{out}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

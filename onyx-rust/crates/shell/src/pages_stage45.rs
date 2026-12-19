@@ -397,6 +397,14 @@ pub fn render_page(page: &str, profile_dir: &Path, query: &str) -> String {
     }
 }
 
+// TEAM18-MIRROR-DOWNLOADS: سطح التنزيلات نسخة أخو
+// الصورة المعتمدة (1344×756؛ المحتوى بعد كروم ~90px)
+// بهوية ONYX RUST وحدها. القياسات/الألوان مقاسة من
+// الصورة وموثقة في docs/TEAM18-MIRROR-DOWNLOADS-AR.md.
+// الوظيفة كما كانت: بحث q، مسح المنتهية، وكل أفعال
+// الصف (إيقاف/استئناف/تأكيد خطر/إلغاء/فتح/إظهار/إزالة)
+// بنفس الروابط والمعاملات؛ النسبة محسوبة من البايتات
+// فلا تُزيَّف لتلائم رقمًا في الصورة.
 fn downloads_page(dir: &Path, params: &HashMap<String, String>) -> String {
     let mgr = DownloadManager::parse_all(&read_file(dir, "downloads.txt"));
     let q = params.get("q").cloned().unwrap_or_default();
@@ -416,59 +424,108 @@ fn downloads_page(dir: &Path, params: &HashMap<String, String>) -> String {
             crate::data_stage4::DownloadState::Interrupted => "متوقف/منقطع",
             crate::data_stage4::DownloadState::PendingDanger => "معلّق: نوع خطر بانتظار تأكيدك",
         };
-        let danger = if is_dangerous_file(&r.file_name) {
-            " <span class=warn>⚠ نوع ملف خطر — تحقق قبل الفتح</span>"
+        let dangerous = is_dangerous_file(&r.file_name);
+        let icon = if dangerous {
+            "<span class=warn-icon aria-hidden=true>⚠</span>"
+        } else {
+            "<svg class=file-icon width=17 height=17 viewBox=\"0 0 24 24\" fill=none \
+             aria-hidden=true><path d=\"M7 3h7l4 4v14H7z\" stroke=currentColor \
+             stroke-width=1.8 stroke-linejoin=round/><path d=\"M14 3v4h4\" \
+             stroke=currentColor stroke-width=1.8 stroke-linejoin=round/></svg>"
+        };
+        let danger = if dangerous {
+            "<span class=warn>نوع ملف خطر — تحقق قبل الفتح</span>"
         } else {
             ""
         };
-        let pct = r
-            .percent()
-            .map(|p| format!("{p}%"))
-            .unwrap_or_else(|| "؟".into());
+        let pct = r.percent();
+        let pct_text = pct.map(|p| format!("{p}%")).unwrap_or_else(|| "؟".into());
         use crate::data_stage4::DownloadState as DS;
-        let mut actions = String::new();
+        // (صنف, رابط, نص) — نفس أفعال ما قبل المرآة حرفيًا.
+        let mut actions: Vec<(&str, String, &str)> = Vec::new();
         if r.state == DS::InProgress {
-            actions.push_str(&format!(
-                "<a href=\"onyx://downloads?action=pause&idx={i}&id={}\">إيقاف</a> \
-                 <a href=\"onyx://downloads?action=cancel&idx={i}&id={}&confirm=1\">إلغاء</a> ",
-                r.id, r.id
+            actions.push((
+                "",
+                format!("onyx://downloads?action=pause&idx={i}&id={}", r.id),
+                "إيقاف",
+            ));
+            actions.push((
+                "",
+                format!(
+                    "onyx://downloads?action=cancel&idx={i}&id={}&confirm=1",
+                    r.id
+                ),
+                "إلغاء",
             ));
         }
-        if r.state == DS::PendingDanger
-            || (r.state == DS::Interrupted && is_dangerous_file(&r.file_name))
-        {
-            actions.push_str(&format!(
-                "<a href=\"onyx://downloads?action=confirm-dangerous&idx={i}&id={}&confirm=1\">\
-                     تأكيد تنزيل النوع الخطر</a> ",
-                r.id
+        if r.state == DS::PendingDanger || (r.state == DS::Interrupted && dangerous) {
+            actions.push((
+                "confirm",
+                format!(
+                    "onyx://downloads?action=confirm-dangerous&idx={i}&id={}&confirm=1",
+                    r.id
+                ),
+                "تأكيد تنزيل النوع الخطر",
             ));
         }
-        if r.state == DS::Interrupted && !is_dangerous_file(&r.file_name) {
-            actions.push_str(&format!(
-                "<a href=\"onyx://downloads?action=resume&idx={i}&id={}\">استئناف من حيث توقف</a> ",
-                r.id
+        if r.state == DS::Interrupted && !dangerous {
+            actions.push((
+                "",
+                format!("onyx://downloads?action=resume&idx={i}&id={}", r.id),
+                "استئناف من حيث توقف",
             ));
         }
         if r.state == DS::PendingDanger || r.state == DS::Interrupted {
-            actions.push_str(&format!(
-                "<a href=\"onyx://downloads?action=cancel&idx={i}&id={}&confirm=1\">إلغاء</a> ",
-                r.id
+            actions.push((
+                "",
+                format!(
+                    "onyx://downloads?action=cancel&idx={i}&id={}&confirm=1",
+                    r.id
+                ),
+                "إلغاء",
             ));
         }
         if r.state == DS::Complete {
-            actions.push_str(&format!(
-                "<a href=\"onyx://downloads?action=open&idx={i}&id={}\">فتح</a> \
-                 <a href=\"onyx://downloads?action=reveal&idx={i}&id={}\">إظهار في المجلد</a> ",
-                r.id, r.id
+            actions.push((
+                "",
+                format!("onyx://downloads?action=open&idx={i}&id={}", r.id),
+                "فتح",
+            ));
+            actions.push((
+                "",
+                format!("onyx://downloads?action=reveal&idx={i}&id={}", r.id),
+                "إظهار في المجلد",
             ));
         }
-        actions.push_str(&format!(
-            "<a href=\"onyx://downloads?action=remove&idx={i}&confirm=1\">إزالة</a>"
+        actions.push((
+            "",
+            format!("onyx://downloads?action=remove&idx={i}&confirm=1"),
+            "إزالة",
         ));
+        let mut actions_html = String::new();
+        for (n, (class, href, label)) in actions.iter().enumerate() {
+            if n > 0 && actions[n - 1].0 == "confirm" {
+                actions_html.push_str("<span class=sep aria-hidden=true></span>");
+            }
+            actions_html.push_str(&format!("<a class=\"{class}\" href=\"{href}\">{label}</a>"));
+        }
+        // شريط تقدم لغير المنتهي فقط كما الصورة (المكتمل
+        // بلا شريط)؛ الامتلاء من بداية الاتجاه (يمين RTL).
+        let bar = match (r.state, pct) {
+            (DS::Complete | DS::Canceled, _) | (_, None) => String::new(),
+            (_, Some(p)) => format!(
+                "<div class=bar role=progressbar aria-valuemin=0 aria-valuemax=100 \
+                 aria-valuenow={p} aria-label=\"تقدم التنزيل\"><span style=\"width:{p}%\"></span></div>"
+            ),
+        };
         rows.push_str(&format!(
-            "<tr><td>{}{danger}<br><span class=muted>{}</span></td>\
-             <td>{state} · {pct} · {} / {} بايت</td>\
-             <td>{actions}</td></tr>",
+            "<article class=row>\
+               <div class=file><div class=name>{icon}<span class=fname dir=ltr>{}</span>{danger}</div>\
+               <div class=url dir=ltr>{}</div></div>\
+               <span class=pill>{pct_text}</span>\
+               <div class=state><div class=state-line>{state} · {pct_text} · <span dir=ltr>{} / {}</span> بايت</div>{bar}</div>\
+               <nav class=actions aria-label=\"أفعال التنزيل\">{actions_html}</nav>\
+             </article>",
             esc(&r.file_name),
             esc(&r.url),
             r.received_bytes,
@@ -476,18 +533,119 @@ fn downloads_page(dir: &Path, params: &HashMap<String, String>) -> String {
         ));
     }
     if rows.is_empty() {
-        rows = "<tr><td class=muted>لا تنزيلات مطابقة.</td></tr>".into();
+        rows = "<article class=\"row empty\">لا تنزيلات مطابقة.</article>".into();
     }
-    page_shell(
-        dir,
-        "التنزيلات",
-        &format!(
-            "<form action=\"onyx://downloads\" method=get>\
-             <input name=q value=\"{}\" placeholder=\"بحث في التنزيلات\"> <button>بحث</button></form>\
-             <p><a href=\"onyx://downloads?action=clear-finished&confirm=1\">مسح المنتهية</a></p>\
-             <table>{rows}</table>",
-            esc(&q)
-        ),
+    let notice = take_notice(dir);
+    let notice_html = if notice.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=notice role=status>{}</p>", esc(&notice))
+    };
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>التنزيلات — ONYX RUST</title>
+<link rel="icon" type="image/png" href="data:image/png;base64,{favicon}">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; min-height: 100vh; color: #f5efe2; padding: 0 34px 44px;
+         font-family: system-ui, 'Noto Sans Arabic', sans-serif;
+         background:
+           radial-gradient(900px 480px at 12% -6%, rgba(122,96,48,.16), transparent 62%),
+           radial-gradient(760px 520px at 96% 108%, rgba(96,76,38,.20), transparent 60%),
+           linear-gradient(165deg, #23201a 0%, #1a1915 46%, #141310 100%); }}
+  .brand {{ position: absolute; top: 26px; inset-inline-start: 34px;
+            font-weight: 800; letter-spacing: 2.5px; font-size: 14px; }}
+  .brand .rust {{ background: #ffcc00; color: #000; padding: 1px 9px;
+                  border-radius: 6px; margin-inline-start: 7px; letter-spacing: 2px; }}
+  .brand .diamond {{ color: #ffcc00; margin-inline-start: 7px; font-size: 12px; }}
+  h1 {{ margin: 60px 0 12px; font-size: 33px; font-weight: 800; line-height: 1.3; }}
+  .notice {{ margin: 0 0 12px; padding: 9px 16px; font-size: 15px; border-radius: 8px;
+             background: rgba(64,88,66,.50); border: 1px solid rgba(150,205,150,.45); }}
+  form.search {{ display: flex; gap: 14px; align-items: center; }}
+  .search-wrap {{ position: relative; width: 258px; flex: none; }}
+  .search-wrap svg {{ position: absolute; inset-inline-end: 11px; top: 50%;
+                      transform: translateY(-50%); color: #b8b0a0; pointer-events: none; }}
+  input {{ width: 100%; height: 38px; padding: 0 14px 0 38px; font-size: 14.5px;
+           font-family: inherit; background: rgba(38,37,32,.88); color: #f5efe2;
+           border: 1px solid #454239; border-radius: 9px; outline: none; }}
+  input::placeholder {{ color: #cfc8b8; }}
+  input:focus {{ border-color: #ffcc00; box-shadow: 0 0 0 1px rgba(255,204,0,.5); }}
+  button {{ width: 74px; height: 38px; flex: none; font-family: inherit; cursor: pointer;
+            font-size: 15px; font-weight: 600; color: #f5c542; border-radius: 9px;
+            background: rgba(42,37,23,.92); border: 1px solid rgba(245,197,66,.45); }}
+  button:hover {{ background: #ffcc00; color: #000; }}
+  .clear {{ margin: 17px 0 0; }}
+  .clear a {{ color: #e8bd5a; text-decoration: none; font-size: 16px; }}
+  .clear a:hover {{ text-decoration: underline; }}
+  .rows {{ margin-top: 24px; display: flex; flex-direction: column; gap: 12px; }}
+  .row {{ min-height: 78px; display: grid; align-items: center; gap: 24px;
+          grid-template-columns: minmax(300px, 1.12fr) auto minmax(340px, 1.2fr) minmax(320px, 380px);
+          padding: 13px 28px; border-radius: 12px;
+          background: linear-gradient(160deg, rgba(52,50,42,.66), rgba(32,31,26,.72));
+          border: 1px solid rgba(190,178,148,.22);
+          box-shadow: 0 12px 34px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,220,150,.10); }}
+  .row.empty {{ display: block; color: #cfc8b8; font-size: 15.5px; }}
+  .file {{ min-width: 0; }}
+  .name {{ display: flex; align-items: center; gap: 8px; font-size: 16px;
+           font-weight: 600; white-space: nowrap; overflow: hidden; }}
+  .fname {{ overflow: hidden; text-overflow: ellipsis; }}
+  .warn-icon {{ color: #f5c542; font-size: 17px; flex: none; }}
+  .file-icon {{ color: #f5c542; flex: none; }}
+  .warn {{ color: #eec25e; font-weight: 550; overflow: hidden; text-overflow: ellipsis; }}
+  .url {{ margin-top: 5px; color: #a49c8a; font-size: 13.5px; text-align: right;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .pill {{ padding: 4px 13px; border-radius: 999px; font-size: 14px; font-weight: 650;
+           color: #eec25e; background: rgba(122,96,32,.32);
+           border: 1px solid rgba(245,197,66,.22); direction: ltr; }}
+  .state-line {{ font-size: 15.5px; color: #efe8d8; white-space: nowrap;
+                 overflow: hidden; text-overflow: ellipsis; }}
+  .bar {{ margin-top: 11px; height: 6px; border-radius: 3px; background: #454138;
+          overflow: hidden; }}
+  .bar span {{ display: block; height: 100%; border-radius: 3px;
+               background: linear-gradient(90deg, #e8a558, #ffcc00); }}
+  .actions {{ display: flex; align-items: center; gap: 26px; white-space: nowrap;
+              flex-wrap: wrap; row-gap: 6px; }}
+  .actions a {{ color: #e8bd5a; text-decoration: none; font-size: 15.5px; }}
+  .actions a:hover {{ text-decoration: underline; }}
+  .actions a.confirm {{ padding: 8px 15px; border-radius: 9px;
+                        border: 1px solid rgba(245,197,66,.55);
+                        background: rgba(58,48,24,.45); }}
+  .actions .sep {{ width: 1px; height: 26px; background: rgba(190,178,148,.35);
+                   margin-inline: -9px; }}
+  @media (max-width: 980px) {{
+    body {{ padding: 0 16px 40px; }}
+    .brand {{ inset-inline-start: 16px; }}
+    .row {{ grid-template-columns: 1fr auto; }}
+    .state, .actions {{ grid-column: 1 / -1; }}
+    .actions {{ flex-wrap: wrap; white-space: normal; }}
+    .search-wrap {{ width: min(258px, 100%); }}
+  }}
+</style>
+</head>
+<body>
+  <div class="brand"><span dir="ltr">ONYX<span class="rust">RUST</span><span class="diamond">◆</span></span></div>
+  <h1>التنزيلات</h1>
+  {notice_html}
+  <form class="search" action="onyx://downloads" method="get" role="search">
+    <span class="search-wrap">
+      <input name="q" value="{q}" placeholder="بحث في التنزيلات" aria-label="بحث في التنزيلات">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="m16.5 16.5 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </span>
+    <button>بحث</button>
+  </form>
+  <p class="clear"><a href="onyx://downloads?action=clear-finished&amp;confirm=1">مسح المنتهية</a></p>
+  <section class="rows" aria-label="قائمة التنزيلات">{rows}</section>
+</body>
+</html>
+"#,
+        favicon = crate::start_page::FAVICON_PNG_B64,
+        notice_html = notice_html,
+        q = esc(&q),
+        rows = rows,
     )
 }
 
@@ -496,30 +654,47 @@ fn bookmarks_page(dir: &Path, params: &HashMap<String, String>) -> String {
     let q = params.get("q").cloned().unwrap_or_default();
     let mut rows = String::new();
     for b in store.search(&q) {
+        let chip = if b.folder.trim().is_empty() {
+            String::new()
+        } else {
+            format!("<span class=chip>{}</span>", esc(&b.folder))
+        };
         rows.push_str(&format!(
-            "<tr><td><a href=\"{}\">{}</a><br><span class=muted>{}</span></td>\
-             <td>{}</td><td><a href=\"onyx://bookmarks?edit={}\">تحرير</a> \
-             <a href=\"onyx://bookmarks?action=remove&url={}&confirm=1\">حذف</a></td></tr>",
+            "<div class=row><svg class=globe width=18 height=18 viewBox=\"0 0 24 24\" \
+             fill=none aria-hidden=true><circle cx=12 cy=12 r=9 \
+             stroke=currentColor stroke-width=1.7/><path \
+             d=\"M3 12h18M12 3c2.7 2.6 4 5.7 4 9s-1.3 6.4-4 9c-2.7-2.6-4-5.7-4-9s1.3-6.4 4-9Z\" \
+             stroke=currentColor stroke-width=1.7/></svg>\
+             <div class=main><a class=title href=\"{}\">{}</a>\
+             <span class=url>{}</span></div>{chip}\
+             <span class=actions><a href=\"onyx://bookmarks?edit={}\">تحرير</a>\
+             <a class=del href=\"onyx://bookmarks?action=remove&url={}&confirm=1\">\
+             <svg width=15 height=15 viewBox=\"0 0 24 24\" fill=none aria-hidden=true>\
+             <path d=\"M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m3 0-1 13a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1L6 7\" \
+             stroke=currentColor stroke-width=1.8 stroke-linecap=round \
+             stroke-linejoin=round/></svg>حذف</a></span></div>",
             esc(&b.url),
             esc(&b.title),
             esc(&b.url),
-            esc(&b.folder),
             url_encode(&b.url),
             url_encode(&b.url)
         ));
     }
     if rows.is_empty() {
-        rows = "<tr><td class=muted>لا إشارات.</td></tr>".into();
+        rows = "<div class=\"row empty\">لا إشارات.</div>".into();
     }
     let edit_card = match params.get("edit") {
         Some(edit_url) => match store.items.iter().find(|b| &b.url == edit_url) {
             Some(b) => format!(
-                "<div class=card><form action=\"onyx://bookmarks\" method=get>\
+                "<div class=\"card edit\"><form class=line action=\"onyx://bookmarks\" method=get>\
                  <input type=hidden name=action value=edit>\
                  <input type=hidden name=url value=\"{}\">\
-                 <input name=title value=\"{}\" placeholder=العنوان> \
-                 <input name=newurl value=\"{}\" placeholder=\"https://…\"> \
-                 <input name=folder value=\"{}\" placeholder=المجلد> \
+                 <input class=w-title name=title value=\"{}\" placeholder=العنوان \
+                 aria-label=العنوان> \
+                 <input class=w-url name=newurl value=\"{}\" placeholder=\"https://…\" \
+                 aria-label=\"رابط الإشارة\"> \
+                 <input class=w-folder name=folder value=\"{}\" placeholder=المجلد \
+                 aria-label=المجلد> \
                  <button>حفظ التحرير</button></form></div>",
                 esc(&b.url),
                 esc(&b.title),
@@ -530,23 +705,153 @@ fn bookmarks_page(dir: &Path, params: &HashMap<String, String>) -> String {
         },
         None => String::new(),
     };
-    page_shell(
-        dir, "الإشارات المرجعية",
-        &format!(
-            "<form action=\"onyx://bookmarks\" method=get>\
-             <input name=q value=\"{}\" placeholder=\"بحث في الإشارات\"> <button>بحث</button></form>\
-             <div class=card><form action=\"onyx://bookmarks\" method=get>\
-             <input type=hidden name=action value=add>\
-             <input name=title placeholder=العنوان> <input name=url placeholder=\"https://…\"> \
-             <input name=folder placeholder=المجلد> <button>إضافة</button></form>\
-             <form action=\"onyx://bookmarks\" method=get>\
-             <input type=hidden name=action value=import>\
-             <input name=file placeholder=\"مسار ملف إشارات HTML للاستيراد\" size=40> \
-             <button>استيراد</button></form>\
-             <p><a href=\"onyx://bookmarks?action=export\">تصدير HTML إلى مجلد البروفايل</a></p></div>\
-             {edit_card}<table>{rows}</table>",
-            esc(&q)
-        ),
+    let notice = take_notice(dir);
+    let notice_html = if notice.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<p class=notice role=status><svg width=19 height=19 viewBox=\"0 0 24 24\" \
+             fill=none aria-hidden=true><circle cx=12 cy=12 r=10 fill=\"#57c46a\"/>\
+             <path d=\"m8 12.5 2.6 2.6L16 9.5\" stroke=\"#0c2412\" stroke-width=2.2 \
+             stroke-linecap=round stroke-linejoin=round/></svg>{}</p>",
+            esc(&notice)
+        )
+    };
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الإشارات المرجعية — ONYX RUST</title>
+<link rel="icon" type="image/png" href="data:image/png;base64,{favicon}">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; min-height: 100vh; color: #ffffff;
+         font-family: system-ui, 'Noto Sans Arabic', sans-serif;
+         background: #2a2019; position: relative; overflow-x: hidden;
+         padding: 52px 38px 84px; }}
+  .bg {{ position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; }}
+  body::before {{ content: ""; position: fixed; inset: 0; z-index: -1;
+           background: linear-gradient(180deg, rgba(12,12,18,.42), rgba(12,12,18,0) 38%, rgba(10,8,6,.28)); }}
+  .brand {{ position: absolute; top: 18px; inset-inline-start: 28px;
+            font-weight: 800; letter-spacing: 3px; font-size: 15px;
+            text-shadow: 0 1px 8px rgba(0,0,0,.55); }}
+  .brand .diamond {{ color: #ffcc00; margin-inline-start: 7px; font-size: 12px; }}
+  .brand .rust {{ background: #ffcc00; color: #000; padding: 1px 9px;
+                  border-radius: 6px; margin-inline-start: 7px; letter-spacing: 2px; }}
+  h1 {{ margin: 0 0 14px; font-size: 30px; font-weight: 800; line-height: 1.25;
+        text-shadow: 0 2px 10px rgba(0,0,0,.5); }}
+  .notice {{ margin: 0; min-height: 41px; display: flex; align-items: center;
+             gap: 8px; padding: 8px 16px; font-size: 15px;
+             background: linear-gradient(90deg, rgba(88,116,86,.44), rgba(64,88,66,.38));
+             border: 1px solid rgba(150,205,150,.45); border-radius: 8px;
+             backdrop-filter: blur(8px); }}
+  form.line {{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }}
+  form.search {{ margin-top: 16px; gap: 10px; }}
+  input {{ height: 36px; padding: 0 12px; font-size: 14px; font-family: inherit;
+           background: rgba(24,22,20,.58); color: #ffffff;
+           border: 1px solid rgba(255,255,255,.24); border-radius: 8px;
+           outline: none; backdrop-filter: blur(6px); }}
+  input::placeholder {{ color: #d8cfc4; }}
+  input:focus {{ border-color: #ffcc00; box-shadow: 0 0 0 1px rgba(255,204,0,.5); }}
+  .w-search {{ width: 233px; }} .w-title {{ width: 190px; }}
+  .w-url {{ width: 238px; }} .w-folder {{ width: 164px; }}
+  .w-import {{ width: 358px; }}
+  button {{ height: 36px; padding: 0 16px; background: #ffffff; color: #000000;
+            border: 0; border-radius: 8px; font-size: 14.5px; font-weight: 700;
+            font-family: inherit; cursor: pointer; flex: none; }}
+  button:hover {{ background: #ffcc00; }}
+  .card {{ margin-top: 18px; padding: 14px 30px 16px;
+           background: linear-gradient(160deg, rgba(52,42,32,.42), rgba(30,26,22,.46));
+           border: 1px solid rgba(255,255,255,.20); border-radius: 12px;
+           backdrop-filter: blur(10px);
+           box-shadow: 0 14px 40px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,220,150,.14); }}
+  .card form + form {{ margin-top: 10px; }}
+  .card.edit {{ padding: 14px 30px; }}
+  .export {{ margin: 12px 0 0; }}
+  .export a {{ color: #f5c542; text-decoration: none; font-size: 15px;
+               display: inline-flex; align-items: center; gap: 7px; }}
+  .export a:hover {{ text-decoration: underline; }}
+  .rows {{ margin-top: 20px; display: flex; flex-direction: column; gap: 12px; }}
+  .row {{ position: relative; min-height: 56px; display: flex; align-items: center;
+          gap: 10px; padding: 8px 18px;
+          background: linear-gradient(160deg, rgba(44,37,30,.44), rgba(26,23,20,.48));
+          border: 1px solid rgba(255,255,255,.18); border-radius: 10px;
+          backdrop-filter: blur(10px); }}
+  .row .globe {{ color: #d8cfc4; flex: none; }}
+  .row .main {{ display: flex; flex-direction: column; min-width: 0; }}
+  .row .title {{ color: #ffffff; text-decoration: none; font-size: 15.5px;
+                 font-weight: 600; white-space: nowrap; overflow: hidden;
+                 text-overflow: ellipsis; }}
+  .row .title:hover {{ color: #ffcc00; }}
+  .row .url {{ color: #cfc6ba; font-size: 13px; direction: ltr;
+               unicode-bidi: embed; text-align: right; white-space: nowrap;
+               overflow: hidden; text-overflow: ellipsis; }}
+  .row .chip {{ position: absolute; left: 36.5%; top: 50%;
+                transform: translate(-50%, -50%); padding: 3px 12px;
+                font-size: 13px; color: #e8e0d2;
+                border: 1px solid rgba(255,255,255,.28); border-radius: 7px;
+                background: rgba(20,17,14,.45); max-width: 220px;
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .row .actions {{ position: absolute; left: 15%; top: 50%;
+                   transform: translateY(-50%); display: flex; gap: 16px;
+                   align-items: center; }}
+  .row .actions a {{ color: #f5c542; text-decoration: none; font-size: 14.5px;
+                     display: inline-flex; align-items: center; gap: 5px; }}
+  .row .actions a:hover {{ text-decoration: underline; }}
+  .row.empty {{ color: #d8cfc4; }}
+  .customize {{ position: fixed; bottom: 20px; inset-inline-end: 24px;
+                color: #ffffff; text-decoration: none; font-size: 13.5px;
+                padding: 7px 16px; border: 1px solid rgba(255,255,255,.26);
+                border-radius: 999px; background: rgba(18,16,14,.72);
+                backdrop-filter: blur(8px); display: inline-flex; flex-direction: row-reverse;
+                align-items: center; gap: 8px; }}
+  .customize:hover {{ border-color: #ffcc00; }}
+  @media (max-width: 899px) {{
+    body {{ padding: 52px 16px 84px; }}
+    .w-search, .w-title, .w-url, .w-folder, .w-import {{ width: 100%; }}
+    .row .chip, .row .actions {{ position: static; transform: none; }}
+    .row {{ flex-wrap: wrap; }}
+  }}
+</style>
+</head>
+<body>
+  {bg}
+  <div class="brand"><span dir="ltr">ONYX<span class="rust">RUST</span><span class="diamond">◆</span></span></div>
+  <h1>الإشارات المرجعية</h1>
+  {notice_html}
+  <form class="line search" action="onyx://bookmarks" method="get" role="search">
+    <input class="w-search" name="q" value="{q}" placeholder="بحث في الإشارات" aria-label="بحث في الإشارات">
+    <button>بحث</button>
+  </form>
+  <section class="card" aria-label="إضافة واستيراد وتصدير الإشارات">
+    <form class="line" action="onyx://bookmarks" method="get">
+      <input type="hidden" name="action" value="add">
+      <input class="w-title" name="title" placeholder="العنوان" aria-label="العنوان">
+      <input class="w-url" name="url" placeholder="https://…" aria-label="رابط الإشارة">
+      <input class="w-folder" name="folder" placeholder="المجلد" aria-label="المجلد">
+      <button>إضافة</button>
+    </form>
+    <form class="line" action="onyx://bookmarks" method="get">
+      <input type="hidden" name="action" value="import">
+      <input class="w-import" name="file" placeholder="مسار ملف إشارات HTML للاستيراد" aria-label="مسار ملف إشارات HTML للاستيراد">
+      <button>استيراد</button>
+    </form>
+    <p class="export"><a href="onyx://bookmarks?action=export"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v11m0 0 4.5-4.5M12 15 7.5 10.5M5 20h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>تصدير HTML إلى مجلد البروفايل</a></p>
+  </section>
+  {edit_card}
+  <section class="rows" aria-label="قائمة الإشارات">{rows}</section>
+  <a class="customize" href="onyx://customize">تخصيص<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 7h9m4 0h1M5 17h3m4 0h7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="16" cy="7" r="2.2" stroke="currentColor" stroke-width="1.9"/><circle cx="10" cy="17" r="2.2" stroke="currentColor" stroke-width="1.9"/></svg></a>
+</body>
+</html>
+"#,
+        favicon = crate::start_page::FAVICON_PNG_B64,
+        bg = crate::start_page::BACKGROUND_SVG,
+        notice_html = notice_html,
+        q = esc(&q),
+        edit_card = edit_card,
+        rows = rows,
     )
 }
 
@@ -582,6 +887,147 @@ fn history_page(dir: &Path, params: &HashMap<String, String>) -> String {
     )
 }
 
+/// شاشة قفل/إنشاء الخزنة — نسخة أخوها من الصورة
+/// المعتمدة (TEAM18، 1344×756 شاملة شريط المتصفح؛
+/// سطح الصفحة 1344×666): خلفية جبلية غروب مولَّدة
+/// (نفس SVG صفحة البداية، لا أصل مصوَّر منسوخ)، شعار
+/// ONYX RUST أعلى بداية الاتجاه، عنوان «كلمات المرور»
+/// بمفتاح ذهبي، بطاقة زجاجية داكنة 558px فيها نص
+/// التشفير ونموذج: زر ذهبي عند بداية الاتجاه وحقل
+/// كلمة مرور بحد ذهبي وأيقونة عين، شرائح تخصيص عند
+/// نهاية الاتجاه أسفل، وTalk عند بدايته أسفل.
+/// الوظيفة كما كانت حرفيًا: POST إلى onyx://passwords
+/// بحقلَي action/master — السر في جسم الطلب فقط.
+/// أيقونة العين زخرفية (لا سكربت في الصفحة، فلا زر
+/// إظهار وهمي). القياسات/الألوان مقاسة من الصورة —
+/// التفاصيل في docs/TEAM18-MIRROR-PASSWORDS-AR.md.
+#[must_use]
+pub fn render_passwords_locked_html(vault_exists: bool, notice: &str) -> String {
+    let (action, label) = if vault_exists {
+        ("unlock", "فتح الخزنة")
+    } else {
+        ("create", "إنشاء خزنة بكلمة مرور رئيسية")
+    };
+    let notice_html = if notice.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=\"notice\" role=\"alert\">{}</p>", esc(notice))
+    };
+    format!(
+        r##"<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>كلمات المرور — ONYX RUST</title>
+<link rel="icon" type="image/png" href="data:image/png;base64,{favicon}">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; min-height: 100vh; color: #ffffff;
+         font-family: system-ui, 'Noto Sans Arabic', sans-serif;
+         background: #2a2019; display: flex; flex-direction: column;
+         align-items: center; padding: 136px 24px 96px;
+         position: relative; overflow-x: hidden; }}
+  .bg {{ position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; }}
+  .brand {{ position: absolute; top: 26px; inset-inline-start: 26px;
+            font-weight: 800; letter-spacing: 3px; font-size: 16px;
+            text-shadow: 0 1px 8px rgba(0,0,0,.55); }}
+  .brand .diamond {{ color: #ffcc00; margin-inline-start: 7px; font-size: 12px; }}
+  .brand .rust {{ background: #ffcc00; color: #000; padding: 1px 9px;
+                  border-radius: 6px; margin-inline-start: 7px; letter-spacing: 2px; }}
+  h1 {{ margin: 0; font-size: 44px; font-weight: 700; line-height: 1.35;
+        display: flex; align-items: center; gap: 14px;
+        text-shadow: 0 2px 16px rgba(0,0,0,.5); }}
+  h1 .key {{ flex: none; }}
+  .notice {{ margin: 18px 0 0; max-width: 558px; padding: 10px 18px;
+             background: rgba(29,42,29,.88); border: 1px solid rgba(120,200,120,.5);
+             border-radius: 12px; font-size: 14px; text-align: center; }}
+  .card {{ width: min(558px, 100%); margin-top: 20px; padding: 24px 26px 22px;
+           background: rgba(30,24,18,.74); border: 1px solid rgba(255,204,0,.34);
+           border-radius: 16px; backdrop-filter: blur(10px);
+           box-shadow: 0 18px 50px rgba(0,0,0,.45); }}
+  .card p {{ margin: 0; font-size: 16px; line-height: 1.75; text-align: center;
+             color: #f3ece1; }}
+  form {{ margin-top: 22px; display: flex; gap: 14px; }}
+  button {{ flex: none; min-width: 115px; height: 46px; padding: 0 22px;
+            border: 0; border-radius: 10px; cursor: pointer;
+            background: linear-gradient(180deg, #eec27c, #d9a859);
+            color: #241a0d; font-family: inherit; font-size: 16px;
+            font-weight: 700; box-shadow: 0 6px 20px rgba(0,0,0,.35); }}
+  button:hover {{ filter: brightness(1.06); }}
+  .field {{ flex: 1; min-width: 0; position: relative; height: 46px;
+            background: rgba(24,19,15,.85);
+            border: 1px solid rgba(255,204,0,.55); border-radius: 10px;
+            box-shadow: inset 0 0 0 1px rgba(0,0,0,.4), 0 0 14px rgba(255,204,0,.14); }}
+  .field:focus-within {{ border-color: #ffcc00;
+            box-shadow: 0 0 0 1px rgba(255,204,0,.55), 0 0 18px rgba(255,204,0,.22); }}
+  .field .eye {{ position: absolute; inset-inline-start: 14px; top: 50%;
+                 transform: translateY(-50%); color: #b8ab98; }}
+  .field input {{ width: 100%; height: 100%; background: transparent; border: 0;
+                  outline: none; color: #ffffff; font-family: inherit;
+                  font-size: 15px; padding: 0 16px; padding-inline-start: 44px; }}
+  .field input::placeholder {{ color: #a99c8a; }}
+  .widget {{ position: absolute; bottom: 24px; }}
+  .chips {{ inset-inline-end: 24px; display: flex; flex-wrap: wrap;
+            justify-content: flex-end; gap: 8px; max-width: 60vw; }}
+  .chips a, .talk a {{ color: #ffffff; text-decoration: none; font-size: 13px;
+            padding: 6px 14px; border: 1px solid rgba(255,255,255,.22);
+            border-radius: 999px; background: rgba(20,17,14,.72);
+            backdrop-filter: blur(8px); display: inline-flex;
+            align-items: center; gap: 7px; }}
+  .chips a:hover, .talk a:hover {{ border-color: #ffcc00; }}
+  .chips i {{ width: 6px; height: 6px; border-radius: 50%;
+              background: #ffcc00; flex: none; }}
+  .chips b {{ color: #ffcc00; font-weight: 400; }}
+  .talk {{ inset-inline-start: 24px; }}
+  @media (max-width: 899px) {{
+    body {{ padding-top: 96px; padding-bottom: 40px; }}
+    h1 {{ font-size: 34px; }}
+    form {{ flex-direction: column; }}
+    .widget {{ position: static; margin-top: 26px; }}
+    .chips {{ justify-content: center; max-width: 100%; }}
+  }}
+</style>
+</head>
+<body>
+  {bg}
+  {brand}
+  <h1><svg class="key" width="46" height="46" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="8" cy="15" r="4.6" stroke="#e8b96a" stroke-width="1.9"/><path d="M11.4 11.6 L20 3 M16.5 6.5 L19.5 9.5 M13.8 9.2 L16.3 11.7" stroke="#e8b96a" stroke-width="1.9" stroke-linecap="round"/></svg>كلمات المرور</h1>
+  {notice_html}
+  <main class="card">
+    <p>خزنة مشفرة محليًا (310 ألف دورة PBKDF2 + ChaCha20-Poly1305). لا نص صريح على القرص أبدًا، وكلمة المرور الرئيسية لا تُحفظ ولا تُسجَّل.</p>
+    <form action="onyx://passwords" method=post>
+      <input type=hidden name=action value={action}>
+      <button type="submit">{label}</button>
+      <div class="field">
+        <svg class="eye" width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 12 C5.5 6.8 9 4.5 12 4.5 C15 4.5 18.5 6.8 21 12 C18.5 17.2 15 19.5 12 19.5 C9 19.5 5.5 17.2 3 12 Z" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.7"/><path d="M4.5 4.5 L19.5 19.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <input type=password name=master autocomplete="off" autofocus
+               placeholder="كلمة المرور الرئيسية" aria-label="كلمة المرور الرئيسية">
+      </div>
+    </form>
+  </main>
+  <nav class="widget chips" aria-label="تخصيص صفحة البداية">
+    <a href="onyx://customize-background">خلفية تالية</a>
+    <a href="onyx://customize-stats"><i></i>إحصاء الحجب</a>
+    <a href="onyx://customize-shortcuts"><i></i>الاختصارات</a>
+    <a href="onyx://customize-clock"><i></i>الساعة</a>
+    <a href="onyx://customize">تخصيص <b>✦</b></a>
+  </nav>
+  <nav class="widget talk" aria-label="مكالمات ONYX">
+    <a href="onyx://services?service=talk" aria-label="بدء مكالمة">مكالمات <span dir="ltr">Talk</span></a>
+  </nav>
+</body>
+</html>
+"##,
+        favicon = crate::start_page::FAVICON_PNG_B64,
+        bg = crate::start_page::BACKGROUND_SVG,
+        brand = crate::start_page::brand_html(),
+        notice_html = notice_html,
+        action = action,
+        label = label,
+    )
+}
+
 fn passwords_page(dir: &Path, params: &HashMap<String, String>) -> String {
     let vault_exists = dir.join("passwords.vault").exists();
     // بلا نسخ إدخالات السر (REVSEC-05/C6-FINAL-INT):
@@ -612,25 +1058,9 @@ fn passwords_page(dir: &Path, params: &HashMap<String, String>) -> String {
         rows
     });
     if unlocked_rows.is_none() {
-        let action = if vault_exists { "unlock" } else { "create" };
-        let label = if vault_exists {
-            "فتح الخزنة"
-        } else {
-            "إنشاء خزنة بكلمة مرور رئيسية"
-        };
-        return page_shell(
-            dir,
-            "كلمات المرور",
-            &format!(
-                "<div class=card><p>خزنة مشفرة محليًا (PBKDF2 ‏310 ألف دورة + \
-                 ChaCha20-Poly1305). لا نص صريح على القرص أبدًا، وكلمة المرور \
-                 الرئيسية لا تُحفظ ولا تُسجَّل.</p>\
-                 <form action=\"onyx://passwords\" method=post>\
-                 <input type=hidden name=action value={action}>\
-                 <input type=password name=master autocomplete=off placeholder=\"كلمة المرور الرئيسية\"> \
-                 <button>{label}</button></form></div>"
-            ),
-        );
+        // شاشة القفل مرآة الصورة المعتمدة (TEAM18)؛
+        // الإشعار (كلمة خاطئة مثلًا) يظهر فوق البطاقة.
+        return render_passwords_locked_html(vault_exists, &take_notice(dir));
     }
     let mut rows = unlocked_rows.unwrap();
     if rows.is_empty() {
@@ -799,6 +1229,143 @@ fn extensions_page(dir: &Path) -> String {
     )
 }
 
+/// غلاف صفحة المحفظة البصري (TEAM18 مرآة الصورة
+/// المعتمدة 1344×756، سطح المحفظة 1344×666 بعد شريط
+/// المتصفح): نفس خلفية الجبال المولَّدة وشعار ONYX
+/// RUST وودجت الإحصاء/Talk/الشرائح كما صفحة البداية،
+/// وبطاقة زجاجية وسطية 500px. الهوية كلها لنا — لا اسم
+/// متصفح آخر — وأيقونة التبويب علامتنا المعتمدة.
+/// أرقام الإحصاء صفر كما صفحة البداية الحية اليوم
+/// (لا مصدر عدّ مربوط بهذه الطبقة بعد؛ لا رقم مخترع
+/// غير الصفر المعلن في الصورة نفسها).
+fn wallet_shell(dir: &Path, card_class: &str, card_body: &str) -> String {
+    let notice = take_notice(dir);
+    let notice_html = if notice.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=notice>{}</p>", esc(&notice))
+    };
+    format!(
+        r##"<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>المحفظة — ONYX RUST</title>
+<link rel="icon" type="image/png" href="data:image/png;base64,{favicon}">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; min-height: 100vh; color: #ffffff;
+         font-family: system-ui, 'Noto Sans Arabic', sans-serif;
+         background: #2a2019; position: relative; overflow-x: hidden; }}
+  .bg {{ position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; }}
+  .brand {{ position: absolute; top: 18px; inset-inline-start: 26px;
+            font-weight: 800; letter-spacing: 3px; font-size: 16px;
+            text-shadow: 0 1px 8px rgba(0,0,0,.55); }}
+  .brand .diamond {{ color: #ffcc00; margin-inline-start: 7px; font-size: 12px; }}
+  .brand .rust {{ background: #ffcc00; color: #000; padding: 1px 9px;
+                  border-radius: 6px; margin-inline-start: 7px; letter-spacing: 2px; }}
+  main {{ display: flex; justify-content: center;
+          padding: clamp(40px, 26.4vh, 176px) 16px 130px; }}
+  .wallet-card {{ width: min(500px, 100%); padding: 22px 28px 16px;
+           background: linear-gradient(160deg, rgba(64,52,40,.84), rgba(33,28,23,.88));
+           border: 1px solid rgba(255,204,0,.38); border-radius: 16px;
+           backdrop-filter: blur(10px);
+           box-shadow: 0 18px 50px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,220,150,.18); }}
+  .wallet-card.wide {{ width: min(640px, 100%); }}
+  .wallet-head {{ display: flex; align-items: center; gap: 12px; }}
+  .wallet-head h1 {{ margin: 0; font-size: 28px; font-weight: 800; line-height: 1.2; }}
+  .warn {{ color: #e2b96e; font-size: 15px; font-weight: 600; line-height: 1.8; margin: 10px 0 16px; }}
+  .notice {{ background: rgba(29,42,29,.85); border: 1px solid #2f5d2f;
+             padding: 10px; border-radius: 10px; }}
+  form.unlock {{ display: flex; flex-direction: row-reverse; gap: 12px; }}
+  form.stack {{ display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }}
+  .field {{ position: relative; flex: 1; min-width: 0; }}
+  .field svg {{ position: absolute; inset-inline-start: 14px; top: 50%;
+                transform: translateY(-50%); color: #e2b96e; pointer-events: none; }}
+  input {{ width: 100%; height: 48px; padding: 0 16px; padding-inline-start: 42px;
+           background: rgba(255,255,255,.07); color: #ffffff;
+           border: 1px solid rgba(255,255,255,.20); border-radius: 10px;
+           font-size: 15px; font-family: inherit; outline: none; }}
+  input::placeholder {{ color: #cfc6ba; }}
+  input:focus {{ border-color: #ffcc00; box-shadow: 0 0 0 1px rgba(255,204,0,.5); }}
+  button {{ height: 48px; padding: 0 22px; background: #ffffff; color: #000000;
+            border: 0; border-radius: 10px; font-size: 16px; font-weight: 700;
+            font-family: inherit; cursor: pointer; flex: none; }}
+  button:hover {{ background: #ffcc00; }}
+  .foot-rule {{ display: flex; align-items: center; gap: 12px; margin-top: 26px; }}
+  .foot-rule .line {{ width: 72px; flex: none; height: 1px; background: rgba(255,255,255,.16); }}
+  .foot-rule .spacer {{ flex: 1; }}
+  .foot-rule .dash {{ width: 16px; height: 4px; border-radius: 2px; background: #ffcc00; }}
+  .foot-rule .diamond {{ color: #e2b96e; font-size: 11px; }}
+  .muted {{ color: #d8cfc4; }} a {{ color: #ffcc00; }}
+  code {{ direction: ltr; unicode-bidi: embed; word-break: break-all; }}
+  .widget {{ position: absolute; bottom: 24px; }}
+  .stats {{ inset-inline-start: 24px; width: min(505px, calc(100vw - 48px));
+           display: flex; align-items: center; padding: 12px 18px;
+           background: rgba(26,20,16,.78); border: 1px solid rgba(255,204,0,.28);
+           border-radius: 15px; backdrop-filter: blur(8px);
+           box-shadow: 0 8px 30px rgba(0,0,0,.35); }}
+  .stats .shield {{ flex: none; margin-inline-end: 6px; }}
+  .stats div {{ flex: 1; text-align: center; padding: 0 12px; }}
+  .stats div + div {{ border-inline-start: 1px solid rgba(255,255,255,.16); }}
+  .stats strong {{ display: block; font-size: 23px; line-height: 1.15; }}
+  .stats span {{ color: #e3d9cc; font-size: 12px; white-space: nowrap; }}
+  .chips {{ inset-inline-end: 24px; display: flex; flex-wrap: wrap; gap: 8px; }}
+  .chips a {{ color: #ffffff; text-decoration: none; font-size: 13px;
+           padding: 7px 14px; border: 1px solid rgba(255,255,255,.22);
+           border-radius: 999px; background: rgba(20,17,14,.72);
+           backdrop-filter: blur(8px); display: inline-flex;
+           align-items: center; gap: 7px; }}
+  .chips a:hover {{ border-color: #ffcc00; }}
+  .talk {{ inset-inline-start: 24px; bottom: 104px; }}
+  .talk a {{ color: #ffffff; text-decoration: none; font-size: 13px;
+           padding: 6px 14px; border: 1px solid rgba(255,255,255,.22);
+           border-radius: 999px; background: rgba(20,17,14,.72);
+           backdrop-filter: blur(8px); display: inline-block; }}
+  .talk a:hover {{ border-color: #ffcc00; }}
+  @media (max-width: 899px) {{
+    main {{ padding-bottom: 40px; }}
+    .widget {{ position: static; margin: 14px 16px 0; }}
+    .stats {{ width: auto; }} .chips {{ justify-content: center; }}
+  }}
+</style>
+</head>
+<body>
+  {bg}
+  <div class="brand"><span dir="ltr">ONYX<span class="rust">RUST</span><span class="diamond">◆</span></span></div>
+  <main><section class="wallet-card {card_class}" aria-label="المحفظة">
+    <div class="wallet-head">
+      <svg width="36" height="36" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7.5 C4 6.1 5.1 5 6.5 5 H18 a1.5 1.5 0 0 1 1.5 1.5 V8" stroke="#ffcc00" stroke-width="1.8" stroke-linecap="round"/><path d="M4 7.5 H18.5 a1.5 1.5 0 0 1 1.5 1.5 v8 a1.5 1.5 0 0 1-1.5 1.5 H6 a2 2 0 0 1-2-2 Z" stroke="#ffcc00" stroke-width="1.8" stroke-linejoin="round"/><circle cx="16.6" cy="13.5" r="1.3" fill="#ffcc00"/></svg>
+      <h1>المحفظة</h1>
+    </div>
+    {notice_html}
+    {card_body}
+    <div class="foot-rule" aria-hidden="true"><span class="diamond">◆</span><span class="line"></span><span class="spacer"></span><span class="line"></span><span class="dash"></span></div>
+  </section></main>
+  <section class="widget stats" aria-label="إحصاء الحجب">
+    <svg class="shield" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 L19 5.5 V11 C19 16 16 19.4 12 21 C8 19.4 5 16 5 11 V5.5 Z" stroke="#ffcc00" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.8 11.6 L11 13.8 L15.4 9.4" stroke="#ffcc00" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <div><strong>0</strong><span>إعلان/متعقّب محجوب</span></div>
+    <div><strong>0</strong><span>في هذه الجلسة</span></div>
+    <div><strong dir="ltr">0s</strong><span>وقت محفوظ تقريبي</span></div>
+  </section>
+  <nav class="widget talk" aria-label="مكالمات ONYX"><a href="onyx://services?service=talk" aria-label="بدء مكالمة">مكالمات <span dir="ltr">Talk</span></a></nav>
+  <nav class="widget chips" aria-label="روابط سريعة">
+    <a href="onyx://settings">الإعدادات <span aria-hidden="true">⚙</span></a>
+    <a href="onyx://customize-clock">الساعة <span aria-hidden="true">◷</span></a>
+    <a href="onyx://customize">تخصيص <span aria-hidden="true">☰</span></a>
+  </nav>
+</body>
+</html>
+"##,
+        favicon = crate::start_page::FAVICON_PNG_B64,
+        bg = crate::start_page::BACKGROUND_SVG,
+        card_class = card_class,
+        notice_html = notice_html,
+        card_body = card_body,
+    )
+}
+
 fn wallet_page(dir: &Path, params: &HashMap<String, String>) -> String {
     let exists = dir.join("wallet.vault").exists();
     let unlocked_addr: Option<(String, String)> =
@@ -809,29 +1376,37 @@ fn wallet_page(dir: &Path, params: &HashMap<String, String>) -> String {
                 .map(|a| (a, st.last_signature.clone()))
         });
     if unlocked_addr.is_none() {
-        let forms = if exists {
-            "<form action=\"onyx://wallet\" method=post>\
-             <input type=hidden name=action value=unlock>\
-             <input type=password name=password autocomplete=off placeholder=\"كلمة مرور المحفظة\"> \
-             <button>فتح</button></form>"
-        } else {
-            "<form action=\"onyx://wallet\" method=post>\
-             <input type=hidden name=action value=create>\
-             <input type=password name=password autocomplete=off placeholder=\"كلمة مرور جديدة\"> \
-             <button>إنشاء حساب EVM</button></form>\
-             <form action=\"onyx://wallet\" method=post>\
-             <input type=hidden name=action value=import>\
-             <input name=key type=password autocomplete=off placeholder=\"مفتاح خاص hex (تجريبي فقط)\" size=40> \
-             <input type=password name=password autocomplete=off placeholder=\"كلمة مرور\"> \
-             <button>استيراد</button></form>"
-        };
-        return page_shell(
+        if exists {
+            // الحالة في الصورة المعتمدة حرفيًا: تحذير ذهبي
+            // وحقل كلمة مرور وزر «فتح» أبيض عند بداية
+            // الاتجاه (يمين RTL).
+            return wallet_shell(
+                dir,
+                "",
+                "<p class=warn>محفظة أساسية للتجربة: لا أموال حقيقية \
+                 قبل مراجعة أمنية مستقلة. المفتاح مشفر محليًا ولا يغادر الجهاز.</p>\
+                 <form class=unlock action=\"onyx://wallet\" method=post>\
+                 <input type=hidden name=action value=unlock>\
+                 <span class=field>\
+                 <svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" aria-hidden=\"true\"><circle cx=\"8\" cy=\"14\" r=\"4.5\" stroke=\"currentColor\" stroke-width=\"1.8\"/><path d=\"M11.2 10.8 L20 2 M16.5 5.5 L19.5 8.5 M13.8 8.2 L16.3 10.7\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"/></svg>\
+                 <input type=password name=password autocomplete=off placeholder=\"كلمة مرور المحفظة\" aria-label=\"كلمة مرور المحفظة\"></span>\
+                 <button>فتح</button></form>",
+            );
+        }
+        return wallet_shell(
             dir,
-            "المحفظة",
-            &format!(
-                "<div class=card><p class=warn>محفظة أساسية للتجربة: لا أموال حقيقية \
-                 قبل مراجعة أمنية مستقلة. المفتاح مشفر محليًا ولا يغادر الجهاز.</p>{forms}</div>"
-            ),
+            "",
+            "<p class=warn>محفظة أساسية للتجربة: لا أموال حقيقية \
+             قبل مراجعة أمنية مستقلة. المفتاح مشفر محليًا ولا يغادر الجهاز.</p>\
+             <form class=stack action=\"onyx://wallet\" method=post>\
+             <input type=hidden name=action value=create>\
+             <span class=field><input type=password name=password autocomplete=off placeholder=\"كلمة مرور جديدة\" aria-label=\"كلمة مرور جديدة\"></span>\
+             <button>إنشاء حساب EVM</button></form>\
+             <form class=stack action=\"onyx://wallet\" method=post>\
+             <input type=hidden name=action value=import>\
+             <span class=field><input name=key type=password autocomplete=off placeholder=\"مفتاح خاص hex (تجريبي فقط)\" aria-label=\"مفتاح خاص hex (تجريبي فقط)\"></span>\
+             <span class=field><input type=password name=password autocomplete=off placeholder=\"كلمة مرور\" aria-label=\"كلمة مرور\"></span>\
+             <button>استيراد</button></form>",
         );
     }
     let (wallet_address, sig) = unlocked_addr.unwrap();
@@ -851,15 +1426,15 @@ fn wallet_page(dir: &Path, params: &HashMap<String, String>) -> String {
         .unwrap_or_else(|| "غير مضبوطة".into());
     let balance = format!(
         "<p class=muted>السلسلة المختارة: {} ({}) · مضيف RPC: {}</p>\
-         <form action=\"onyx://wallet\" method=post>\
+         <form class=stack action=\"onyx://wallet\" method=post>\
          <input type=hidden name=action value=rpc-save>\
-         <input name=chain_id placeholder=\"chain id عشري\" size=12 value=\"{}\"> \
-         <input name=rpc_url type=password autocomplete=off placeholder=\"نقطة RPC خاصة بك (https أو loopback)\" size=40>\
-         <label><input type=checkbox name=activate value=1 checked> التبديل لها</label> \
+         <span class=field><input name=chain_id placeholder=\"chain id عشري\" value=\"{}\"></span>\
+         <span class=field><input name=rpc_url type=password autocomplete=off placeholder=\"نقطة RPC خاصة بك (https أو loopback)\"></span>\
+         <label><input type=checkbox name=activate value=1 checked style=\"width:auto;height:auto\"> التبديل لها</label>\
          <button>حفظ RPC</button></form>\
-         <form action=\"onyx://wallet\" method=post>\
+         <form class=stack action=\"onyx://wallet\" method=post>\
          <input type=hidden name=action value=chain-switch>\
-         <input name=chain_id placeholder=\"chain id مضبوطة\" size=12> \
+         <span class=field><input name=chain_id placeholder=\"chain id مضبوطة\"></span>\
          <button>تبديل السلسلة</button></form>",
         chain_id,
         crate::wallet_signing::chain_id_hex(chain_id),
@@ -871,19 +1446,19 @@ fn wallet_page(dir: &Path, params: &HashMap<String, String>) -> String {
     } else {
         format!("<p>آخر توقيع: <code>{}</code></p>", esc(&sig))
     };
-    page_shell(
+    wallet_shell(
         dir,
-        "المحفظة",
+        "wide",
         &format!(
-            "<div class=card><p>العنوان: <code>{}</code></p>{balance}\
-             <p><a href=\"onyx://wallet?action=lock\">قفل</a></p></div>\
-             <div class=card><form action=\"onyx://wallet\" method=post>\
+            "<p>العنوان: <code>{}</code></p>{balance}\
+             <p><a href=\"onyx://wallet?action=lock\">قفل</a></p>\
+             <form class=stack action=\"onyx://wallet\" method=post>\
              <input type=hidden name=action value=sign-message>\
-             <input name=message placeholder=\"رسالة للتوقيع EIP-191\" size=36><br>\
-             <input type=password name=password autocomplete=off placeholder=\"كلمة مرور المحفظة للتأكيد\"><br>\
-             <label><input type=checkbox name=confirm value=1> \
-             أؤكد صراحة توقيع هذه الرسالة من عنواني أعلاه</label><br>\
-             <button>توقيع</button></form>{sig_html}</div>",
+             <span class=field><input name=message placeholder=\"رسالة للتوقيع EIP-191\"></span>\
+             <span class=field><input type=password name=password autocomplete=off placeholder=\"كلمة مرور المحفظة للتأكيد\"></span>\
+             <label><input type=checkbox name=confirm value=1 style=\"width:auto;height:auto\"> \
+             أؤكد صراحة توقيع هذه الرسالة من عنواني أعلاه</label>\
+             <button>توقيع</button></form>{sig_html}",
             wallet_address
         ),
     )
@@ -1713,6 +2288,102 @@ mod tests {
     // حالة فتح خزنة/محفظة عالمية: اختباراتها متسلسلة.
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    #[test]
+    fn passwords_locked_mirrors_approved_image_own_identity() {
+        let html = render_passwords_locked_html(true, "");
+        // هوية ONYX RUST وحدها + أيقونة تبويبنا المضمَّنة.
+        assert!(html.contains("ONYX") && html.contains("RUST"));
+        for foreign in ["Chrome", "Brave", "Google", "chrome://"] {
+            assert!(!html.contains(foreign), "{foreign}");
+        }
+        assert!(html.contains("data:image/png;base64,iVBOR"));
+        // خلفية مولَّدة، لا سكربت/صورة/رابط خارجي.
+        assert!(html.contains("class=\"bg\""));
+        assert!(!html.contains("<script") && !html.contains("<img"));
+        assert!(!html.contains("http://") && !html.contains("https://"));
+        // عناصر الصورة وقياساتها.
+        for label in [
+            "كلمات المرور",
+            "فتح الخزنة",
+            "كلمة المرور الرئيسية",
+            "310 ألف دورة PBKDF2",
+            "ChaCha20-Poly1305",
+            "خلفية تالية",
+            "إحصاء الحجب",
+            "الاختصارات",
+            "الساعة",
+            "تخصيص",
+            "مكالمات",
+            "Talk",
+        ] {
+            assert!(html.contains(label), "{label}");
+        }
+        assert!(html.contains("min(558px, 100%)"));
+        assert!(html.contains("font-size: 44px"));
+        // الوظيفة كما كانت: POST وحقلا action/master.
+        assert!(html.contains("action=\"onyx://passwords\" method=post"));
+        assert!(html.contains("name=action value=unlock"));
+        assert!(html.contains("type=password name=master"));
+        // بلا خزنة: إنشاء، والإشعار يهرب ويظهر.
+        let create = render_passwords_locked_html(false, "<b>خطأ</b>");
+        assert!(create.contains("value=create"));
+        assert!(create.contains("إنشاء خزنة بكلمة مرور رئيسية"));
+        assert!(create.contains("&lt;b&gt;") && !create.contains("<b>خطأ</b>"));
+    }
+
+    #[test]
+    fn downloads_mirrors_approved_image_own_identity() {
+        let dir = temp_dir("downloads-mirror");
+        // بذرة الصورة نفسها: خطر منقطع + مكتمل. النسبة
+        // محسوبة: 100M/400M = 25% لا 40% المرسومة.
+        std::fs::write(
+            dir.join("downloads.txt"),
+            "1\t0\thttps://example.com/report.pdf\treport.pdf\t204800\t204800\tcomplete\n\
+             2\t0\thttps://example.com/big.iso\tbig.iso\t100000000\t400000000\tinterrupted",
+        )
+        .unwrap();
+        let html = render_page("downloads", &dir, "");
+        assert!(html.contains("ONYX") && html.contains("RUST"));
+        for foreign in ["Chrome", "Brave", "Google", "chrome://"] {
+            assert!(!html.contains(foreign), "{foreign}");
+        }
+        assert!(html.contains("data:image/png;base64,iVBOR"));
+        assert!(!html.contains("<script") && !html.contains("<img"));
+        for label in [
+            "التنزيلات",
+            "بحث في التنزيلات",
+            "مسح المنتهية",
+            "big.iso",
+            "نوع ملف خطر — تحقق قبل الفتح",
+            "متوقف/منقطع",
+            "25%",
+            "dir=ltr>100000000 / 400000000</span> بايت",
+            "تأكيد تنزيل النوع الخطر",
+            "report.pdf",
+            "مكتمل",
+            "100%",
+            "dir=ltr>204800 / 204800</span> بايت",
+            "فتح",
+            "إظهار في المجلد",
+            "إزالة",
+            "إلغاء",
+        ] {
+            assert!(html.contains(label), "{label}");
+        }
+        // قياسات الصورة ووظيفة الأفعال كما كانت.
+        assert!(html.contains("padding: 0 34px"));
+        assert!(html.contains("width: 258px"));
+        assert!(html.contains("min-height: 78px"));
+        assert!(html.contains("width:25%"));
+        assert!(html.contains("action=confirm-dangerous&idx=1&id=2&confirm=1"));
+        assert!(html.contains("action=open&idx=0&id=1"));
+        assert!(html.contains("action=clear-finished&amp;confirm=1"));
+        // بحث يصفّي، وفارغ يقولها صراحة.
+        assert!(render_page("downloads", &dir, "q=report").contains("report.pdf"));
+        assert!(!render_page("downloads", &dir, "q=report").contains("big.iso"));
+        assert!(render_page("downloads", &dir, "q=zzz").contains("لا تنزيلات مطابقة."));
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("onyx-stage45-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1819,7 +2490,19 @@ mod tests {
             &dir,
             "action=add&title=Example&url=https%3A%2F%2Fexample.com&folder=read",
         );
-        assert!(render_page("bookmarks", &dir, "q=exam").contains("Example"));
+        // TEAM18 مرآة الصورة: شعار/عنوان/إشعار أخضر/
+        // بحث/بطاقة/شارة مجلد/حذف ذهبي/تخصيص، وهوية
+        // ONYX RUST وحدها بلا اسم متصفح آخر.
+        let html = render_page("bookmarks", &dir, "q=exam");
+        assert!(html.contains("Example") && html.contains("read"));
+        assert!(html.contains("ONYX") && html.contains("RUST"));
+        assert!(html.contains("الإشارات المرجعية"));
+        assert!(html.contains("أُضيفت الإشارة."));
+        assert!(html.contains("بحث في الإشارات"));
+        assert!(html.contains("تصدير HTML إلى مجلد البروفايل"));
+        assert!(html.contains("class=chip") && html.contains("حذف"));
+        assert!(html.contains("onyx://customize"));
+        assert!(!html.contains("Chrome") && !html.contains("Brave"));
         handle_action(
             "permissions",
             &dir,
@@ -1881,6 +2564,41 @@ mod tests {
         assert_eq!(log, "EXTENSION_INSTALLED");
         assert!(extension_scripts_js(&dir, "https://www.example.com/").contains("__ext_test"));
         assert!(extension_scripts_js(&dir, "https://other.org/").is_empty());
+    }
+
+    #[test]
+    fn wallet_locked_mirrors_approved_image_own_identity() {
+        // TEAM18: حالة القفل نسخة أخوها من الصورة
+        // المعتمدة وبهوية ONYX RUST وحدها.
+        let _guard = TEST_LOCK.lock().unwrap();
+        let dir = temp_dir("wallet-mirror");
+        write_file(&dir, "wallet.vault", "sealed-placeholder");
+        let html = render_page("wallet", &dir, "");
+        for needle in [
+            "ONYX",
+            "RUST",
+            "class=\"bg\"",
+            "wallet-card",
+            "المحفظة",
+            "محفظة أساسية للتجربة: لا أموال حقيقية",
+            "placeholder=\"كلمة مرور المحفظة\"",
+            "<button>فتح</button>",
+            "إعلان/متعقّب محجوب",
+            "مكالمات",
+            "onyx://settings",
+            "data:image/png;base64,",
+            "method=post",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        for foreign in ["Chrome", "Brave", "Google", "chrome://"] {
+            assert!(!html.contains(foreign), "foreign identity {foreign}");
+        }
+        // بلا محفظة: نفس البطاقة ونموذجا إنشاء/استيراد.
+        let empty = temp_dir("wallet-mirror-empty");
+        let html = render_page("wallet", &empty, "");
+        assert!(html.contains("إنشاء حساب EVM") && html.contains("استيراد"));
+        assert!(html.contains("wallet-card"));
     }
 
     #[test]

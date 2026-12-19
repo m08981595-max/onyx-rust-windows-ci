@@ -132,6 +132,54 @@ pub const CONTENT_CORNER_RADIUS: i32 = 6;
 /// شريط تبويبات + شريط أدوات.
 pub const CHROME_HEIGHT: i32 = TAB_STRIP_HEIGHT + TOOLBAR_HEIGHT;
 
+// ---------- TEAM18: قياسات الصورة المعتمدة ----------
+// كروم «نسخة أخوه» مقاس بالبكسل من الصورة المعتمدة
+// `image-f7315df0.png` ‏(1344×756) لا من سورس Brave:
+// شريط تبويبات 41 (تبويب نشط يبدأ عند y≈6 ويندمج في
+// التولبار)، تولبار 49، حبة عنوان 36 بنصف قطر 18
+// (نصف ارتفاعها) وعرضها في الصورة ≈960، أزرار
+// تنقّل/يمين مراكزها كل 36 وأيقوناتها ≈18، تبويب
+// عرضه ≈200 ونصف قطر زاويته العلوية ≈12، أزرار
+// نافذة عرضها ≈46. ثوابت Brave أعلاه باقية لأسطحها
+// (سكة جانبية وغيرها) ولا تُنسب هذه إليها.
+pub const MIRROR_TAB_STRIP_HEIGHT: i32 = 41;
+pub const MIRROR_TAB_HEIGHT: i32 = 36;
+pub const MIRROR_TAB_TOP_MARGIN: i32 = 5;
+pub const MIRROR_TAB_RADIUS: i32 = 12;
+pub const MIRROR_TAB_WIDTH: i32 = 200;
+pub const MIRROR_TOOLBAR_HEIGHT: i32 = 49;
+pub const MIRROR_OMNIBOX_HEIGHT: i32 = 36;
+pub const MIRROR_OMNIBOX_RADIUS: i32 = 18;
+pub const MIRROR_TOOLBAR_BUTTON: i32 = 32;
+pub const MIRROR_TOOLBAR_ICON: i32 = 18;
+pub const MIRROR_BUTTON_PITCH: i32 = 36;
+pub const MIRROR_WINDOW_BUTTON_WIDTH: i32 = 46;
+/// شريحة الهوية «ONYX RUST» داخل الحبة: في الصورة
+/// شريحة Chrome ‏≈72×24 عند بداية الحبة؛ نصنا أطول
+/// فالعرض عندنا معلن أوسع بنفس الارتفاع/الشكل.
+pub const MIRROR_CHIP_HEIGHT: i32 = 24;
+pub const MIRROR_CHIP_WIDTH: i32 = 104;
+/// TEAM18-SHIELDS: لوحة Shields يسار الصورة المعتمدة
+/// (`image-26ffef27.png`) مقاسة بالبكسل: حدها
+/// x=12..391 وy=87..656 (عرض 380 وارتفاع 569)،
+/// زاوية ≈12، وصفوفها بفواصل عند
+/// 123/173/201/251/282/326/370/414/458/502/540/
+/// 582/608 ثم ذيل فارغ حتى 655. المفتاح ≈34×13
+/// عند حافة بداية الاتجاه، والعداد الذهبي خطه
+/// ≈38. في LTR تنعكس اللوحة يمينًا بنفس القياسات.
+pub const MIRROR_SHIELDS_X: i32 = 12;
+pub const MIRROR_SHIELDS_Y: i32 = 87;
+pub const MIRROR_SHIELDS_WIDTH: i32 = 380;
+pub const MIRROR_SHIELDS_HEIGHT: i32 = 569;
+pub const MIRROR_SHIELDS_RADIUS: i32 = 12;
+pub const MIRROR_SHIELDS_TOGGLE_WIDTH: i32 = 34;
+pub const MIRROR_SHIELDS_TOGGLE_HEIGHT: i32 = 13;
+/// ارتفاعات صفوف اللوحة بالترتيب كما فواصل الصورة:
+/// موقع، عداد، شرح، مفتاح Shields، عنوان متقدم،
+/// إعلانات، كوكيز، HTTPS، تجميلية، سكربتات، بصمة،
+/// إعادة ضبط، حد CNAME، ذيل فارغ. مجموعها الارتفاع.
+pub const MIRROR_SHIELDS_ROWS: [i32; 14] = [36, 50, 28, 50, 31, 44, 44, 44, 44, 44, 38, 42, 26, 48];
+
 /// عرض التبويبات العمودية الموسعة الافتراضي:
 /// `kVerticalTabsExpandedWidth` مسجل 220 في
 /// `browser/ui/tabs/brave_tab_prefs.cc`.
@@ -213,6 +261,40 @@ pub const TOOLBAR_BUTTONS_RESERVE: i32 = 400;
 /// Chromium لا brave-core كما في `tab_width`.
 pub const TAB_STRIP_RESERVE: i32 = 300;
 
+/// عنقود أزرار شريط الأدوات المتجاوب (TEAM17): أي
+/// الأزرار الاختيارية تظهر عند عرض نافذة معين حتى لا
+/// يُقصّ العنوان/القائمة في RTL الضيّق. **عندنا معلن**
+/// لا من brave-core (فيض Chromium غير مجلوب): كامل
+/// فوق 1100، بلا محفظة/Leo بين 900 و1100، ومختصر تحت
+/// 900 يبقي الأساسي فقط (رجوع/تقدم/تحديث، عنوان
+/// بقفل/درع/نجمة داخله، عدّاد Shields، جانبي، قائمة)
+/// والتلات زراير الجانبية (إضافات/جانبي/بروفايل) في
+/// الكامل والمتوسط. البتات ثابتة للمضيف عبر FFI.
+pub const TOOLBAR_BTN_VERTICAL: i32 = 1;
+pub const TOOLBAR_BTN_HOME: i32 = 2;
+pub const TOOLBAR_BTN_WALLET: i32 = 4;
+pub const TOOLBAR_BTN_LEO: i32 = 8;
+pub const TOOLBAR_BTN_EXTENSIONS: i32 = 16;
+pub const TOOLBAR_BTN_PROFILE: i32 = 32;
+pub const TOOLBAR_CLUSTER_FULL_MIN_WIDTH: i32 = 1100;
+pub const TOOLBAR_CLUSTER_COMPACT_MAX_WIDTH: i32 = 900;
+
+#[must_use]
+pub fn toolbar_cluster(window_width: i32) -> i32 {
+    if window_width >= TOOLBAR_CLUSTER_FULL_MIN_WIDTH {
+        TOOLBAR_BTN_VERTICAL
+            | TOOLBAR_BTN_HOME
+            | TOOLBAR_BTN_WALLET
+            | TOOLBAR_BTN_LEO
+            | TOOLBAR_BTN_EXTENSIONS
+            | TOOLBAR_BTN_PROFILE
+    } else if window_width >= TOOLBAR_CLUSTER_COMPACT_MAX_WIDTH {
+        TOOLBAR_BTN_VERTICAL | TOOLBAR_BTN_HOME | TOOLBAR_BTN_EXTENSIONS | TOOLBAR_BTN_PROFILE
+    } else {
+        0
+    }
+}
+
 /// عرض التبويب عند عدد معين داخل عرض شريط متاح.
 ///
 /// Brave/Chromium يوزعان العرض المتاح على التبويبات بحد أقصى
@@ -249,6 +331,32 @@ mod tests {
             (TOOLBAR_BUTTON_HEIGHT - TOOLBAR_BUTTON_ICON_SIZE) / 2,
             TOOLBAR_INTERIOR_MARGIN_V
         );
+    }
+
+    #[test]
+    fn team18_mirror_measurements_cohere() {
+        // مقاسة من الصورة المعتمدة 1344×756 (TEAM18):
+        // كروم كلي 90 = شريط 41 + تولبار 49، والحبة
+        // نصف قطرها نصف ارتفاعها، والتبويب بهامشه
+        // العلوي يملأ الشريط ويندمج في التولبار.
+        assert_eq!(MIRROR_TAB_STRIP_HEIGHT + MIRROR_TOOLBAR_HEIGHT, 90);
+        assert_eq!(MIRROR_OMNIBOX_RADIUS * 2, MIRROR_OMNIBOX_HEIGHT);
+        assert_eq!(
+            MIRROR_TAB_TOP_MARGIN + MIRROR_TAB_HEIGHT,
+            MIRROR_TAB_STRIP_HEIGHT
+        );
+        assert_eq!(MIRROR_BUTTON_PITCH - MIRROR_TOOLBAR_BUTTON, 4);
+        const { assert!(MIRROR_CHIP_HEIGHT < MIRROR_OMNIBOX_HEIGHT) };
+        // TEAM18-SHIELDS: صفوف اللوحة تجمع ارتفاعها
+        // المقاس، ومرساتها تحت الكروم (90) بثلاثة
+        // بكسلات كما الصورة، والمفتاح أعرض من ارتفاعه.
+        assert_eq!(
+            MIRROR_SHIELDS_ROWS.iter().sum::<i32>(),
+            MIRROR_SHIELDS_HEIGHT
+        );
+        assert_eq!(MIRROR_SHIELDS_Y + 3, 90);
+        assert_eq!(MIRROR_SHIELDS_X + MIRROR_SHIELDS_WIDTH, 392);
+        const { assert!(MIRROR_SHIELDS_TOGGLE_WIDTH > MIRROR_SHIELDS_TOGGLE_HEIGHT) };
     }
 
     #[test]
@@ -325,6 +433,25 @@ mod tests {
         // widgets: زوايا فوق 900 فقط، وإحصاء لا يضيق عن حده.
         const { assert!(NTP_CORNERS_MIN_WIDTH > NTP_STATS_MIN_WIDTH * 2) };
         const { assert!(NTP_CLOCK_FONT_SIZE > NTP_PERIOD_FONT_SIZE * 2) };
+    }
+
+    #[test]
+    fn team17_toolbar_cluster_compacts_without_clipping() {
+        // 1280 كامل: التلات زراير الجانبية حاضرة.
+        let full = toolbar_cluster(1280);
+        assert_eq!(full & TOOLBAR_BTN_EXTENSIONS, TOOLBAR_BTN_EXTENSIONS);
+        assert_eq!(full & TOOLBAR_BTN_PROFILE, TOOLBAR_BTN_PROFILE);
+        assert_eq!(full & TOOLBAR_BTN_WALLET, TOOLBAR_BTN_WALLET);
+        // 1000 متوسط: محفظة/Leo أول ما يسقط، الجانبية تبقى.
+        let mid = toolbar_cluster(1000);
+        assert_eq!(mid & TOOLBAR_BTN_WALLET, 0);
+        assert_eq!(mid & TOOLBAR_BTN_LEO, 0);
+        assert_eq!(mid & TOOLBAR_BTN_EXTENSIONS, TOOLBAR_BTN_EXTENSIONS);
+        // 800/640 مختصر: لا اختياري يزحم العنوان والقائمة.
+        assert_eq!(toolbar_cluster(800), 0);
+        assert_eq!(toolbar_cluster(640), 0);
+        assert_eq!(toolbar_cluster(1100), full);
+        assert_eq!(toolbar_cluster(900), mid);
     }
 
     #[test]

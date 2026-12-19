@@ -31,9 +31,12 @@ use eframe::egui::{
 use onyx_rust_shell::browser::BrowserState;
 use onyx_rust_shell::data_stage4::{HistoryStore, HISTORY_RETENTION_DEFAULT_DAYS};
 use onyx_rust_shell::omnibox::{InternalPage, NavigationTarget};
+use onyx_rust_shell::pages_stage45::{
+    render_page as render_stage45_page, render_passwords_locked_html,
+};
 use onyx_rust_shell::shields_engine::{host_of, BlockCounters, ShieldsPanelData, SiteSettings};
 use onyx_rust_shell::start_page::{
-    render_start_page_html_with, NtpView, NtpWidgets, DEFAULT_SHORTCUTS,
+    render_start_page_html_with, NtpView, NtpWidgets, DEFAULT_SHORTCUTS, NTP_SHORTCUTS,
 };
 use onyx_rust_shell::theme::{self, Rgb};
 use onyx_rust_shell::visual_parity::{
@@ -136,7 +139,71 @@ fn main() -> eframe::Result {
             stats: (0, 0, 0),
             widgets: NtpWidgets::default(),
         };
-        print!("{}", render_start_page_html_with(&DEFAULT_SHORTCUTS, &view));
+        print!("{}", render_start_page_html_with(&NTP_SHORTCUTS, &view));
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--dump-wallet-page") {
+        // --dump-wallet-page [--profile=<dir>]: HTML صفحة
+        // المحفظة الحية نفسها للقطات TEAM18؛ بلا بروفايل
+        // مجلد مؤقت فارغ (حالة الإنشاء)، وبروفايل فيه
+        // wallet.vault يعرض حالة القفل كما الصورة.
+        let profile = arg_value("--profile=");
+        let dir = if profile.is_empty() {
+            std::env::temp_dir().join("onyx-wallet-dump-empty")
+        } else {
+            std::path::PathBuf::from(profile)
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        print!(
+            "{}",
+            onyx_rust_shell::pages_stage45::render_page("wallet", &dir, "")
+        );
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--dump-bookmarks-page") {
+        // --dump-bookmarks-page [--profile=<dir>]
+        // [--add-title=.. --add-url=.. --add-folder=..]:
+        // HTML صفحة الإشارات الحية نفسها للقطات TEAM18؛
+        // الإضافة تمر بفعل handle_action الحقيقي فيظهر
+        // إشعار «أُضيفت الإشارة.» كما في الصورة المعتمدة.
+        let profile = arg_value("--profile=");
+        let dir = if profile.is_empty() {
+            std::env::temp_dir().join("onyx-bookmarks-dump-empty")
+        } else {
+            std::path::PathBuf::from(profile)
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let add_url = arg_value("--add-url=");
+        if !add_url.is_empty() {
+            let query = format!(
+                "action=add&title={}&url={}&folder={}",
+                arg_value("--add-title="),
+                add_url,
+                arg_value("--add-folder=")
+            );
+            let _ = onyx_rust_shell::pages_stage45::handle_action("bookmarks", &dir, &query);
+        }
+        print!(
+            "{}",
+            onyx_rust_shell::pages_stage45::render_page("bookmarks", &dir, "")
+        );
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--dump-passwords-page") {
+        // شاشة قفل الخزنة كما في الصورة (خزنة موجودة).
+        print!("{}", render_passwords_locked_html(true, ""));
+        return Ok(());
+    }
+    // TEAM18: صفحة التنزيلات بلا نافذة للقطات المقارنة؛
+    // --profile=DIR يقرأ downloads.txt منه (بذرة اللقطة).
+    if args.iter().any(|a| a == "--dump-downloads-page") {
+        let profile = arg_value("--profile=");
+        let dir = if profile.is_empty() {
+            std::env::temp_dir()
+        } else {
+            std::path::PathBuf::from(profile)
+        };
+        print!("{}", render_stage45_page("downloads", &dir, ""));
         return Ok(());
     }
     if args.iter().any(|a| a == "--dump-dark-menu") {

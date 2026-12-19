@@ -27,16 +27,15 @@ use crate::pages_stage45::{parse_query, url_decode, url_encode};
 use crate::stage7_core::{
     assistant_feature_enabled_by_default, assistant_history_enabled_by_default,
     auto_translate_enabled_by_default, build_chat_request, build_sync_payload,
-    build_translate_fetch_spec, chunk_text, detect_language, detect_media, discover_feed_urls,
-    discovered_url_allowed, esc_field, export_sync_bundle, extract_article, glossary_translate,
-    html_to_text, http_url_is_well_formed, import_sync_bundle, local_tor_listening,
-    merge_translate_chunks, news_default_enabled_for_locale, normalize_http_url_scheme,
-    parse_chat_response, parse_feed, parse_locale_value, parse_sync_payload,
+    build_translate_fetch_spec, chunk_text, detect_language, detect_media, discovered_url_allowed,
+    esc_field, export_sync_bundle, extract_article, glossary_translate, html_to_text,
+    http_url_is_well_formed, import_sync_bundle, local_tor_listening, merge_translate_chunks,
+    normalize_http_url_scheme, parse_chat_response, parse_feed, parse_sync_payload,
     parse_translate_response, percent_decode_bounded, sanitize_page_url, strip_secret_query_params,
     sync_bundle_needs_upgrade, translate_job_fingerprint, unesc_field, url_looks_readable_hint,
     validate_service_endpoint, validate_sync_qr_data, Article, ArticleBlock, BlockKind, NewsFeed,
     NewsItem, PlaylistItem, DEFAULT_PLAYLIST_ID, READER_PREF_COLUMN_WIDTH, READER_PREF_FONT_SIZE,
-    READER_PREF_THEME, SYNC_QR_CURRENT_VERSION,
+    READER_PREF_THEME,
 };
 
 // S7-06: إشعار لكل مجلد بيانات (بروفايل/خاصة) لا عالمي،
@@ -438,11 +437,13 @@ fn reader_pref_get(dir: &Path, original_key: &str, legacy_key: &str) -> String {
     }
 }
 
-/// بحث ONYX (SPEC بندا 25/26): مقابلنا الخاص لا نقطة
-/// Brave. خدمة البحث الشبكية عندنا غير منشورة بعد،
-/// فالصفحة بوابة صريحة: نتائج محلية من سجل/إشارات هذا
-/// المجلد وحده (خاصة لا ترى العادية)، ولا استعلام
-/// يُرسل لأي جهة؛ المحركات الخارجية روابط اختيار
+/// بحث ONYX (SPEC بنود 25/26/39): مقابلنا الخاص لا
+/// نقطة Brave، ولا اقتراحات بحث إطلاقًا — لا بطاقة
+/// إعدادات اقتراحات ولا أفعالها ولا خدمة/خوادم لها.
+/// خدمة البحث الشبكية عندنا غير منشورة بعد، فالصفحة
+/// بوابة صريحة: نتائج محلية من سجل/إشارات هذا المجلد
+/// وحده (خاصة لا ترى العادية)، ولا استعلام يُرسل لأي
+/// جهة قبل Enter؛ المحركات الخارجية روابط اختيار
 /// صريح ينقرها المستخدم بنفسه.
 fn search_page(dir: &Path, private: bool, query: &str) -> String {
     let params = parse_query(query);
@@ -492,46 +493,12 @@ fn search_page(dir: &Path, private: bool, query: &str) -> String {
             local = "<p class=muted>لا نتائج محلية في السجل والإشارات.</p>".into();
         }
     }
-    // TEAM15: اقتراحات محلية من سجل هذا المجلد وحده
-    // بقرار SearchService نفسه (بلد أول تشغيل/اختيار
-    // صريح)؛ مطفأة = لا اقتراح ولو وجد سجل مطابق.
-    let suggestions = if needle.is_empty() {
-        String::new()
-    } else {
-        let mut search = crate::service_fields::search_from_dir(dir);
-        for line in read_file(dir, "history.txt").lines() {
-            let mut parts = line.splitn(3, '\t');
-            let _ts = parts.next();
-            let _url = parts.next();
-            if let Some(title) = parts.next() {
-                search.record_history_term(title);
-            }
-        }
-        let terms = search.suggest(q.trim());
-        if !search.suggestions_enabled {
-            "<div class=card><p class=muted>اقتراحات البحث مطفأة بقرار الإعداد؛              لا اقتراحات محلية ولا استعلام يغادر جهازك.</p></div>"
-                .to_string()
-        } else if terms.is_empty() {
-            "<div class=card><p class=muted>لا اقتراحات محلية مطابقة من سجلك.</p></div>".to_string()
-        } else {
-            let mut html = String::from("<div class=card><h2>اقتراحات محلية من سجلك</h2>");
-            for term in terms {
-                html += &format!(
-                    "<div class=row><a href=\"onyx://search?q={}\">{}</a></div>",
-                    url_encode(&term),
-                    esc(&term)
-                );
-            }
-            html += "</div>";
-            html
-        }
-    };
     let enc = url_encode(&q);
     let body = format!(
         "<div class=card><form method=get action=\"onyx://search\">\
          <input name=q value=\"{}\" placeholder=\"ابحث في ONYX\"> <button>بحث</button></form>\
          <p class=warn>خدمة بحث ONYX الشبكية غير منشورة بعد؛ لم يُرسل استعلامك لأي جهة.\
-         النتائج أدناه محلية من جهازك فقط.</p></div>{suggestions}{local}\
+         النتائج أدناه محلية من جهازك فقط.</p></div>{local}\
          <div class=card><p>ابحث خارجيًا باختيارك الصريح:</p>\
          <p><a href=\"https://duckduckgo.com/?q={enc}\">DuckDuckGo</a> · \
          <a href=\"https://www.google.com/search?q={enc}\">Google</a> · \
@@ -544,9 +511,8 @@ fn search_page(dir: &Path, private: bool, query: &str) -> String {
         "بحث ONYX",
         private,
         &format!(
-            "{}{}{body}",
-            dedicated_service_card(dir, onyx_rust_services::ServiceId::Search, private),
-            search_settings_card(dir, private)
+            "{}{body}",
+            dedicated_service_card(dir, onyx_rust_services::ServiceId::Search, private)
         ),
     )
 }
@@ -700,7 +666,8 @@ fn has_rejected_endpoint(dir: &Path, id: onyx_rust_services::ServiceId) -> bool 
 /// نماذج قرار التفعيل/الموافقة لخدمة (TF-10): كل
 /// قرار وحده وبزر صريح، والخاصة عرض فقط.
 fn decision_forms(dir: &Path, id: onyx_rust_services::ServiceId, private: bool) -> String {
-    if private {
+    // بند 40: ملغاة لا نماذج تفعيل/موافقة لها.
+    if private || id.cancelled_local_only() {
         return String::new();
     }
     let decision = service_decision(dir, id);
@@ -753,6 +720,9 @@ fn decision_forms(dir: &Path, id: onyx_rust_services::ServiceId, private: bool) 
 /// `Endpoint::parse` نفسه (وجهة Brave مرفوضة).
 /// ضبط الوجهة لا يفعّل الخدمة ولا يمنح موافقة.
 fn endpoint_form(dir: &Path, id: onyx_rust_services::ServiceId, private: bool) -> String {
+    if id.cancelled_local_only() {
+        return "<p class=muted>ملغاة بقرار عبد الله — محلي فقط، لا وجهة تُضبط لها.</p>".into();
+    }
     if private {
         return "<p class=muted>ضبط الوجهة من نافذة عادية لا خاصة.</p>".into();
     }
@@ -780,7 +750,7 @@ fn endpoint_form(dir: &Path, id: onyx_rust_services::ServiceId, private: bool) -
          <input type=hidden name=service value={key}>\
          <input type=hidden name=confirm value=1>\
          <label>وجهة خدمتنا (أصل فقط) <input name=endpoint dir=ltr value=\"{}\" \
-         placeholder=\"https://… أو http://127.0.0.1:8443\"></label> \
+         placeholder=\"http://127.0.0.1:8443 (محلي فقط)\"></label> \
          <button>حفظ الوجهة بقراري</button></form>{clear}\
          <p class=muted>حفظ الوجهة وحده لا يفعّل الخدمة ولا يمنح موافقة إرسال؛ \
          التفعيل والموافقة قراران منفصلان أعلاه. لا وجهة Brave ولا مفتاح هنا.</p>",
@@ -1149,107 +1119,6 @@ fn leo_settings_card(dir: &Path, private: bool) -> String {
     )
 }
 
-/// إعدادات Sync المحفوظة (TEAM12): أنواع مختارة
-/// و«مزامنة كل شيء»، غيابها مطفأ كما تسجيل الأصل.
-fn sync_settings_from_dir(dir: &Path) -> onyx_rust_services::sync::SyncSettings {
-    use onyx_rust_services::sync::{DataType, SyncSettings};
-    SyncSettings {
-        enabled: service_decision(dir, onyx_rust_services::ServiceId::Sync).enabled,
-        sync_everything: config_get(dir, "sync_everything") == "1",
-        selected: DataType::ALL
-            .iter()
-            .copied()
-            .filter(|t| config_get(dir, &format!("sync_type_{}", t.key())) == "1")
-            .collect(),
-    }
-}
-
-/// بطاقة إعدادات Sync الحية (TEAM12) كما صفحة ضبط
-/// الأصل: أجهزة/بدء/انضمام/أنواع/Reset/حذف حساب،
-/// بهويتنا وبمقابلنا. مطفأة افتراضيًا ولا تبدأ إلا
-/// بقرارك، والأنواع التسعة كما الأصل + نوعا ONYX،
-/// ولا خادم منشور عندنا ولا وجهة Brave: ضبط وجهة
-/// مقابلنا في بطاقة الخدمة أعلاه شرط أي إرسال.
-fn sync_settings_card(dir: &Path, private: bool) -> String {
-    use onyx_rust_services::sync::DataType;
-    let settings = sync_settings_from_dir(dir);
-    let mut rows = String::new();
-    for t in DataType::ALL {
-        let on = settings.selected.contains(&t);
-        let control = if private {
-            "<span class=muted>الضبط من نافذة عادية لا خاصة</span>".to_string()
-        } else {
-            format!(
-                "<form method=get action=\"onyx://services\">\
-                 <input type=hidden name=action value=set-sync-type>\
-                 <input type=hidden name=service value=sync>\
-                 <input type=hidden name=type value={}>\
-                 <input type=hidden name=value value={}>\
-                 <input type=hidden name=confirm value=1>\
-                 <button>{}</button></form>",
-                t.key(),
-                u8::from(!on),
-                if on { "إطفاء" } else { "تشغيل" }
-            )
-        };
-        rows += &format!(
-            "<tr><td>{} <code>{}</code></td><td>{} (افتراضي الأصل: مطفأ)</td><td>{control}</td></tr>",
-            t.label_ar(),
-            t.key(),
-            if on { "مختار" } else { "غير مختار" }
-        );
-    }
-    let everything_control = if private {
-        String::new()
-    } else {
-        format!(
-            "<form method=get action=\"onyx://services\">\
-             <input type=hidden name=action value=set-sync-everything>\
-             <input type=hidden name=service value=sync>\
-             <input type=hidden name=value value={}>\
-             <input type=hidden name=confirm value=1>\
-             <button>{} مزامنة كل شيء</button></form>",
-            u8::from(!settings.sync_everything),
-            if settings.sync_everything {
-                "إطفاء"
-            } else {
-                "تشغيل"
-            }
-        )
-    };
-    let delete_local = if private {
-        String::new()
-    } else {
-        "<form method=get action=\"onyx://sync\">\
-         <input type=hidden name=action value=delete-local>\
-         <input type=hidden name=confirm value=1>\
-         <button>Reset: مغادرة السلسلة وحذف إعدادات Sync المحلية</button></form>"
-            .to_string()
-    };
-    format!(
-        "<div class=card><h2>إعدادات المزامنة كما الأصل</h2>\
-         <p>المزامنة {}؛ «مزامنة كل شيء» {}. لا تبدأ إلا ببدء سلسلة أو انضمام \
-         بقرارك الصريح من بطاقة الخدمة، وبذرة السلسلة ومفاتيحها عندك لا عند \
-         خادم، والكيانات مشفرة طرف-لطرف يراها الخادم صندوقًا أعمى. \
-         لا خادم مزامنة منشور عندنا بعد ولا وجهة Brave أبدًا؛ بلا وجهة \
-         مقابلنا مضبوطة لا إرسال ولو فعّلت واخترت الأنواع. \
-         حذف الحساب نهائيًا فعل خادمي يحتاج سلسلة قائمة عند مقابلنا؛ \
-         Reset أدناه يغادر محليًا ويمسح الإعدادات فقط ولا يدّعي حذفًا خادميًا. \
-         تصدير/استيراد الحزمة المشفرة بكلمة سرك في <a href=\"onyx://sync\">صفحة المزامنة</a>.</p>\
-         {everything_control}<table>{rows}</table>{delete_local}</div>",
-        if settings.enabled {
-            "مفعّلة بقرارك"
-        } else {
-            "مطفأة (افتراضي الأصل)"
-        },
-        if settings.sync_everything {
-            "مفعّلة"
-        } else {
-            "مطفأة"
-        },
-    )
-}
-
 /// بطاقة جمع بيانات P3A الحية (TEAM12) كما صفحة
 /// جمع بيانات الأصل: مفتاح P3A ومفتاح نبض إحصاء
 /// الاستعمال، افتراضيهما مفعّل كما Brave Browser،
@@ -1361,80 +1230,6 @@ fn bool_toggle_form(
          <button>{}</button></form>",
         u8::from(!current),
         if current { "إطفاء" } else { "تشغيل" }
-    )
-}
-
-/// بطاقة بحث TEAM15 الحية: علم أول تشغيل بالبلد
-/// واختيار الاقتراحات الصريح، بقيم الخدمة نفسها.
-fn search_settings_card(dir: &Path, private: bool) -> String {
-    use crate::service_fields as fields;
-    let search = fields::search_from_dir(dir);
-    let prepared = fields::search_first_run_prepared(dir);
-    let explicit = fields::config_get(dir, fields::SEARCH_SUGGEST_ENABLED_KEY);
-    let first_run = if prepared {
-        format!(
-            "<p>تهيئة أول تشغيل تمت: علم \
-             <code>{}</code> {}، فالافتراضي {}.</p>",
-            fields::SEARCH_SUGGESTIONS_BY_DEFAULT_KEY,
-            if search.enable_search_suggestions_by_default {
-                "مفعّل (بلد مستهدف)"
-            } else {
-                "مطفأ (بلد غير مستهدف)"
-            },
-            if search.enable_search_suggestions_by_default {
-                "اقتراحات مفعّلة"
-            } else {
-                "اقتراحات مطفأة"
-            }
-        )
-    } else if private {
-        "<p class=muted>تهيئة أول تشغيل من نافذة عادية لا خاصة.</p>".to_string()
-    } else {
-        let locale_country = std::env::var("LC_ALL")
-            .ok()
-            .and_then(|value| parse_locale_value(&value))
-            .map(|(_, country)| country)
-            .unwrap_or_default();
-        format!(
-            "<form method=get action=\"onyx://search\">\
-             <input type=hidden name=action value=prepare-first-run>\
-             <input type=hidden name=confirm value=1>\
-             <label>بلد أول تشغيل (رمز حرفين) \
-             <input name=country dir=ltr size=4 maxlength=2 value=\"{}\" \
-             placeholder=\"EG\"></label> \
-             <button>تهيئة اقتراحات أول تشغيل</button></form>\
-             <p class=muted>مرة واحدة فقط كما الأصل: بلد مستهدف \
-             (AR/AT/BR/CA/DE/ES/FR/GB/IN/IT/MX/US) يرفع افتراضي \
-             الاقتراحات، وغيره يبقيه مطفأً؛ إعادة التهيئة لا تمس شيئًا.</p>",
-            esc(&locale_country)
-        )
-    };
-    format!(
-        "<div class=card><h2>اقتراحات البحث كما الأصل</h2>\
-         {first_run}\
-         <p><code>{}</code>: {} (افتراضي التسجيل: مطفأ؛ اختيارك الصريح: {}).</p>{}\
-         <p class=muted>الاقتراحات هنا محلية من سجلك فقط ولا استعلام \
-         يغادر جهازك؛ خدمة بحثنا الشبكية غير منشورة بعد.</p></div>",
-        fields::SEARCH_SUGGEST_ENABLED_KEY,
-        if search.suggestions_enabled {
-            "مفعّلة"
-        } else {
-            "مطفأة"
-        },
-        match explicit.as_str() {
-            "1" => "مفعّلة صراحة",
-            "0" => "مطفأة صراحة",
-            _ => "لا اختيار بعد — الافتراضي يحكم",
-        },
-        bool_toggle_form(
-            "search",
-            "set-suggestions",
-            None,
-            None,
-            None,
-            search.suggestions_enabled,
-            private,
-        )
     )
 }
 
@@ -1818,7 +1613,7 @@ fn newtab_page(dir: &Path, private: bool) -> String {
         },
         ..Default::default()
     };
-    crate::start_page::render_start_page_html_with(&crate::start_page::DEFAULT_SHORTCUTS, &view)
+    crate::start_page::render_start_page_html_with(&crate::start_page::NTP_SHORTCUTS, &view)
 }
 
 /// أفعال حقول TEAM14 من الصفحات الحية: تأكيد صريح
@@ -1847,47 +1642,6 @@ fn team15_field_action(
         _ => None,
     };
     match (page, action) {
-        ("search", "prepare-first-run") => {
-            let country = p.get("country").map(String::as_str).unwrap_or("");
-            match fields::prepare_search_first_run(dir, country) {
-                fields::SearchFirstRunOutcome::Prepared {
-                    suggestions_by_default,
-                } => {
-                    set_notice(
-                        dir,
-                        if suggestions_by_default {
-                            "هُيئت اقتراحات أول تشغيل: بلد مستهدف، الافتراضي مفعّل."
-                        } else {
-                            "هُيئت اقتراحات أول تشغيل: بلد غير مستهدف، الافتراضي مطفأ."
-                        },
-                    );
-                    format!(
-                        "TEAM15_SEARCH_FIRST_RUN prepared=1 by_default={}",
-                        u8::from(suggestions_by_default)
-                    )
-                }
-                fields::SearchFirstRunOutcome::AlreadyPrepared => {
-                    set_notice(dir, "تهيئة أول تشغيل تمت سابقًا؛ لم يتغير شيء.");
-                    "TEAM15_SEARCH_FIRST_RUN already=1".into()
-                }
-                fields::SearchFirstRunOutcome::InvalidCountry => {
-                    set_notice(dir, "رمز بلد غير صالح؛ لم يتغير شيء.");
-                    "TEAM15_SEARCH_FIRST_RUN_REJECTED".into()
-                }
-            }
-        }
-        ("search", "set-suggestions") => match bool_value {
-            Some(value) => {
-                config_set(
-                    dir,
-                    fields::SEARCH_SUGGEST_ENABLED_KEY,
-                    if value { "1" } else { "0" },
-                );
-                set_notice(dir, "حُفظ اختيار اقتراحات البحث الصريح.");
-                format!("TEAM15_SEARCH_SUGGESTIONS enabled={}", u8::from(value))
-            }
-            None => "TEAM15_FIELD_REJECTED".into(),
-        },
         ("translate", "set-auto-translate") => match bool_value {
             Some(value) => {
                 config_set(
@@ -2131,6 +1885,17 @@ fn services_decision_action(
         set_notice(dir, "خدمة غير معروفة؛ لم يتغير شيء.");
         return "SERVICES_UNKNOWN_SERVICE".into();
     };
+    // بند 40: تفعيل/موافقة ملغاة مرفوض؛ تعطيل/سحب تنظيف مسموح.
+    if id.cancelled_local_only() && matches!(action, "enable" | "consent") {
+        set_notice(
+            dir,
+            "هذه الخدمة ملغاة بقرار عبد الله — محلي فقط؛ لم يتغير شيء.",
+        );
+        return format!(
+            "SERVICES_LOCAL_ONLY_CANCELLED service={} action={action}",
+            id.key()
+        );
+    }
     if matches!(action, "enable" | "consent") && p.get("confirm").map(String::as_str) != Some("1") {
         set_notice(dir, "التفعيل والموافقة يحتاجان تأكيدك الصريح من زر الصفحة.");
         return "SERVICES_NEEDS_CONFIRM".into();
@@ -2197,13 +1962,35 @@ fn services_config_action(
         set_notice(dir, "تهيئة الخدمة تحتاج تأكيدك الصريح من زر الصفحة.");
         return "SERVICES_NEEDS_CONFIRM".into();
     }
+    // بند 40 محلي فقط: مزامنة/أخبار ملغاتان، فلا
+    // تهيئة/اشتراك/أنواع لهما ولو تأكيد صريح. مسح
+    // وجهة قديمة وحده مسموح تنظيفًا.
+    if id.cancelled_local_only() && action != "clear-endpoint" {
+        set_notice(
+            dir,
+            "هذه الخدمة ملغاة بقرار عبد الله — محلي فقط؛ لم يتغير شيء.",
+        );
+        return format!(
+            "SERVICES_LOCAL_ONLY_CANCELLED service={} action={action}",
+            id.key()
+        );
+    }
     match action {
         "set-endpoint" => {
             let raw = p.get("endpoint").map(|v| v.trim()).unwrap_or("");
-            let Ok(endpoint) = onyx_rust_services::Endpoint::parse(raw) else {
+            let parsed = onyx_rust_services::Endpoint::parse(raw);
+            // وجهة خارجية (Cloudflare/غيرها) مرفوضة:
+            // محلي loopback وحده (بند 40).
+            let Ok(endpoint) = parsed.and_then(|ep| {
+                if ep.is_local() {
+                    Ok(ep)
+                } else {
+                    Err(onyx_rust_services::EndpointError::Scheme)
+                }
+            }) else {
                 set_notice(
                     dir,
-                    "وجهة مرفوضة: أصل https فقط (أو http لمحلي على جهازك) بلا مسار ولا اعتماد ولا استعلام، ولا وجهة Brave. لم يتغير شيء.",
+                    "وجهة مرفوضة: محلي فقط على جهازك (loopback) بلا مسار ولا اعتماد ولا استعلام؛ لا خدمات خارجية ولا Cloudflare ولا وجهة Brave. لم يتغير شيء.",
                 );
                 return format!("SERVICES_ENDPOINT_REJECTED service={}", id.key());
             };
@@ -2321,11 +2108,11 @@ fn services_config_action(
 fn service_settings_note(id: onyx_rust_services::ServiceId) -> &'static str {
     use onyx_rust_services::ServiceId;
     match id {
-        ServiceId::Sync => "إعدادات المزامنة: بدء/انضمام سلسلة، أنواع البيانات، أجهزة، Reset وحذف حساب — مطفأة افتراضيًا كما الأصل، والسلسلة والخادم الأعمى محليان الآن، والنشر قرار تشغيل.",
+        ServiceId::Sync => "المزامنة ملغاة بقرار عبد الله (محلي فقط): لا سلسلة ولا أنواع ولا خادم ولا تصدير مزامنة؛ التسجيل والسجل محليان على جهازك فقط.",
         ServiceId::Translate => "إعدادات الترجمة: اللغة الهدف، الترجمة التلقائية، لغات لا تُترجم — المسرد المحلي وضبط خدمتك يعملان الآن، والمحرك الكامل خلف وجهتنا.",
         ServiceId::Leo => "المساعد أولوية منخفضة: واجهة وإعدادات فقط بلا ادعاء خدمة — لا خدمة مساعد ONYX ولا بوابة نماذج عندنا ولا وعد بها؛ نموذجك الخاص والتلخيص المحلي المحدود فقط، وإعدادات الأصل المدروسة محفوظة.",
-        ServiceId::News => "إعدادات الأخبار: المصادر والقنوات والتخصيص — خلاصة محلية وRSS مباشر باشتراكك الصريح الآن، وكتالوج قنواتنا قرار تشغيل.",
-        ServiceId::Search => "إعدادات البحث: المحرك الافتراضي والاقتراحات — فهرس واقتراحات محلية الآن، ومحرك بحثنا الشبكي غير منشور.",
+        ServiceId::News => "الأخبار ملغاة بقرار عبد الله (محلي فقط): لا مصادر ولا قنوات ولا خلاصة ولا جلب RSS.",
+        ServiceId::Search => "إعدادات البحث: المحرك المختار فقط، بلا اقتراحات بحث؛ البحث بعد Enter، وقبلها صفر طلبات، والسجل محلي.",
         ServiceId::Account => "إعدادات الحساب: تسجيل الدخول والبريد والدفع — حساب محلي مختبر، والتهيئة تحتاج إنتروبيا مضيف والبريد/الدفع قرار تشغيل.",
         ServiceId::Talk => "إعدادات المكالمات: الغرف والكاميرا والميكروفون — غرف وإشارات محلية، وSFU/TURN قرار تشغيل.",
         ServiceId::Updates => "إعدادات التحديثات: الفحص والتراجع والمكونات — بيان موقع وتثبيت ذري محليان، والاستضافة قرار تشغيل.",
@@ -2374,10 +2161,8 @@ fn services_page(dir: &Path, private: bool, query: &str) -> String {
         match id {
             ServiceId::Leo => body += &leo_settings_card(dir, private),
             ServiceId::Ads => body += &ads_settings_card(dir, private),
-            ServiceId::Sync => body += &sync_settings_card(dir, private),
             ServiceId::P3a => body += &p3a_settings_card(dir, private),
             // TEAM15: حقول/بوابات TEAM14 حية في تفصيلها.
-            ServiceId::Search => body += &search_settings_card(dir, private),
             ServiceId::Translate => body += &translate_settings_card(dir, private),
             ServiceId::Account => body += &account_settings_card(dir, private),
             ServiceId::Talk => body += &talk_settings_card(dir, private),
@@ -2407,27 +2192,7 @@ fn services_page(dir: &Path, private: bool, query: &str) -> String {
         if !related.is_empty() {
             body += &format!("<div class=card>{related}</div>");
         }
-        // عائقان محليان يحسمهما المستخدم صراحة هنا.
-        if !private && id == ServiceId::News {
-            let opted = config_get(dir, "service_news_local_opt_in") == "1";
-            body += &if opted {
-                "<div class=card><p>اشتراك الأخبار المحلي مفعّل بقرارك.</p>\
-                 <form method=get action=\"onyx://services\">\
-                 <input type=hidden name=action value=local-opt-out>\
-                 <input type=hidden name=service value=news>\
-                 <input type=hidden name=confirm value=1>\
-                 <button>إيقاف اشتراك الأخبار المحلي</button></form></div>"
-                    .to_string()
-            } else {
-                "<div class=card><p>الخلاصة المحلية وRSS المباشر يحتاجان اشتراكك الصريح؛ لا قنوات افتراضية ولا خادم ترتيب.</p>\
-                 <form method=get action=\"onyx://services\">\
-                 <input type=hidden name=action value=local-opt-in>\
-                 <input type=hidden name=service value=news>\
-                 <input type=hidden name=confirm value=1>\
-                 <button>أشترك صراحة في الأخبار المحلية</button></form></div>"
-                    .to_string()
-            };
-        }
+        // بند 40: أخبار/مزامنة ملغاتان، لا اشتراك ولا ضبط.
         if !private && id == ServiceId::Leo {
             let accepted = config_get(dir, "service_assistant_agreement") == "1";
             body += &if accepted {
@@ -2713,85 +2478,16 @@ fn translate_page(dir: &Path, private: bool) -> String {
 }
 
 fn news_page(dir: &Path, private: bool) -> String {
-    let feeds = load_feeds(dir);
-    let pending_feeds = load_feeds_file(dir, "news-pending.txt");
-    let pending_html = if pending_feeds.is_empty() {
-        String::new()
-    } else {
-        let rows: String = pending_feeds
-            .iter()
-            .map(|f| format!("<li><code>{}</code></li>", esc(&f.url)))
-            .collect();
-        format!(
-            "<div class=card><h2>خلاصات مكتشفة بانتظار تأكيدك</h2><ul>{rows}</ul>\
-             <a href=\"onyx://news?action=confirm-discovered\">إضافة المؤكدة</a> · \
-             <a href=\"onyx://news?action=discard-discovered\">تجاهل</a></div>"
-        )
-    };
-    let items = load_items(dir);
-    let mut feed_rows = String::new();
-    for f in &feeds {
-        feed_rows += &format!(
-            "<tr><td>{}<br><code>{}</code></td>\
-             <td><a href=\"onyx://news?action=refresh&amp;feed={}\">تحديث</a> · \
-             <a href=\"onyx://news?action=remove-feed&amp;feed={}&amp;confirm=1\">حذف</a></td></tr>",
-            esc(if f.title.is_empty() { &f.url } else { &f.title }),
-            esc(&f.url),
-            url_encode(&f.url),
-            url_encode(&f.url),
-        );
-    }
-    if feeds.is_empty() {
-        feed_rows = "<tr><td>لا مصادر بعد. أضف رابط RSS/Atom تختاره أنت.</td></tr>".into();
-    }
-    let mut cards = String::new();
-    for it in items.iter().take(60) {
-        cards += &format!(
-            "<div class=card><h3><a href=\"{}\">{}</a></h3>\
-             <p class=muted>{} · <code>{}</code></p><p>{}</p></div>",
-            esc(&it.link),
-            esc(&it.title),
-            esc(&it.published),
-            esc(&it.feed_url),
-            esc(&it.summary),
-        );
-    }
-    if items.is_empty() {
-        cards = "<p>لا أخبار محفوظة بعد؛ حدّث مصدرًا أو استورد ملف خلاصة.</p>".into();
-    }
-    // قرار التفعيل الافتراضي من كريت news المترجم حسب
-    // لغة النظام، للعرض الصادق فقط: لا محتوى افتراضي
-    // عندنا أصلًا، والمصادر اختيارك وحدك.
-    let locale_note = std::env::var("LC_ALL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("LANG").ok())
-        .and_then(|v| parse_locale_value(&v))
-        .map(|(language, country)| {
-            format!(
-                "<p class=muted>لغة نظامك {language}_{country}: أخبار Brave الافتراضية {} لها في الأصل؛ هنا لا محتوى افتراضيًا بأي حال.</p>",
-                if news_default_enabled_for_locale(&language, &country) {
-                    "مفعّلة افتراضيًا"
-                } else {
-                    "غير مفعّلة افتراضيًا"
-                }
-            )
-        })
-        .unwrap_or_default();
+    // بند 40: الأخبار ملغاة — لا مصادر ولا خلاصة ولا
+    // جلب، ولو مصادر قديمة محفوظة في البروفايل.
     shell(
-        dir, "الأخبار",
+        dir,
+        "الأخبار — ملغاة",
         private,
         &format!(
-            "{}{pending_html}{locale_note}<div class=card><p>أخبار محلية من مصادر RSS/Atom تختارها أنت فقط؛ \
-             لا قنوات Brave ولا خادم ترتيب ولا تتبع قراءة. لاكتشاف خلاصة موقع: \
-             افتحه واختر «اكتشاف خلاصات الصفحة» من القائمة.</p>\
-             <form method=get action=\"onyx://news\"><input type=hidden name=action value=add-feed>\
-             <label>رابط الخلاصة <input name=url dir=ltr placeholder=\"https://example.com/feed.xml\"></label> \
-             <label>اسم <input name=title></label> <button>إضافة مصدر</button></form>\
-             <form method=get action=\"onyx://news\"><input type=hidden name=action value=import-file>\
-             <label>أو استيراد ملف خلاصة محلي <input name=path dir=ltr></label> \
-             <button>استيراد</button></form>\
-             <table>{feed_rows}</table></div>{cards}",
+            "{}<div class=card><p><strong>الأخبار ملغاة بقرار عبد الله — محلي فقط.</strong> \
+             لا خدمة أخبار ولا مصادر ولا قنوات ولا جلب RSS ولا Cloudflare ولا أي خدمة خارجية. \
+             أي مصادر قديمة محفوظة لا تُجلب ولا تُعرض كخلاصة.</p></div>",
             dedicated_service_card(dir, onyx_rust_services::ServiceId::News, private)
         ),
     )
@@ -2944,35 +2640,27 @@ fn leo_page(dir: &Path, private: bool) -> String {
 }
 
 fn sync_page(dir: &Path, private: bool) -> String {
+    // بند 40: المزامنة ملغاة — لا سلسلة ولا خادم ولا
+    // تصدير/استيراد مزامنة. التسجيل والسجل محليان.
+    // حذف إعدادات Sync المحلية القديمة وحده باقٍ تنظيفًا.
+    let delete_local = if private {
+        String::new()
+    } else {
+        "<form method=get action=\"onyx://sync\">\
+         <input type=hidden name=action value=delete-local>\
+         <input type=hidden name=confirm value=1>\
+         <button>حذف إعدادات المزامنة المحلية القديمة</button></form>"
+            .to_string()
+    };
     shell(
-        dir, "المزامنة المحلية المشفرة",
+        dir,
+        "المزامنة — ملغاة",
         private,
         &format!(
-            "{}<div class=card><p>مزامنة بملف مشفر تنقله بنفسك بين أجهزتك (USB/ملف): \
-         إشارات وسجل وقائمة تشغيل ومصادر أخبار، مشفرة بكلمة سرك \
-         ‏(PBKDF2 + ChaCha20-Poly1305). <strong>لا خادم مزامنة عندنا</strong> \
-         ولا نستعمل خادم Brave؛ الخزنة والمحفظة ومفاتيح الخدمات خارج الحزمة دائمًا. \
-         مزامنة تلقائية بين أجهزة تحتاج خادمًا يقرره عبد الله ويملكه (موثق في وثيقة المرحلة).</p>\
-         <form method=post action=\"onyx://sync\"><input type=hidden name=action value=export>\
-         <label>مسار ملف التصدير <input name=path dir=ltr placeholder=\"/path/onyx-sync.txt\"></label> \
-         <label>كلمة سر المزامنة <input name=passphrase type=password autocomplete=off></label> \
-         <label><input type=checkbox name=confirm value=1 style=\"min-width:auto\"> تأكيد التصدير</label> \
-         <label><input type=checkbox name=overwrite value=1 style=\"min-width:auto\"> الكتابة فوق ملف موجود</label> \
-         <button>تصدير مشفر</button></form>\
-         <form method=post action=\"onyx://sync\"><input type=hidden name=action value=import>\
-         <label>مسار ملف الاستيراد <input name=path dir=ltr></label> \
-         <label>كلمة السر <input name=passphrase type=password autocomplete=off></label> \
-         <label><input type=checkbox name=confirm value=1 style=\"min-width:auto\"> تأكيد الدمج في هذا البروفايل</label> \
-         <button>استيراد ودمج</button></form>\
-         <form method=get action=\"onyx://sync\"><input type=hidden name=action value=validate-qr>\
-         <label>تحقق محلي من ملف بيانات QR سلسلة مزامنة (إصدار {SYNC_QR_CURRENT_VERSION}؛ \
-         تحقق صيغة/انتهاء فقط بمحقق الأصل، بلا انضمام وبلا خادم، والبذرة لا تُحفظ ولا تُعرض) \
-         <input name=path dir=ltr></label> <button>تحقق</button></form></div>",
-            format_args!(
-                "{}{}",
-                dedicated_service_card(dir, onyx_rust_services::ServiceId::Sync, private),
-                sync_settings_card(dir, private)
-            )
+            "{}<div class=card><p><strong>المزامنة ملغاة بقرار عبد الله — محلي فقط لخصوصية أكثر.</strong> \
+             لا خدمة مزامنة ولا سلسلة أجهزة ولا خادم ولا Cloudflare ولا أي خدمة خارجية. \
+             التسجيل والسجل والإشارات محلية على جهازك فقط ولا تغادره بالمزامنة.</p>{delete_local}</div>",
+            dedicated_service_card(dir, onyx_rust_services::ServiceId::Sync, private)
         ),
     )
 }
@@ -3264,6 +2952,18 @@ fn handle_action_channel(page: &str, dir: &Path, query: &str, secret_channel: bo
         return "STAGE7_AMBIGUOUS_PARAMS_REJECTED".into();
     }
     let private = query_is_private(query);
+    // بند 40: أخبار/مزامنة ملغاتان. كل أفعالهما مرفوضة
+    // بلا كتابة/جلب، عدا حذف إعدادات Sync المحلية
+    // القديمة تنظيفًا (delete-local أدناه).
+    if (page == "news" && !action.is_empty())
+        || (page == "sync" && !action.is_empty() && action != "delete-local")
+    {
+        set_notice(
+            dir,
+            "ملغاة بقرار عبد الله — محلي فقط؛ لم يتغير شيء ولم يُجلب شيء.",
+        );
+        return format!("LOCAL_ONLY_CANCELLED page={page} action={action}");
+    }
     match (page, action) {
         // TEAM9: حسم أسطح المضيف من صفحتها الحية.
         (
@@ -3375,8 +3075,7 @@ fn handle_action_channel(page: &str, dir: &Path, query: &str, secret_channel: bo
         // TEAM12-LEO-ADS: ضبط إعداد Ads من صفحة تفصيله.
         ("services", "set-ads-setting") => ads_setting_action(dir, &p, private),
         // TEAM15: حقول/بوابات TEAM14 من صفحاتها الحية.
-        ("search", "prepare-first-run" | "set-suggestions")
-        | ("translate", "set-auto-translate" | "set-lang-pref")
+        ("translate", "set-auto-translate" | "set-lang-pref")
         | (
             "services",
             "set-feature"
@@ -4212,7 +3911,9 @@ fn merge_sync_payload(dir: &Path, payload: &str) -> Result<(usize, usize, usize,
                 }
                 save_playlist(dir, &items);
             }
-            "news-feeds" => {
+            // بند 40: أخبار ملغاة، اكتشاف خلاصات لا يُحفظ.
+            "news-feeds" => {}
+            "news-feeds-cancelled" => {
                 let mut feeds = load_feeds(dir);
                 for line in content.lines() {
                     let mut p = line.split('\t');
@@ -4242,131 +3943,108 @@ pub fn fetch_spec(page: &str, dir: &Path, query: &str) -> String {
     }
     let p = parse_query(query);
     let action = p.get("action").map(String::as_str).unwrap_or("");
-    let spec =
-        match (page, action) {
-            ("news", "refresh") => {
-                let url = p.get("feed").cloned().unwrap_or_default();
-                // مصدر في القائمة فقط؛ عنوان داخلي هنا
-                // إما أضافه المستخدم بيده لخدمته المحلية
-                // أو مرّ بفحص الاكتشاف بمصدره. إعادة
-                // التوجيه لعنوان داخلي حدّ مضيف موثق.
-                if !load_feeds(dir).iter().any(|f| f.url == url) {
-                    None
+    let spec = match (page, action) {
+        // بند 40: لا جلب أخبار أصلًا.
+        ("news", _) => None,
+        ("translate", "service") => {
+            let text = read_file(dir, "translate-pending.txt");
+            if text.trim().is_empty() {
+                return String::new();
+            }
+            // هوية المهمة (REV3-06): مواصفة تُبنى مرة
+            // واحدة لمهمة واحدة؛ استدعاء ثانٍ (نافذة
+            // أخرى/ضغطة مكررة) لا يعيد إرسال القطع،
+            // ونص معلّق تغيّر أثناء مهمة لا يُرسل فوقها.
+            let total = chunk_text(&text, 4500).len().max(1);
+            let fingerprint = translate_job_fingerprint(&text, total);
+            let mut job = match load_translate_job(dir) {
+                Some(job) => job,
+                None => match start_translate_job(dir, &text) {
+                    Ok(job) => job,
+                    Err(_) => return String::new(),
+                },
+            };
+            if job.fingerprint != fingerprint || job.total != total {
+                set_notice(dir, "ترجمة سابقة ما زالت جارية؛ لم يُرسل النص الجديد فوقها.");
+                return String::new();
+            }
+            if job.dispatched {
+                return String::new();
+            }
+            let target = {
+                let t = config_get(dir, "translate_target");
+                if t.is_empty() {
+                    "ar".into()
                 } else {
-                    Some(crate::stage7_core::FetchSpec {
-                        method: "GET".into(),
-                        url,
-                        headers: vec![
-                        (
-                            "Accept".into(),
-                            "application/rss+xml, application/atom+xml, application/xml, text/xml"
-                                .into(),
+                    t
+                }
+            };
+            let detected = detect_language(&text);
+            let source = if detected == "und" { "auto" } else { detected };
+            // S7-02/S7-15: منطق النواة نفسه — كل القطع
+            // متسلسلة، وتجاوز حد مواصفة FFI خطأ معلن
+            // للمستخدم لا مواصفة مقطوعة ولا صمت.
+            match build_translate_fetch_spec(
+                &config_get(dir, "translate_endpoint"),
+                &key_get(dir, "translate_key"),
+                source,
+                &target,
+                &text,
+            ) {
+                Ok(spec) => {
+                    job.dispatched = true;
+                    job.updated_unix = now_unix();
+                    save_translate_job(dir, &job);
+                    return spec;
+                }
+                Err(e) => {
+                    clear_translate_job(dir);
+                    set_notice(
+                        dir,
+                        format!("تعذر تجهيز طلب الترجمة كاملًا ({e:?})؛ لم يُرسل نص ناقص."),
+                    );
+                    None
+                }
+            }
+        }
+        ("leo", "send") => {
+            // نفس بوابة الفعل (TEAM12): جلب بلا اتفاق/
+            // تفعيل/موافقة/وجهة صالحة = لا مواصفة أصلًا.
+            if leo_send_blocker(dir).is_some() {
+                return String::new();
+            }
+            let mut messages: Vec<(String, String)> = vec![(
+                "system".into(),
+                "أنت مساعد داخل متصفح ONYX RUST. أجب بلغة المستخدم وبوضوح.".into(),
+            )];
+            if p.get("use_context").map(String::as_str) == Some("1") {
+                let context = read_file(dir, "leo-context.txt");
+                if !context.is_empty() {
+                    messages.push((
+                        "system".into(),
+                        format!(
+                            "سياق صفحة يتصفحها المستخدم:\n{}",
+                            context.chars().take(12000).collect::<String>()
                         ),
-                        ("User-Agent".into(), "ONYX-RUST/0.1 (local RSS reader)".into()),
-                    ],
-                        body: String::new(),
-                    })
+                    ));
                 }
             }
-            ("translate", "service") => {
-                let text = read_file(dir, "translate-pending.txt");
-                if text.trim().is_empty() {
-                    return String::new();
-                }
-                // هوية المهمة (REV3-06): مواصفة تُبنى مرة
-                // واحدة لمهمة واحدة؛ استدعاء ثانٍ (نافذة
-                // أخرى/ضغطة مكررة) لا يعيد إرسال القطع،
-                // ونص معلّق تغيّر أثناء مهمة لا يُرسل فوقها.
-                let total = chunk_text(&text, 4500).len().max(1);
-                let fingerprint = translate_job_fingerprint(&text, total);
-                let mut job = match load_translate_job(dir) {
-                    Some(job) => job,
-                    None => match start_translate_job(dir, &text) {
-                        Ok(job) => job,
-                        Err(_) => return String::new(),
-                    },
-                };
-                if job.fingerprint != fingerprint || job.total != total {
-                    set_notice(dir, "ترجمة سابقة ما زالت جارية؛ لم يُرسل النص الجديد فوقها.");
-                    return String::new();
-                }
-                if job.dispatched {
-                    return String::new();
-                }
-                let target = {
-                    let t = config_get(dir, "translate_target");
-                    if t.is_empty() {
-                        "ar".into()
-                    } else {
-                        t
-                    }
-                };
-                let detected = detect_language(&text);
-                let source = if detected == "und" { "auto" } else { detected };
-                // S7-02/S7-15: منطق النواة نفسه — كل القطع
-                // متسلسلة، وتجاوز حد مواصفة FFI خطأ معلن
-                // للمستخدم لا مواصفة مقطوعة ولا صمت.
-                match build_translate_fetch_spec(
-                    &config_get(dir, "translate_endpoint"),
-                    &key_get(dir, "translate_key"),
-                    source,
-                    &target,
-                    &text,
-                ) {
-                    Ok(spec) => {
-                        job.dispatched = true;
-                        job.updated_unix = now_unix();
-                        save_translate_job(dir, &job);
-                        return spec;
-                    }
-                    Err(e) => {
-                        clear_translate_job(dir);
-                        set_notice(
-                            dir,
-                            format!("تعذر تجهيز طلب الترجمة كاملًا ({e:?})؛ لم يُرسل نص ناقص."),
-                        );
-                        None
-                    }
+            let chat = load_chat(dir);
+            let start = chat.len().saturating_sub(20);
+            for (role, text) in &chat[start..] {
+                if role == "user" || role == "assistant" {
+                    messages.push((role.clone(), text.clone()));
                 }
             }
-            ("leo", "send") => {
-                // نفس بوابة الفعل (TEAM12): جلب بلا اتفاق/
-                // تفعيل/موافقة/وجهة صالحة = لا مواصفة أصلًا.
-                if leo_send_blocker(dir).is_some() {
-                    return String::new();
-                }
-                let mut messages: Vec<(String, String)> = vec![(
-                    "system".into(),
-                    "أنت مساعد داخل متصفح ONYX RUST. أجب بلغة المستخدم وبوضوح.".into(),
-                )];
-                if p.get("use_context").map(String::as_str) == Some("1") {
-                    let context = read_file(dir, "leo-context.txt");
-                    if !context.is_empty() {
-                        messages.push((
-                            "system".into(),
-                            format!(
-                                "سياق صفحة يتصفحها المستخدم:\n{}",
-                                context.chars().take(12000).collect::<String>()
-                            ),
-                        ));
-                    }
-                }
-                let chat = load_chat(dir);
-                let start = chat.len().saturating_sub(20);
-                for (role, text) in &chat[start..] {
-                    if role == "user" || role == "assistant" {
-                        messages.push((role.clone(), text.clone()));
-                    }
-                }
-                build_chat_request(
-                    &config_get(dir, "leo_endpoint"),
-                    &config_get(dir, "leo_model"),
-                    &key_get(dir, "leo_key"),
-                    &messages,
-                )
-            }
-            _ => None,
-        };
+            build_chat_request(
+                &config_get(dir, "leo_endpoint"),
+                &config_get(dir, "leo_model"),
+                &key_get(dir, "leo_key"),
+                &messages,
+            )
+        }
+        _ => None,
+    };
     spec.map(|s| s.serialize()).unwrap_or_default()
 }
 
@@ -4497,47 +4175,11 @@ pub fn ingest(kind: &str, dir: &Path, meta: &str, body: &str) -> String {
             );
             log
         }
-        "news-discover" => {
-            // S7-08: تأكيد قبل الإضافة؛ وروابط داخلية/غير صالحة تُرفض.
-            let found = discover_feed_urls(body, &url);
-            let feeds = load_feeds(dir);
-            let mut pending: Vec<NewsFeed> = Vec::new();
-            for feed_url in found {
-                if discovered_url_allowed(&url, &feed_url)
-                    && !feeds.iter().any(|f| f.url == feed_url)
-                    && !pending.iter().any(|f: &NewsFeed| f.url == feed_url)
-                {
-                    pending.push(NewsFeed {
-                        url: feed_url,
-                        title: title.clone(),
-                    });
-                }
-            }
-            let n = pending.len();
-            save_feeds_file(dir, "news-pending.txt", &pending);
-            // مصدر الاكتشاف (بلا query/اعتماد) لإعادة
-            // فحص الداخلي عند التأكيد الجماعي.
-            write_file(dir, "news-pending-source.txt", &sanitize_page_url(&url));
-            set_notice(
-                dir,
-                format!("اكتُشفت {n} خلاصات بانتظار تأكيدك في صفحة الأخبار؛ لم تُضف بعد."),
-            );
-            format!("NEWS_DISCOVERED pending={n}")
-        }
-        "news-feed" => {
-            let feed_url = p.get("feed").cloned().unwrap_or_default();
-            if !(200..300).contains(&status) {
-                set_notice(dir, format!("فشل جلب الخلاصة (حالة {status})."));
-                return format!("NEWS_FETCH_FAILED status={status}");
-            }
-            let items = parse_feed(body, &feed_url);
-            let parsed = items.len();
-            let (added, total) = merge_items(dir, items);
-            set_notice(
-                dir,
-                format!("حُدّث المصدر: {parsed} خبرًا في الخلاصة، {added} جديد (المجموع {total})."),
-            );
-            format!("NEWS_FETCHED parsed={parsed} added={added} total={total} status={status}")
+        // بند 40: أخبار ملغاة — اكتشاف/جلب خلاصات
+        // لا يُحفظ ولا يُعرض، مهما أرسل المضيف.
+        "news-discover" | "news-feed" => {
+            set_notice(dir, "الأخبار ملغاة بقرار عبد الله — محلي فقط؛ لم يُحفظ شيء.");
+            format!("LOCAL_ONLY_CANCELLED kind={kind}")
         }
         "translate-service" => {
             let chunk: usize = p
@@ -4794,8 +4436,9 @@ mod tests {
     #[test]
     fn team15_team14_fields_live_pages() {
         // TEAM15: حقول/بوابات TEAM14 موصلة بالصفحات
-        // الحية فعلًا: بلد أول تشغيل بحث، ميزة حساب/
-        // ترجمة تلقائية، Talk NTP، وقاموس حالة الحساب.
+        // الحية فعلًا: ميزة حساب/ترجمة تلقائية، Talk
+        // NTP، وقاموس حالة الحساب. بحث بلا اقتراحات
+        // (SPEC بند 39).
         let dir = tmpdir("team15-fields");
         std::fs::write(
             dir.join("history.txt"),
@@ -4803,49 +4446,49 @@ mod tests {
         )
         .unwrap();
 
-        // بحث: بلا تهيئة الاقتراحات مطفأة ولو السجل
-        // مطابق، وبلد مستهدف عند أول تشغيل يفعّلها.
+        // بحث (SPEC بند 39): لا اقتراحات بحث إطلاقًا —
+        // لا بطاقة إعدادات ولا أفعال تهيئة/تشغيل، ولو
+        // السجل مطابق ولو مفاتيح قديمة مزروعة في
+        // البروفايل؛ أفعال الاقتراحات القديمة مجهولة
+        // ولا تكتب شيئًا. النتائج المحلية باقية.
+        config_set(&dir, "search.suggest_enabled", "1");
+        config_set(&dir, "brave.enable_search_suggestions_by_default", "1");
         let html = render_page("search", &dir, "q=rust");
-        assert!(html.contains("اقتراحات البحث مطفأة"), "{html}");
-        assert!(!html.contains("اقتراحات محلية من سجلك</h2>"), "{html}");
-        assert_eq!(
-            handle_action(
-                "search",
-                &dir,
-                "action=prepare-first-run&country=DE&confirm=1"
-            ),
-            "TEAM15_SEARCH_FIRST_RUN prepared=1 by_default=1"
-        );
-        let html = render_page("search", &dir, "q=rust");
-        assert!(html.contains("اقتراحات محلية من سجلك"), "{html}");
         assert!(html.contains("rust browser"), "{html}");
-        // إعادة تهيئة لا تمس، واختيار صريح يطفئ.
-        assert_eq!(
-            handle_action(
-                "search",
-                &dir,
-                "action=prepare-first-run&country=EG&confirm=1"
-            ),
-            "TEAM15_SEARCH_FIRST_RUN already=1"
-        );
-        assert_eq!(
-            handle_action("search", &dir, "action=set-suggestions&value=0&confirm=1"),
-            "TEAM15_SEARCH_SUGGESTIONS enabled=0"
-        );
-        assert!(render_page("search", &dir, "q=rust").contains("اقتراحات البحث مطفأة"));
-        // خاصة/بلا تأكيد مرفوضة بلا كتابة.
-        assert_eq!(
-            handle_action(
-                "search",
-                &dir,
-                "action=set-suggestions&value=1&confirm=1&private=1"
-            ),
-            "TEAM15_FIELD_PRIVATE_BLOCKED"
-        );
-        assert_eq!(
-            config_get(&dir, crate::service_fields::SEARCH_SUGGEST_ENABLED_KEY),
-            "0"
-        );
+        for banned in [
+            "اقتراحات البحث",
+            "اقتراحات محلية",
+            "set-suggestions",
+            "prepare-first-run",
+            "search.suggest_enabled",
+            "enable_search_suggestions_by_default",
+            "suggest",
+        ] {
+            assert!(!html.contains(banned), "{banned} في {html}");
+        }
+        // صفحة تفصيل خدمة البحث في الخدمات بلا اقتراحات أيضًا.
+        let detail = render_page("services", &dir, "service=search");
+        for banned in [
+            "اقتراحات البحث",
+            "set-suggestions",
+            "prepare-first-run",
+            "suggest",
+        ] {
+            assert!(!detail.contains(banned), "{banned} في {detail}");
+        }
+        for action in [
+            "action=prepare-first-run&country=DE&confirm=1",
+            "action=set-suggestions&value=1&confirm=1",
+            "action=set-suggestions&value=0&confirm=1&private=1",
+        ] {
+            let out = handle_action("search", &dir, action);
+            assert!(
+                out.starts_with("STAGE7_UNKNOWN_ACTION"),
+                "{action} -> {out}"
+            );
+        }
+        // المفاتيح القديمة كما هي: لا قراءة تفعّل ولا كتابة جديدة.
+        assert_eq!(config_get(&dir, "search.suggest_enabled"), "1");
 
         // ترجمة: «دائمًا» محفوظة ومحجوبة بالميزة،
         // وتفعيل الميزة من بطاقتها يفتح التلقائي.
@@ -4969,17 +4612,16 @@ mod tests {
 
     #[test]
     fn team12_sync_p3a_brave_defaults_live_pages() {
-        // TEAM12 (تصحيح 06:27): Sync مطفأ افتراضيًا
-        // ولا يبدأ إلا بقرار، وP3A مفعّل افتراضيًا
-        // كما Brave Browser بلا موافقة ثانية، ولا
-        // إرسال لأيٍّ منهما بلا وجهة مقابلنا.
+        // بند 40: Sync ملغاة (محلي فقط)؛ P3A مفعّل
+        // افتراضيًا كما Brave Browser بلا موافقة ثانية،
+        // ولا إرسال بلا وجهة محلية.
         let dir = tmpdir("team12-sync-p3a");
         let sync = render_page("services", &dir, "service=sync");
-        assert!(sync.contains("إعدادات المزامنة كما الأصل"), "{sync}");
-        assert!(sync.contains("مطفأة (افتراضي الأصل)"));
-        assert!(sync.contains("sync_type_") || sync.contains("value=bookmarks"));
-        assert!(sync.contains("لا خادم مزامنة منشور"));
+        assert!(sync.contains("المزامنة ملغاة بقرار عبد الله"), "{sync}");
+        assert!(!sync.contains("set-sync-type"));
+        assert!(!sync.contains("name=endpoint"));
         assert!(!sync.contains("أوافق صراحة على الإرسال"));
+        assert!(!sync.contains("تفعيل بقراري"));
         let p3a = render_page("services", &dir, "service=p3a");
         assert!(p3a.contains("جمع البيانات كما الأصل"), "{p3a}");
         assert!(p3a.contains("افتراضي Brave Browser مفعّل"));
@@ -4995,22 +4637,14 @@ mod tests {
         let gate = |key: &str| models.iter().find(|m| m.service.key() == key).unwrap().gate;
         assert_eq!(gate("p3a"), onyx_rust_services::Gate::NotConfigured);
         assert_eq!(gate("sync"), onyx_rust_services::Gate::DisabledByDecision);
-        // أنواع Sync و«كل شيء» بتأكيد، وخاصة/فاسد مرفوضة.
+        // أنواع Sync ملغاة: رفض بلا كتابة ولو بتأكيد.
         let log = handle_action(
             "services",
             &dir,
             "action=set-sync-type&service=sync&type=bookmarks&value=1&confirm=1",
         );
-        assert!(log.contains("SERVICES_CONFIG"), "{log}");
-        assert_eq!(config_get(&dir, "sync_type_bookmarks"), "1");
-        assert_eq!(
-            handle_action(
-                "services",
-                &dir,
-                "action=set-sync-type&service=sync&type=nope&value=1&confirm=1"
-            ),
-            "SERVICES_UNKNOWN_ACTION"
-        );
+        assert!(log.contains("SERVICES_LOCAL_ONLY_CANCELLED"), "{log}");
+        assert_eq!(config_get(&dir, "sync_type_bookmarks"), "");
         assert_eq!(
             handle_action(
                 "services",
@@ -5043,8 +4677,14 @@ mod tests {
         // الحذف يكتب إقرارًا "0" صريحًا فلا يعود
         // افتراضي first_run صامتًا.
         assert_eq!(config_get(&dir, "service_p3a_notice_ack"), "0");
-        // Reset Sync المحلي يمسح التفعيل والأنواع والوجهة.
-        handle_action("services", &dir, "action=enable&service=sync&confirm=1");
+        // تفعيل Sync ملغى؛ حذف المحلي القديم تنظيف يمسح
+        // مفاتيح مزروعة قديمة.
+        assert!(
+            handle_action("services", &dir, "action=enable&service=sync&confirm=1")
+                .contains("SERVICES_LOCAL_ONLY_CANCELLED")
+        );
+        config_set(&dir, "service_sync_enabled", "1");
+        config_set(&dir, "sync_type_bookmarks", "1");
         assert_eq!(
             handle_action("sync", &dir, "action=delete-local"),
             "SYNC_DELETE_LOCAL_NEEDS_CONFIRM"
@@ -5091,13 +4731,22 @@ mod tests {
                 "detail link {key}"
             );
             let detail = render_page("services", &dir, &format!("service={key}"));
+            if matches!(key, "sync" | "news") {
+                // بند 40: ملغاة بلا نموذج وجهة/تفعيل.
+                assert!(!detail.contains("name=endpoint"), "{key}: {detail}");
+                assert!(detail.contains("ملغاة بقرار عبد الله"), "{key}");
+            } else {
+                assert!(
+                    detail.contains("name=endpoint"),
+                    "endpoint form {key}: {detail}"
+                );
+                assert!(detail.contains("حفظ الوجهة بقراري"), "{key}");
+            }
+            assert!(detail.contains("جاهزية الخادم:"), "{key}: {detail}");
             assert!(
-                detail.contains("name=endpoint"),
-                "endpoint form {key}: {detail}"
+                detail.contains("الوضع المحلي:") || detail.contains("الجاهزية المحلية:"),
+                "{key}: {detail}"
             );
-            assert!(detail.contains("حفظ الوجهة بقراري"), "{key}");
-            assert!(detail.contains("جاهزية الخادم:"), "{key}");
-            assert!(detail.contains("الوضع المحلي:"), "{key}");
             assert!(detail.contains("إعدادات الخدمة"), "{key}");
             assert!(detail.contains("class='gate "), "{key}");
             // ضبط وجهة محلية لكل خدمة بتأكيد صريح:
@@ -5112,7 +4761,12 @@ mod tests {
             // TEAM12: P3A مفعّل افتراضيًا كما الأصل،
             // فوجّهة مضبوطة صراحة تجعله ReadyLocal
             // بلا موافقة ثانية؛ البقية مطفأة بلا قرار.
-            if key == "p3a" {
+            if matches!(key, "sync" | "news") {
+                assert!(
+                    log.contains("SERVICES_LOCAL_ONLY_CANCELLED"),
+                    "{key}: {log}"
+                );
+            } else if key == "p3a" {
                 assert!(
                     log.contains("gate=ReadyLocal") && log.contains("enabled=1 consent=1"),
                     "{key}: {log}"
@@ -5130,7 +4784,11 @@ mod tests {
                         onyx_rust_services::shell_bridge::service_from_key(key).unwrap()
                     )
                 ),
-                "http://127.0.0.1:8443",
+                if matches!(key, "sync" | "news") {
+                    ""
+                } else {
+                    "http://127.0.0.1:8443"
+                },
                 "{key}"
             );
         }
@@ -5144,7 +4802,14 @@ mod tests {
                 &dir,
                 &format!("action=enable&service={key}&confirm=1"),
             );
-            let log = if matches!(key, "sync" | "p3a") {
+            if matches!(key, "sync" | "news") {
+                assert!(
+                    log.contains("SERVICES_LOCAL_ONLY_CANCELLED"),
+                    "{key}: {log}"
+                );
+                continue;
+            }
+            let log = if key == "p3a" {
                 log
             } else {
                 handle_action(
@@ -5157,7 +4822,9 @@ mod tests {
         }
         let models = crate::integration::page_models_for_dir(&dir);
         assert_eq!(models.len(), 15);
-        assert!(models.iter().all(|m| m.server_ready));
+        assert!(models
+            .iter()
+            .all(|m| m.server_ready == !m.service.cancelled_local_only()));
         // فعل أساسي مفعّل فقط حيث هدف + جاهزية:
         // البحث له صفحة، وTEAM16 أعطى الحساب صفحة
         // مخصصة (`onyx://account`) ففعله يفتحها فوق
@@ -5189,32 +4856,40 @@ mod tests {
         // مجهولة: رفض بلا كتابة فوق القائمة.
         for (query, want) in [
             (
-                "action=set-endpoint&service=sync&confirm=1&endpoint=https%3A%2F%2Fsync.brave.com",
+                "action=set-endpoint&service=translate&confirm=1&endpoint=https%3A%2F%2Fsync.brave.com",
                 "SERVICES_ENDPOINT_REJECTED",
             ),
             (
-                "action=set-endpoint&service=sync&confirm=1&endpoint=https%3A%2F%2Fexample.com%2Fpath",
+                "action=set-endpoint&service=translate&confirm=1&endpoint=https%3A%2F%2Fexample.com%2Fpath",
                 "SERVICES_ENDPOINT_REJECTED",
             ),
             (
-                "action=set-endpoint&service=sync&confirm=1&endpoint=https%3A%2F%2Fuser%3Apass%40example.com",
+                "action=set-endpoint&service=translate&confirm=1&endpoint=https%3A%2F%2Fuser%3Apass%40example.com",
                 "SERVICES_ENDPOINT_REJECTED",
             ),
             (
-                "action=set-endpoint&service=sync&endpoint=https%3A%2F%2Fexample.com",
+                "action=set-endpoint&service=translate&endpoint=https%3A%2F%2Fexample.com",
                 "SERVICES_NEEDS_CONFIRM",
             ),
             (
-                "action=set-endpoint&service=sync&confirm=1&private=1&endpoint=https%3A%2F%2Fexample.com",
+                "action=set-endpoint&service=translate&confirm=1&private=1&endpoint=https%3A%2F%2Fexample.com",
                 "SERVICES_PRIVATE_BLOCKED",
             ),
             (
                 "action=set-endpoint&service=nope&confirm=1&endpoint=https%3A%2F%2Fexample.com",
                 "SERVICES_UNKNOWN_SERVICE",
             ),
+            (
+                "action=set-endpoint&service=translate&confirm=1&endpoint=https%3A%2F%2Fworkers.cloudflare.com",
+                "SERVICES_ENDPOINT_REJECTED",
+            ),
+            (
+                "action=set-endpoint&service=translate&confirm=1&endpoint=https%3A%2F%2Fexample.com",
+                "SERVICES_ENDPOINT_REJECTED",
+            ),
         ] {
             assert!(handle_action("services", &dir, query).contains(want), "{query}");
-            assert_eq!(config_get(&dir, "service_sync_endpoint"), "http://127.0.0.1:8443");
+            assert_eq!(config_get(&dir, "service_translate_endpoint"), "http://127.0.0.1:8443");
         }
         // قيمة مزروعة فاسدة لا تُعاد طباعتها في الصفحة.
         config_set(
@@ -5237,14 +4912,15 @@ mod tests {
         // بقرار صريح من صفحة التفصيل لا بالاستنتاج.
         let news = page_model_for(&dir, onyx_rust_services::ServiceId::News).unwrap();
         assert!(!news.local_ready && news.blocker_ar.is_some());
+        // أخبار ملغاة: اشتراك محلي مرفوض ولا جاهزية.
         assert!(handle_action(
             "services",
             &dir,
             "action=local-opt-in&service=news&confirm=1"
         )
-        .starts_with("SERVICES_CONFIG"));
+        .contains("SERVICES_LOCAL_ONLY_CANCELLED"));
         assert!(
-            page_model_for(&dir, onyx_rust_services::ServiceId::News)
+            !page_model_for(&dir, onyx_rust_services::ServiceId::News)
                 .unwrap()
                 .local_ready
         );
@@ -5283,20 +4959,30 @@ mod tests {
     #[test]
     fn news_playlist_leo_local_flow() {
         let dir = tmpdir("flow");
+        // بند 40: أخبار ملغاة — إضافة/جلب/اكتشاف مرفوضة
+        // ولا خلاصة تُعرض ولو وصل محتوى للمضيف.
         assert!(handle_action(
             "news",
             &dir,
             "action=add-feed&url=https%3A%2F%2Fexample.com%2Ffeed.xml&title=x"
         )
-        .starts_with("NEWS_FEED_ADDED"));
+        .starts_with("LOCAL_ONLY_CANCELLED"));
         let log = ingest(
             "news-feed",
             &dir,
             "feed=https%3A%2F%2Fexample.com%2Ffeed.xml&status=200",
             "<rss><channel><item><title>خبر</title><link>https://example.com/1</link></item></channel></rss>",
         );
-        assert!(log.contains("added=1"), "{log}");
-        assert!(render_page("news", &dir, "").contains("خبر"));
+        assert!(log.contains("LOCAL_ONLY_CANCELLED"), "{log}");
+        assert!(fetch_spec(
+            "news",
+            &dir,
+            "action=refresh&feed=https%3A%2F%2Fexample.com%2Ffeed.xml"
+        )
+        .is_empty());
+        let news = render_page("news", &dir, "");
+        assert!(news.contains("الأخبار ملغاة بقرار عبد الله"), "{news}");
+        assert!(!news.contains("add-feed"));
         // المساعد بلا قرارات: بوابة مغلقة، لا جواب مخترع
         // (TEAM12: اتفاق أولًا، ثم بعد القرارات كلها
         // تظهر بوابة الوجهة).
@@ -5322,27 +5008,27 @@ mod tests {
 
     #[test]
     fn sync_export_import_merge_and_private_block() {
+        // بند 40: مزامنة ملغاة — تصدير/استيراد مرفوضان
+        // بلا ملف حزمة ولا دمج، ولو تأكيد وكلمة سر.
         let a = tmpdir("sync-a");
         let b = tmpdir("sync-b");
         write_file(&a, "bookmarks.txt", "موقع\thttps://example.com\t\t1\n");
         let bundle_path = a.join("bundle.txt");
-        let q = format!(
-            "action=export&confirm=1&path={}&passphrase=passphrase-123",
-            url_encode(&bundle_path.to_string_lossy())
-        );
-        assert!(handle_action_body("sync", &a, &q).starts_with("SYNC_EXPORTED"));
-        let bundle = std::fs::read_to_string(&bundle_path).unwrap();
-        assert!(!bundle.contains("example.com"));
-        let q = format!(
-            "action=import&confirm=1&path={}&passphrase=passphrase-123",
-            url_encode(&bundle_path.to_string_lossy())
-        );
-        assert!(handle_action_body("sync", &b, &q).contains("bookmarks=1"));
-        assert!(read_file(&b, "bookmarks.txt").contains("example.com"));
-        assert_eq!(
-            handle_action_body("sync", &b, "action=export&confirm=1&private=1"),
-            "SYNC_PRIVATE_BLOCKED"
-        );
+        for action in ["export", "import", "validate-qr"] {
+            let q = format!(
+                "action={action}&confirm=1&path={}&passphrase=passphrase-123",
+                url_encode(&bundle_path.to_string_lossy())
+            );
+            assert_eq!(
+                handle_action_body("sync", &a, &q),
+                format!("LOCAL_ONLY_CANCELLED page=sync action={action}")
+            );
+        }
+        assert!(!bundle_path.exists());
+        assert!(read_file(&b, "bookmarks.txt").is_empty());
+        let sync = render_page("sync", &a, "");
+        assert!(sync.contains("المزامنة ملغاة بقرار عبد الله"), "{sync}");
+        assert!(!sync.contains("action value=export"));
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);
     }
@@ -5374,23 +5060,19 @@ mod tests {
         std::fs::write(&victim, "VICTIM-ORIGINAL").unwrap();
         let target = dir.join("bundle.txt");
         symlink(&victim, &target).unwrap();
-        assert_eq!(
-            handle_action_body("sync", &dir, &export_q(&target, false)),
-            "SYNC_EXPORT_EXISTS"
-        );
+        // بند 40: تصدير مزامنة ملغى، فالرابط والضحية
+        // كما هما ولو overwrite.
+        for overwrite in [false, true] {
+            assert_eq!(
+                handle_action_body("sync", &dir, &export_q(&target, overwrite)),
+                "LOCAL_ONLY_CANCELLED page=sync action=export"
+            );
+        }
         assert!(std::fs::symlink_metadata(&target)
             .unwrap()
             .file_type()
             .is_symlink());
-        let log = handle_action_body("sync", &dir, &export_q(&target, true));
-        assert!(log.starts_with("SYNC_EXPORTED"), "{log}");
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "VICTIM-ORIGINAL");
-        let meta = std::fs::symlink_metadata(&target).unwrap();
-        assert!(meta.is_file() && !meta.file_type().is_symlink());
-        assert_eq!(mode(&target), 0o600);
-        assert!(std::fs::read_to_string(&target)
-            .unwrap()
-            .starts_with("ONYX-SYNC-1"));
 
         // 2) رابط متدلٍّ: موجود بـlstat فلا استبدال صامت
         // بلا overwrite.
@@ -5398,7 +5080,7 @@ mod tests {
         symlink(outside.join("no-such-victim.txt"), &dangling).unwrap();
         assert_eq!(
             handle_action_body("sync", &dir, &export_q(&dangling, false)),
-            "SYNC_EXPORT_EXISTS"
+            "LOCAL_ONLY_CANCELLED page=sync action=export"
         );
         assert!(std::fs::symlink_metadata(&dangling)
             .unwrap()
@@ -5409,9 +5091,8 @@ mod tests {
         // 3) مجلد أب جديد: يُنشأ 0700 والملف 0600.
         let nested = dir.join("new-parent").join("bundle.txt");
         let log = handle_action_body("sync", &dir, &export_q(&nested, false));
-        assert!(log.starts_with("SYNC_EXPORTED"), "{log}");
-        assert_eq!(mode(&dir.join("new-parent")), 0o700);
-        assert_eq!(mode(&nested), 0o600);
+        assert_eq!(log, "LOCAL_ONLY_CANCELLED page=sync action=export");
+        assert!(!nested.exists());
 
         // 4) مفاتيح: رابطان مزروعان في الوجهة والمؤقت
         // المتوقع القديم معًا؛ الضحيتان سليمتان، الوجهة
@@ -5530,7 +5211,7 @@ mod tests {
             "TRANSLATE_KEY_CLEARED"
         );
         assert!(key_get(&dir, "translate_key").is_empty());
-        // مزامنة: كلمة قصيرة وكتابة فوق موجود (S7-11)
+        // مزامنة ملغاة (بند 40): لا تصدير ولو كلمة قوية/موجود.
         let bundle = dir.join("b.txt");
         std::fs::write(&bundle, "old").unwrap();
         let q = format!(
@@ -5539,13 +5220,16 @@ mod tests {
         );
         assert_eq!(
             handle_action_body("sync", &dir, &q),
-            "SYNC_EXPORT_WEAK_PASSPHRASE"
+            "LOCAL_ONLY_CANCELLED page=sync action=export"
         );
         let q = format!(
             "action=export&confirm=1&path={}&passphrase=passphrase-123",
             url_encode(&bundle.to_string_lossy())
         );
-        assert_eq!(handle_action_body("sync", &dir, &q), "SYNC_EXPORT_EXISTS");
+        assert_eq!(
+            handle_action_body("sync", &dir, &q),
+            "LOCAL_ONLY_CANCELLED page=sync action=export"
+        );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other);
     }
@@ -5646,10 +5330,8 @@ mod tests {
             "https://user:pass@example.com/feed.xml\tbad\nhttps://example.com/feed.xml\tgood\n",
         );
         assert_eq!(load_feeds(&dir).len(), 1);
-        // مزامنة: سر فعل داخلي في السجل وروابط اعتماد في
-        // Playlist لا يدخلان الحزمة ولا يخرجان منها.
-        // طوابع حديثة: سجل 1970 يُقصّ باحتفاظ 90 يومًا
-        // عند استيراد المزامنة (TEAM7-INTEGRATION).
+        // مزامنة ملغاة (بند 40): سر في السجل لا يخرج
+        // بحزمة لأن لا تصدير/استيراد أصلًا.
         write_file(
             &dir,
             "history.txt",
@@ -5658,22 +5340,17 @@ mod tests {
                 now_unix()
             ),
         );
-        write_file(&dir, "bookmarks.txt", "موقع\thttps://example.com\t\t1\n");
         let bundle_path = dir.join("bundle.txt");
         let q = format!(
             "action=export&confirm=1&path={}&passphrase=passphrase-123",
             url_encode(&bundle_path.to_string_lossy())
         );
-        assert!(handle_action_body("sync", &dir, &q).starts_with("SYNC_EXPORTED"));
-        let other = tmpdir("conf3-other");
-        let q = format!(
-            "action=import&confirm=1&path={}&passphrase=passphrase-123",
-            url_encode(&bundle_path.to_string_lossy())
+        assert_eq!(
+            handle_action_body("sync", &dir, &q),
+            "LOCAL_ONLY_CANCELLED page=sync action=export"
         );
-        assert!(handle_action_body("sync", &other, &q).starts_with("SYNC_IMPORTED"));
-        assert!(!read_file(&other, "history.txt").contains("topsecret12"));
-        assert!(!read_file(&other, "playlist.txt").contains("pass"));
-        assert!(read_file(&other, "history.txt").contains("example.com"));
+        assert!(!bundle_path.exists());
+        let other = tmpdir("conf3-other");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other);
     }
@@ -5690,7 +5367,7 @@ mod tests {
             "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"http://127.0.0.1:9/feed.xml\">\
              <link rel=\"alternate\" type=\"application/atom+xml\" href=\"/atom.xml\">",
         );
-        assert!(log.contains("pending=1"), "{log}");
+        assert!(log.contains("LOCAL_ONLY_CANCELLED"), "{log}");
         assert!(!render_page("news", &dir, "").contains("127.0.0.1"));
         write_file(
             &dir,
@@ -5698,11 +5375,10 @@ mod tests {
             "http://192.168.1.1/feed.xml\tplanted\nhttps://example.com/atom.xml\tok\n",
         );
         let log = handle_action("news", &dir, "action=confirm-discovered");
-        assert!(
-            log.contains("added=1") && log.contains("rejected=1"),
-            "{log}"
+        assert_eq!(
+            log,
+            "LOCAL_ONLY_CANCELLED page=news action=confirm-discovered"
         );
-        assert_eq!(load_feeds(&dir).len(), 1);
         let log = ingest(
             "playlist-detect",
             &dir,
@@ -5743,39 +5419,26 @@ mod tests {
             "news-feeds.txt",
             "http://10.0.0.5/feed.xml\tbad\nhttps://example.com/feed.xml\tgood\n",
         );
+        // مزامنة ملغاة: لا حزمة ولا استيراد ولا QR،
+        // والأسرار المزروعة لا تغادر ولا تُعرض.
         let bundle_path = dir.join("bundle.txt");
         let q = format!(
             "action=export&confirm=1&path={}&passphrase=passphrase-123",
             url_encode(&bundle_path.to_string_lossy())
         );
-        let log = handle_action_body("sync", &dir, &q);
-        assert!(log.starts_with("SYNC_EXPORTED"), "{log}");
-        assert!(!log.contains("passphrase-123"));
-        let other = tmpdir("c6s7-other");
-        let q = format!(
-            "action=import&confirm=1&path={}&passphrase=passphrase-123",
-            url_encode(&bundle_path.to_string_lossy())
+        assert_eq!(
+            handle_action_body("sync", &dir, &q),
+            "LOCAL_ONLY_CANCELLED page=sync action=export"
         );
-        let log = handle_action_body("sync", &other, &q);
-        assert!(log.starts_with("SYNC_IMPORTED"), "{log}");
-        let history = read_file(&other, "history.txt");
-        assert!(history.contains("example.com/a?x=1"), "{history}");
-        assert!(!history.contains("secret") && !history.contains("topsecret12"));
-        let bookmarks = read_file(&other, "bookmarks.txt");
-        assert!(bookmarks.contains("example.com/b?y=2"), "{bookmarks}");
-        assert!(!bookmarks.contains("secret"));
-        let playlist = read_file(&other, "playlist.txt");
-        assert!(!playlist.contains("127.0.0.1") && playlist.contains("a.mp3"));
-        let feeds = read_file(&other, "news-feeds.txt");
-        assert!(!feeds.contains("10.0.0.5") && feeds.contains("example.com/feed.xml"));
-        // تحقق QR بمسار ملف: بذرة لا تظهر في سجل/صفحة.
-        let not_after = now_unix() + 600;
+        assert!(!bundle_path.exists());
+        let other = tmpdir("c6s7-other");
         let seed = "cd".repeat(32);
         let qr_path = dir.join("qr.json");
         std::fs::write(
             &qr_path,
             format!(
-                "{{\"version\":\"2\",\"sync_code_hex\":\"{seed}\",\"not_after\":\"{not_after}\"}}"
+                "{{\"version\":\"2\",\"sync_code_hex\":\"{seed}\",\"not_after\":\"{}\"}}",
+                now_unix() + 600
             ),
         )
         .unwrap();
@@ -5783,9 +5446,10 @@ mod tests {
             "action=validate-qr&path={}",
             url_encode(&qr_path.to_string_lossy())
         );
-        let log = handle_action("sync", &dir, &q);
-        assert!(log.contains("result=valid"), "{log}");
-        assert!(!log.contains(&seed));
+        assert_eq!(
+            handle_action("sync", &dir, &q),
+            "LOCAL_ONLY_CANCELLED page=sync action=validate-qr"
+        );
         assert!(!render_page("sync", &dir, "").contains(&seed));
         // تفضيلات قراءة قديمة تُقرأ، والجديدة بمفتاح الأصل.
         write_file(&dir, "stage7.txt", "reader_font=22\n");
@@ -5856,13 +5520,11 @@ mod tests {
         let html = render_page("leo", &dir, "");
         assert_eq!(html.matches("method=post").count(), 1, "{html}");
         assert!(html.contains("<form method=post action=\"onyx://leo\">"));
+        // بند 40: صفحة مزامنة ملغاة — لا نماذج تصدير/
+        // استيراد/أنواع، حذف محلي قديم وحده GET بلا سر.
         let html = render_page("sync", &dir, "");
-        assert_eq!(html.matches("method=post").count(), 2, "{html}");
-        // SOAKR-08 + TEAM12: نماذج GET بلا سر: تفعيل
-        // خدمة، «كل شيء»، أنواع المزامنة الأحد عشر،
-        // Reset، وتحقق QR؛ أي نموذج GET يحمل حقل سر
-        // (passphrase/key) فشل أمني (الحلقة أدناه).
-        assert_eq!(html.matches("method=get").count(), 15, "{html}");
+        assert_eq!(html.matches("method=post").count(), 0, "{html}");
+        assert!(html.contains("المزامنة ملغاة بقرار عبد الله"), "{html}");
         for form in html.split("<form").skip(1) {
             if form.contains("method=get") {
                 let body = form.split("</form>").next().unwrap_or("");
@@ -5959,7 +5621,7 @@ mod tests {
                     "action=export&confirm=1&path={bundle_q}&passphrase=passphrase-123&private=1"
                 )
             ),
-            "SYNC_PRIVATE_BLOCKED"
+            "LOCAL_ONLY_CANCELLED page=sync action=export"
         );
         assert!(!bundle.exists());
         // الجسم وحده ينفذ الضبط والتصدير، بلا سر في
@@ -5980,14 +5642,15 @@ mod tests {
         assert_eq!(log, "TRANSLATE_CONFIG_SAVED");
         assert_eq!(key_get(&dir, "translate_key"), "tr-secret-1");
         assert!(!render_page("translate", &dir, "").contains("tr-secret-1"));
+        // جسم POST أيضًا لا يصدّر مزامنة ملغاة.
         let log = handle_action_body(
             "sync",
             &dir,
             &format!("action=export&confirm=1&path={bundle_q}&passphrase=passphrase-123"),
         );
-        assert!(log.starts_with("SYNC_EXPORTED"), "{log}");
+        assert_eq!(log, "LOCAL_ONLY_CANCELLED page=sync action=export");
         assert!(!log.contains("passphrase-123"));
-        assert!(bundle.exists());
+        assert!(!bundle.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6075,96 +5738,34 @@ mod tests {
 
     #[test]
     fn team7_secfix_sync_import_symlink_rejected_and_v1_rewritten() {
-        #[cfg(unix)]
-        use std::os::unix::fs::symlink;
-        #[cfg(windows)]
-        use std::os::windows::fs::symlink_file as symlink;
+        // بند 40: مزامنة ملغاة — حزمة/رابط/V1 كلها لا
+        // تُستورد ولا تُدمج ولا يُعاد ختمها، والملفات
+        // كما هي.
         let dir = tmpdir("team7-sync-safe");
         let other = tmpdir("team7-sync-safe-other");
-        // حزمة شرعية في ملف عادي، ورابط مزروع يشير إليها:
-        // الاستيراد عبر الرابط مرفوض ولا دمج.
         write_file(&dir, "bookmarks.txt", "عنوان\thttps://example.com\t\t1\n");
         let bundle_path = dir.join("bundle.txt");
-        let log = handle_action_body(
-            "sync",
-            &dir,
-            &format!(
-                "action=export&confirm=1&path={}&passphrase=passphrase-123",
-                url_encode(&bundle_path.to_string_lossy())
-            ),
-        );
-        assert!(log.starts_with("SYNC_EXPORTED"), "{log}");
-        let link = dir.join("bundle-link.txt");
-        // إنشاء symlink على Windows يحتاج صلاحية/وضع مطور؛
-        // غيابها يتخطى قسم الرابط فقط (قسم V1 أدناه يعمل
-        // دائمًا)، أما على Unix ففشل الإنشاء فشل اختبار.
-        let link_created = symlink(&bundle_path, &link).is_ok();
-        assert!(link_created || cfg!(windows), "symlink creation failed");
-        if link_created {
-            let log = handle_action_body(
-                "sync",
-                &other,
-                &format!(
-                    "action=import&confirm=1&path={}&passphrase=passphrase-123",
-                    url_encode(&link.to_string_lossy())
-                ),
-            );
-            assert_eq!(log, "SYNC_IMPORT_READ_FAILED");
-            assert!(!read_file(&other, "bookmarks.txt").contains("example.com"));
-            // QR عبر رابط مرفوض كذلك ولو هدفه صالح الشكل.
-            let qr = dir.join("qr.json");
-            std::fs::write(&qr, "{}").unwrap();
-            let qr_link = dir.join("qr-link.json");
-            symlink(&qr, &qr_link).unwrap();
+        std::fs::write(&bundle_path, "ONYX-SYNC-1\nplanted\n").unwrap();
+        for action in ["export", "import", "validate-qr"] {
             assert_eq!(
-                handle_action(
+                handle_action_body(
                     "sync",
-                    &dir,
+                    &other,
                     &format!(
-                        "action=validate-qr&path={}",
-                        url_encode(&qr_link.to_string_lossy())
-                    )
+                        "action={action}&confirm=1&path={}&passphrase=passphrase-123",
+                        url_encode(&bundle_path.to_string_lossy())
+                    ),
                 ),
-                "SYNC_QR_READ_FAILED"
+                format!("LOCAL_ONLY_CANCELLED page=sync action={action}")
             );
         }
-        // حزمة V1 قديمة: تُدمج ثم يُعاد ختم ملفها V2 فورًا.
-        let payload = build_sync_payload(&[("bookmarks", "قديم\thttps://old.example\t\t1\n")]);
-        let sealed_v1 =
-            crate::vault::encrypt_legacy_v1_for_test("passphrase-123", payload.as_bytes(), 1000)
-                .unwrap();
-        let v1_path = dir.join("bundle-v1.txt");
-        std::fs::write(&v1_path, format!("ONYX-SYNC-1\n{sealed_v1}\n")).unwrap();
-        let log = handle_action_body(
-            "sync",
-            &other,
-            &format!(
-                "action=import&confirm=1&path={}&passphrase=passphrase-123",
-                url_encode(&v1_path.to_string_lossy())
-            ),
+        assert_eq!(
+            std::fs::read_to_string(&bundle_path).unwrap(),
+            "ONYX-SYNC-1\nplanted\n"
         );
-        assert!(log.contains("SYNC_IMPORTED"), "{log}");
-        assert!(log.contains("upgraded=1"), "{log}");
-        assert!(read_file(&other, "bookmarks.txt").contains("old.example"));
-        let rewritten = std::fs::read_to_string(&v1_path).unwrap();
-        assert!(rewritten.contains("ONYX-VAULT-2"), "{rewritten}");
-        assert!(!rewritten.contains("ONYX-VAULT-1"), "{rewritten}");
-        assert!(!crate::stage7_core::sync_bundle_needs_upgrade(&rewritten));
-        // والمُعاد ختمها تُستورد ثانية بنفس كلمة السر.
-        let third = tmpdir("team7-sync-safe-third");
-        let log = handle_action_body(
-            "sync",
-            &third,
-            &format!(
-                "action=import&confirm=1&path={}&passphrase=passphrase-123",
-                url_encode(&v1_path.to_string_lossy())
-            ),
-        );
-        assert!(log.contains("SYNC_IMPORTED"), "{log}");
-        assert!(!log.contains("upgraded="), "{log}");
+        assert!(!read_file(&other, "bookmarks.txt").contains("example.com"));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other);
-        let _ = std::fs::remove_dir_all(&third);
     }
     #[test]
     fn team9_host_surfaces_page_gates_and_resolve() {

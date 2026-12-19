@@ -56,7 +56,7 @@ check("theme before Show", popup.index("ApplyOnyxTheme(window);") < popup.index(
 check("row color fg", "SetEnabledTextColors(fg)" in popup)
 check("gold count/site", popup.count("color::kAccent") >= 3)
 check("fingerprint row", "حماية البصمة" in popup)
-check("panel 360 wide", "CefSize(360, height)" in popup)
+check("panel 380 wide (TEAM18 image)", "CefSize(380, height)" in popup)
 
 print(f"{'ALL PASS' if not fails else 'FAILURES: ' + ', '.join(fails)}")
 sys.exit(1 if fails else 0)

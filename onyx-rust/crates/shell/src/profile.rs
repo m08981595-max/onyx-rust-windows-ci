@@ -695,7 +695,16 @@ mod tests {
         assert_eq!(SearchEngine::Onyx.search_url("x"), "onyx://search?q=x");
         for e in SearchEngine::ALL {
             assert!(!e.search_url("x").contains("brave.com"), "{e:?}");
+            // بند 39: لا قالب اقتراحات لأي محرك مختار؛
+            // رابط البحث وحده ويُستعمل بعد Enter فقط.
+            assert!(!e.search_url("x").contains("suggest"), "{e:?}");
         }
+        // المحرك المختار وحده يحمل الاستعلام.
+        assert!(SearchEngine::DuckDuckGo
+            .search_url("q")
+            .contains("duckduckgo.com"));
+        assert!(!SearchEngine::DuckDuckGo.search_url("q").contains("google"));
+        assert!(!SearchEngine::Google.search_url("q").contains("duckduckgo"));
         assert_eq!(SearchEngine::from_id("brave"), SearchEngine::Onyx);
         assert_eq!(SearchEngine::from_id("nope"), SearchEngine::Onyx);
     }

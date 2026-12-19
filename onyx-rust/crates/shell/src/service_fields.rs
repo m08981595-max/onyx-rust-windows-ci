@@ -6,12 +6,6 @@
 //! الصفحة. لا تعديل في `crates/services` هنا.
 //!
 //! المفاتيح وافتراضياتها كما الأصل حيث وجدت:
-//! - بحث: `brave.enable_search_suggestions_by_default`
-//!   (local state، مسجل false، ويُضبط عند أول تشغيل
-//!   فقط بحسب البلد) و`search.suggest_enabled`
-//!   (بروفايل، مسجل false؛ غياب قيمة المستخدم يعني
-//!   الافتراضي الذي يرفعه علم أول تشغيل لبلد مستهدف،
-//!   وقيمة صريحة `0`/`1` اختيار مستخدم يعلو عليه).
 //! - ترجمة: ميزة `BraveEnableAutoTranslate` معطلة
 //!   افتراضيًا؛ تجاوزها هنا مفتاح
 //!   `feature.BraveEnableAutoTranslate` بسطح flags
@@ -39,14 +33,11 @@
 use std::path::Path;
 
 use onyx_rust_services::account::AccountService;
-use onyx_rust_services::search::SearchService;
 use onyx_rust_services::talk::TalkService;
 use onyx_rust_services::translate::{LangPref, TranslateService};
 
 use crate::stage7_core::{esc_field, unesc_field};
 
-pub const SEARCH_SUGGESTIONS_BY_DEFAULT_KEY: &str = "brave.enable_search_suggestions_by_default";
-pub const SEARCH_SUGGEST_ENABLED_KEY: &str = "search.suggest_enabled";
 pub const AUTO_TRANSLATE_FEATURE_KEY: &str = "feature.BraveEnableAutoTranslate";
 pub const TRANSLATE_AUTO_KEY: &str = "translate_auto_translate";
 pub const ACCOUNT_FEATURE_KEY: &str = "feature.BraveAccount";
@@ -67,14 +58,6 @@ pub fn config_get(dir: &Path, key: &str) -> String {
         }
     }
     String::new()
-}
-
-/// هل المفتاح حاضر أصلًا (ولو بقيمة `0`)؟ يفرق
-/// «لم يُهيأ أول تشغيل بعد» عن «هُيئ وجوابه لا».
-pub fn config_has(dir: &Path, key: &str) -> bool {
-    let text = std::fs::read_to_string(dir.join("stage7.txt")).unwrap_or_default();
-    text.lines()
-        .any(|line| line.split_once('=').is_some_and(|(k, _)| k == key))
 }
 
 /// كتابة مفتاح واحد ذريًا مع حفظ بقية الأسطر،
@@ -100,71 +83,6 @@ fn config_bool(dir: &Path, key: &str, default: bool) -> bool {
         "1" => true,
         "0" => false,
         _ => default,
-    }
-}
-
-/// نموذج بحث محملًا بحقلي TEAM14 من البروفايل:
-/// علم أول تشغيل يرفع الافتراضي أولًا
-/// (`update_default_search_suggestions_prefs`)،
-/// ثم اختيار المستخدم الصريح إن وجد يعلو عليه.
-pub fn search_from_dir(dir: &Path) -> SearchService {
-    let mut search = SearchService::new();
-    search.enable_search_suggestions_by_default =
-        config_bool(dir, SEARCH_SUGGESTIONS_BY_DEFAULT_KEY, false);
-    search.update_default_search_suggestions_prefs();
-    match config_get(dir, SEARCH_SUGGEST_ENABLED_KEY).as_str() {
-        "1" => search.suggestions_enabled = true,
-        "0" => search.suggestions_enabled = false,
-        _ => {}
-    }
-    search
-}
-
-/// هل هُيئت اقتراحات أول تشغيل لهذا البروفايل؟
-pub fn search_first_run_prepared(dir: &Path) -> bool {
-    config_has(dir, SEARCH_SUGGESTIONS_BY_DEFAULT_KEY)
-}
-
-/// نتيجة تهيئة أول تشغيل واحدة.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SearchFirstRunOutcome {
-    /// هُيئ الآن؛ قيمة علم الافتراضي بعد البلد.
-    Prepared { suggestions_by_default: bool },
-    /// هُيئ سابقًا: `PrepareSearchSuggestionsConfig`
-    /// بغير أول تشغيل لا يمس شيئًا.
-    AlreadyPrepared,
-    /// رمز بلد ليس حرفين لاتينيين؛ لا كتابة.
-    InvalidCountry,
-}
-
-/// تهيئة اقتراحات البحث عند أول تشغيل ببلد
-/// المضيف/المستخدم الصريح: دالتا الخدمة حرفيًا،
-/// وحفظ علم local state وحده (اختيار مستخدم صريح
-/// قائم لا يُمس). إعادة النداء لا تعيد التهيئة.
-pub fn prepare_search_first_run(dir: &Path, country_code: &str) -> SearchFirstRunOutcome {
-    let country = country_code.trim().to_ascii_uppercase();
-    if country.len() != 2 || !country.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-        return SearchFirstRunOutcome::InvalidCountry;
-    }
-    if search_first_run_prepared(dir) {
-        let mut search = search_from_dir(dir);
-        search.prepare_search_suggestions_config(false, &country);
-        return SearchFirstRunOutcome::AlreadyPrepared;
-    }
-    let mut search = SearchService::new();
-    search.prepare_search_suggestions_config(true, &country);
-    search.update_default_search_suggestions_prefs();
-    config_set(
-        dir,
-        SEARCH_SUGGESTIONS_BY_DEFAULT_KEY,
-        if search.enable_search_suggestions_by_default {
-            "1"
-        } else {
-            "0"
-        },
-    );
-    SearchFirstRunOutcome::Prepared {
-        suggestions_by_default: search.enable_search_suggestions_by_default,
     }
 }
 
@@ -230,55 +148,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn team15_search_first_run_country_and_explicit_choice() {
-        let dir = tmpdir("search-first-run");
-        // بلا تهيئة: افتراضي الأصل مطفأ.
-        let search = search_from_dir(&dir);
-        assert!(!search.enable_search_suggestions_by_default);
-        assert!(!search.suggestions_enabled);
-        assert!(!search_first_run_prepared(&dir));
-        // بلد فاسد لا يكتب ولا يهيئ.
-        assert_eq!(
-            prepare_search_first_run(&dir, "DEU"),
-            SearchFirstRunOutcome::InvalidCountry
-        );
-        assert!(!search_first_run_prepared(&dir));
-        // بلد مستهدف عند أول تشغيل يرفع الافتراضي.
-        assert_eq!(
-            prepare_search_first_run(&dir, "de"),
-            SearchFirstRunOutcome::Prepared {
-                suggestions_by_default: true
-            }
-        );
-        assert!(search_from_dir(&dir).suggestions_enabled);
-        // إعادة تهيئة ببلد آخر لا تمس العلم.
-        assert_eq!(
-            prepare_search_first_run(&dir, "EG"),
-            SearchFirstRunOutcome::AlreadyPrepared
-        );
-        assert!(search_from_dir(&dir).enable_search_suggestions_by_default);
-        // اختيار مستخدم صريح يعلو على الافتراضي.
-        config_set(&dir, SEARCH_SUGGEST_ENABLED_KEY, "0");
-        let search = search_from_dir(&dir);
-        assert!(search.enable_search_suggestions_by_default);
-        assert!(!search.suggestions_enabled);
-        let _ = std::fs::remove_dir_all(&dir);
-
-        // بلد غير مستهدف: علم محفوظ 0 واقتراحات مطفأة،
-        // والحضور نفسه علامة أن أول تشغيل هُيئ.
-        let dir = tmpdir("search-first-run-eg");
-        assert_eq!(
-            prepare_search_first_run(&dir, "EG"),
-            SearchFirstRunOutcome::Prepared {
-                suggestions_by_default: false
-            }
-        );
-        assert!(search_first_run_prepared(&dir));
-        assert!(!search_from_dir(&dir).suggestions_enabled);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

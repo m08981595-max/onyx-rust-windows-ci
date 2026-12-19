@@ -1295,19 +1295,36 @@ pub fn fetch_boundary(profile_dir: &Path, kind_label: &str) -> BoundaryOutcome {
             vec![("kind", kind.label().to_string())],
         );
     };
-    // وجهة ممنوعة/فاسدة تُرفض صراحة حتى بلا مرآة
-    // (كانت تُخفى خلف بوابة خدمة عامة).
-    if let Err(reason) = crate::gates::validate_update_endpoint(&endpoint) {
-        return boundary(
-            "rejected",
-            CapabilityGate::BlockedByDecision,
-            reason,
-            defect,
-            vec![("kind", kind.label().to_string())],
-        );
-    }
-    // مانيفست كل نوع بمسار ثابت تحت الوجهة المضبوطة.
-    let manifest_url = format!("{}/{}.json", endpoint.trim_end_matches('/'), kind.label());
+    // محلي فقط (بند 40): مرآة محلية تعمل وحدها ولا
+    // تُحبس بوجهة خارجية قديمة مزروعة في البروفايل،
+    // لكن وجهة Brave/فاسدة تُرفض حتى مع مرآة (TEAM10)؛
+    // وبلا مرآة، وجهة ممنوعة/خارجية/فاسدة تُرفض صراحة.
+    let manifest_url = if mirror.is_some() {
+        if let Err(reason) = crate::gates::validate_update_endpoint(&endpoint) {
+            if reason != "update-endpoint-external-disabled-local-only" {
+                return boundary(
+                    "rejected",
+                    CapabilityGate::BlockedByDecision,
+                    reason,
+                    defect,
+                    vec![("kind", kind.label().to_string())],
+                );
+            }
+        }
+        format!("http://localhost/{}.json", kind.label())
+    } else {
+        if let Err(reason) = crate::gates::validate_update_endpoint(&endpoint) {
+            return boundary(
+                "rejected",
+                CapabilityGate::BlockedByDecision,
+                reason,
+                defect,
+                vec![("kind", kind.label().to_string())],
+            );
+        }
+        // مانيفست كل نوع بمسار ثابت تحت الوجهة المحلية.
+        format!("{}/{}.json", endpoint.trim_end_matches('/'), kind.label())
+    };
     let settings = gate_settings(profile_dir);
     let (outcome, source, installed_defect) = if let Some(mirror) = mirror {
         let mut transport = crate::gates::LocalDirTransport {
@@ -2002,19 +2019,18 @@ mod tests {
     fn team12_fetch_https_gate_brave_rejected_loopback_installs() {
         use std::io::{Read as _, Write as _};
         let dir = temp_dir("team12-fetch");
-        // HTTPS بلا مرآة: بوابة نقل صريحة لا خدمة مدّعاة.
+        // خارجي بلا مرآة: مقفول محليًا فقط (بند 40).
         std::fs::write(
             dir.join("profile.txt"),
             "onyx.gates.update_endpoint=https://updates.onyx.example\n",
         )
         .unwrap();
         let out = fetch_boundary(&dir, "extension-blocklist");
-        assert_eq!(out.gate, CapabilityGate::NeedsOwnService);
-        assert_eq!(out.reason, "https-update-transport-not-implemented");
-        assert_eq!(out.defect, "defect-https-update-transport-missing");
+        assert_eq!(out.gate, CapabilityGate::BlockedByDecision);
+        assert_eq!(out.reason, "update-endpoint-external-disabled-local-only");
         let report = host_gate_report(&dir);
         assert!(
-            report.contains("extension-lists-components-fetch\tNeedsOwnService\thttps-update-transport-not-implemented"),
+            report.contains("extension-lists-components-fetch\tBlockedByDecision\tupdate-endpoint-external-disabled-local-only"),
             "{report}"
         );
         // وجهة Brave بلا مرآة: رفض صريح لا بوابة عامة.

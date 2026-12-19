@@ -296,7 +296,7 @@ static std::string SettingsHtml() {
       "nav .sep{border-top:1px solid #262626;margin:14px 10px}"
       "main{flex:1;min-width:0;max-width:680px;padding:28px 24px 60px}"
       "h1{font-size:22px;font-weight:600;margin:0 0 16px}"
-      "h1 .gold{color:#ffcc00}"
+      "h1 .gold{color:#ffcc00;font-size:13px;vertical-align:2px}"
       "h2{font-size:15px;font-weight:600;margin:30px 0 10px;display:flex;align-items:center;gap:10px}"
       "h2:after{content:'';flex:1;height:1px;background:linear-gradient(to left,rgba(255,204,0,.45),transparent)}"
       ".row{display:flex;justify-content:space-between;align-items:center;gap:16px;"
@@ -335,7 +335,7 @@ static std::string SettingsHtml() {
       ".choices{justify-content:flex-start}}"
       "</style></head><body><div class=layout><nav>"
       "<div class=brandline style='font-weight:800;font-size:20px;padding:0 12px 18px'>"
-      "<span style='color:#ffcc00'>◆</span> ONYX <span class=badge>RUST</span></div>";
+      "<span style='color:#ffcc00;font-size:13px'>◆</span> ONYX <span class=badge>RUST</span></div>";
   struct Sec { const char* id; const char* ar; const char* en; };
   static const Sec kSecs[] = {
       {"appearance", "المظهر", "Appearance"}, {"search", "محرك البحث", "Search"},
