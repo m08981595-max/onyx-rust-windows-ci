@@ -230,7 +230,7 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
   // (show_together + سياسة التعطيل)؛ خاصة بلا ودجت.
   // السجل عند تغير القرار وحده حتى لا يفيض كل رسم.
   {
-    bool talk_visible = !private_window &&
+    bool talk_visible = false && !private_window &&
                         onyx_talk_ntp_visible(g_profile_dir.c_str()) == 1;
     static int last_talk_visible = -1;
     if (static_cast<int>(talk_visible) != last_talk_visible) {
@@ -245,7 +245,7 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
            "<a href=\"onyx://talk\">" +
            L("مكالمات Talk", "ONYX Talk") + "</a></div>";
   }
-  if (g_profile.show_stats) {
+  if (false && g_profile.show_stats) {
     long long total = g_profile.ads_blocked;
     long long secs = total * 50 / 1000;
     // TEAM13: درع ذهبي عند بداية بطاقة الإحصاء كما
