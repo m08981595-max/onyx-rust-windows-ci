@@ -104,7 +104,10 @@ $dll = Join-Path $OutputDir 'onyx-rust.dll'
 # CEF_API_VERSION_LAST matches the wrapper built with USE_SANDBOX=ON
 # and the bootstrap contract (see cef_variables.cmake).
 Invoke-Checked 'cl stage7_host.cc -> onyx-rust.dll' {
-    cl.exe /nologo /std:c++20 /O2 /MD /EHsc /DNDEBUG /DWRAPPING_CEF_SHARED `
+    # /utf-8: host source carries Arabic UTF-8 comments/strings;
+    # MSVC's default codepage would mangle/reject them. /bigobj:
+    # 18k-line host TU.
+    cl.exe /nologo /std:c++20 /O2 /MD /EHsc /utf-8 /bigobj /DNDEBUG /DWRAPPING_CEF_SHARED `
         /DCEF_API_VERSION=CEF_API_VERSION_LAST /DUNICODE /D_UNICODE `
         "/I$CefDir" "/I$hostDir" `
         (Join-Path $hostDir 'stage7_host.cc') `
