@@ -7,12 +7,20 @@ name: ONYX RUST Windows tests
 #                         member yet) + windows/*.ps1 scripts
 #   onyx-rust/win-host/   only if the Windows host lands outside crates/;
 #                         detected and tested/built separately then.
-# Proof order: tests -> release build -> installer -> PowerShell WhatIf
-# -> real installer package + REAL per-user install/run/uninstall on
+# Proof order: tests -> release build -> chrome UI SOURCE gate
+# (chrome_ui_html.h hash/markers/host include) -> installer ->
+# PowerShell WhatIf -> real installer package -> chrome UI PACKAGE
+# gate (Abdullah's UI markers must be inside onyx-rust.exe AND
+# OnyxRustSetup.exe, install path = confirmed default on C; this
+# step FAILS the job while the Windows build is still the temporary
+# egui shell - TEAM29) -> REAL per-user install/run/uninstall on
 # this runner (test-windows.ps1 -PackageSmoke -RealInstall, with
-# Brave/Chrome sentinels) -> win-host --self-test -> artifacts
-# (binaries + installer) -> clippy/fmt (strict, last, so a lint
-# failure never hides test/build evidence or the binaries).
+# Brave/Chrome sentinels) -> explicit install + top-bar screenshot
+# + uninstall of the packaged setup -> win-host --self-test ->
+# artifacts (binaries + installer + screenshot) -> clippy/fmt
+# (strict, last). Evidence steps after the package gate run with
+# if: always() so a red gate still produces install/screenshot
+# proof; the job stays red until the UI is really in the package.
 # Every run step records its seconds + exit code in the step summary.
 
 on:
@@ -121,6 +129,33 @@ jobs:
             }
           }
 
+      - name: Build CEF host payload (stage7 + Abdullah UI, official CEF Windows)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "build-windows-cef.ps1 CEF payload" {
+            $cefOut = Join-Path (Get-Location) "cef-payload"
+            $result = & pwsh -NoProfile -File crates\shell\cef-host\build-windows-cef.ps1 -OutputDir $cefOut
+            if ($LASTEXITCODE -ne 0) { throw "build-windows-cef.ps1 failed" }
+            foreach ($required in @('onyx-rust.exe','onyx-rust.dll','libcef.dll','chrome_elf.dll','resources.pak','icudtl.dat','locales\ar.pak')) {
+              if (-not (Test-Path (Join-Path $cefOut $required))) { throw "CEF payload missing $required" }
+            }
+            $files = Get-ChildItem $cefOut -Recurse -File
+            $total = ($files | Measure-Object Length -Sum).Sum
+            Add-SummaryNote "CEF payload: $($files.Count) files, $total bytes (onyx-rust.exe=bootstrap sandbox, onyx-rust.dll=stage7 host + Abdullah UI, CEF 158.0.7 windows64 minimal)"
+            Add-SummaryNote "CEF payload dll: onyx-rust.dll $((Get-Item (Join-Path $cefOut 'onyx-rust.dll')).Length) bytes; libcef.dll $((Get-Item (Join-Path $cefOut 'libcef.dll')).Length) bytes"
+          }
+
+      - name: Chrome UI source gate (chrome_ui_html.h = Abdullah UI)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "chrome UI source gate" {
+            python --version
+            if ($LASTEXITCODE -ne 0) { throw "python not found on runner; chrome UI gate cannot run" }
+            python ci/check_chrome_ui_gate.py --source crates/shell/cef-host/chrome_ui_html.h --host crates/shell/cef-host/stage7_host.cc
+            if ($LASTEXITCODE -ne 0) { throw "chrome UI source gate FAILED (see above)" }
+            Add-SummaryNote "chrome UI source: chrome_ui_html.h present, embedded HTML hash matches pinned sha256, stage7_host.cc includes and uses it"
+          }
+
       - name: Cargo build release (standalone win-host, only if outside crates/)
         run: |
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
@@ -185,7 +220,15 @@ jobs:
               if ($m) { $version = $m.Matches[0].Groups[1].Value }
               if ($version -match '^\d+\.\d+\.\d+$') { $version = "$version.0" }
               $outDir = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer"
-              $result = & pwsh -NoProfile -File installer\windows\build-windows.ps1 -BrowserBuildDir target\release -Version $version -OutputDir $outDir -Force
+              # Waiver ONLY so install/screenshot evidence is produced
+              # while the UI is missing; the package gate step below
+              # still fails the job and the manifest says doNotShip.
+              python ci/check_chrome_ui_gate.py --binary cef-payload/onyx-rust.dll
+              $waive = ($LASTEXITCODE -ne 0)
+              if ($waive) { Add-SummaryNote "chrome UI missing from onyx-rust.dll: packaging with -AllowMissingChromeUi for EVIDENCE ONLY (doNotShip, gate below will fail)" }
+              $buildArgs = @('-NoProfile', '-File', 'installer\windows\build-windows.ps1', '-BrowserBuildDir', 'cef-payload', '-Version', $version, '-OutputDir', $outDir, '-Force')
+              if ($waive) { $buildArgs += '-AllowMissingChromeUi' }
+              $result = & pwsh @buildArgs
               if ($LASTEXITCODE -ne 0) { throw "build-windows.ps1 failed" }
               $setup = Join-Path $outDir "OnyxRust-$version-stable\OnyxRustSetup.exe"
               if (-not (Test-Path $setup)) { throw "OnyxRustSetup.exe missing after package build: $setup" }
@@ -195,19 +238,88 @@ jobs:
             }
           } else { Add-SummaryNote "installer build-windows.ps1: ABSENT" }
 
+      - name: Chrome UI PACKAGE gate (Abdullah UI inside exe + setup, default C path)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "chrome UI package gate" {
+            $version = "0.1.0.0"
+            $m = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
+            if ($m) { $version = $m.Matches[0].Groups[1].Value }
+            if ($version -match '^\d+\.\d+\.\d+$') { $version = "$version.0" }
+            $setup = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\OnyxRust-$version-stable\OnyxRustSetup.exe"
+            $installedExe = Join-Path $env:LOCALAPPDATA 'ONYX\ONYX-RUST\Application\onyx-rust.exe'
+            $gateOut = python ci/check_chrome_ui_gate.py --source crates/shell/cef-host/chrome_ui_html.h --host crates/shell/cef-host/stage7_host.cc --binary cef-payload/onyx-rust.dll --package $setup --require-c-path $installedExe 2>&1 | Out-String
+            Write-Host $gateOut
+            $gateRc = $LASTEXITCODE
+            $gateFile = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\chrome-ui-gate.txt"
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $gateFile) | Out-Null
+            $gateOut | Out-File -FilePath $gateFile -Encoding utf8
+            if ($gateRc -ne 0) {
+              Add-SummaryNote "chrome UI PACKAGE GATE: FAILED - Abdullah UI (chrome_ui_html.h content) is NOT in the Windows package. Evidence steps still run; job is red until the CEF host build ships."
+              throw "chrome UI package gate FAILED (exit $gateRc); see chrome-ui-gate.txt in installer artifact"
+            }
+            Add-SummaryNote "chrome UI PACKAGE GATE: PASSED (markers in onyx-rust.dll + OnyxRustSetup.exe, default C install path)"
+          }
+
       - name: Installer REAL install/run/uninstall on runner (test-windows.ps1)
+        if: always()
         run: |
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           if (Test-Path "installer\windows\test-windows.ps1") {
             Invoke-Timed "installer test-windows.ps1 -PackageSmoke -RealInstall" {
-              & pwsh -NoProfile -File installer\windows\test-windows.ps1 -PackageSmoke -RealInstall -BrowserBuildDir target\release
+              & pwsh -NoProfile -File installer\windows\test-windows.ps1 -PackageSmoke -RealInstall -BrowserBuildDir cef-payload -AllowMissingChromeUi
               if ($LASTEXITCODE -ne 0) { throw "test-windows.ps1 -PackageSmoke -RealInstall failed" }
               Add-SummaryNote "installer real install: per-user install + shortcuts/icon/registry + browser --version + win-host --self-test + clean uninstall (data preserved, Brave/Chrome sentinels untouched) + delete-profile uninstall: PASSED on runner"
             }
           } else { Add-SummaryNote "installer test-windows.ps1: ABSENT" }
 
-      - name: win-host --self-test (only if present; absence is reported)
+      - name: Packaged setup install + top-bar screenshot + uninstall (default C path)
+        if: always()
         run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "packaged install/screenshot/uninstall" {
+            $version = "0.1.0.0"
+            $m = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
+            if ($m) { $version = $m.Matches[0].Groups[1].Value }
+            if ($version -match '^\d+\.\d+\.\d+$') { $version = "$version.0" }
+            $setup = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\OnyxRust-$version-stable\OnyxRustSetup.exe"
+            if (-not (Test-Path $setup)) { throw "packaged OnyxRustSetup.exe missing, cannot install/screenshot: $setup" }
+            $onyxRoot = Join-Path $env:LOCALAPPDATA 'ONYX\ONYX-RUST'
+            $installedExe = Join-Path $onyxRoot 'Application\onyx-rust.exe'
+            if ($installedExe -notmatch '^C:[\\]Users[\\][^\\]+[\\]AppData[\\]Local[\\]ONYX[\\]ONYX-RUST[\\]Application[\\]onyx-rust\.exe$') {
+              throw "install path is not the confirmed default on C: $installedExe"
+            }
+            if (Test-Path (Join-Path $onyxRoot 'Application')) { throw "ONYX RUST already installed at $onyxRoot; refusing to clobber" }
+            $shotDir = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-screenshot"
+            try {
+              & $setup --silent
+              if ($LASTEXITCODE -ne 0) { throw "packaged setup --silent install failed (exit $LASTEXITCODE)" }
+              if (-not (Test-Path $installedExe)) { throw "installed exe missing at default C path: $installedExe" }
+              $unKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ONYX RUST'
+              $props = Get-ItemProperty $unKey
+              if ($props.InstallLocation -ne $onyxRoot) { throw "registry InstallLocation '$($props.InstallLocation)' != '$onyxRoot'" }
+              Add-SummaryNote "packaged install: $installedExe (default C path, registry InstallLocation verified)"
+              & pwsh -NoProfile -File installer\windows\capture-top-bar.ps1 -ExePath $installedExe -OutputDir $shotDir
+              if ($LASTEXITCODE -ne 0) { throw "top-bar screenshot failed (exit $LASTEXITCODE)" }
+              Add-SummaryNote "top-bar screenshot: onyx-rust-top-bar.png + onyx-rust-window.png + top-bar-report.json in screenshot artifact"
+            } finally {
+              $installedSetup = Join-Path $onyxRoot "Application\$version\setup.exe"
+              if (Test-Path $installedSetup) {
+                & $installedSetup --uninstall --silent --delete-profile
+                Write-Host "uninstall exit: $LASTEXITCODE"
+              }
+            }
+            $deadline = (Get-Date).AddSeconds(60)
+            while ((Test-Path $onyxRoot) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+            if (Test-Path $onyxRoot) { throw "ONYX RUST root still present 60s after uninstall: $onyxRoot" }
+            if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ONYX RUST') { throw "uninstall registry entry survived" }
+            Add-SummaryNote "packaged uninstall: clean, root and registry entry gone"
+          }
+
+      - name: win-host --self-test (only if present; absence is reported)
+        if: always()
+        run: |
+          if (-not (Test-Path "$env:RUNNER_TEMP\onyx-ci.ps1")) { Write-Host "timing helper missing (setup failed)"; exit 1 }
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           $crate = (Test-Path "crates\win-host\Cargo.toml") -or (Test-Path "win-host\Cargo.toml")
           $exe = Get-ChildItem "target\release", "win-host\target\release" -Filter "*win-host*.exe" -ErrorAction SilentlyContinue |
@@ -266,8 +378,19 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Upload top-bar screenshot artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onyx-rust-topbar-screenshot-${{ github.sha }}
+          path: artifact-staging-screenshot
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Clippy (strict, -D warnings)
+        if: always()
         run: |
+          if (-not (Test-Path "$env:RUNNER_TEMP\onyx-ci.ps1")) { Write-Host "timing helper missing (setup failed)"; exit 1 }
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           Invoke-Timed "cargo clippy --workspace --all-targets" {
             cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -307,6 +430,22 @@ jobs:
           } else {
             "- binaries artifact: NONE (build did not produce release exe files)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
+          $gateFile = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\chrome-ui-gate.txt"
+          if (Test-Path $gateFile) {
+            "- chrome UI package gate:" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Get-Content $gateFile | ForEach-Object {
+              "  - $_" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            }
+          } else {
+            "- chrome UI package gate: NOT RUN (no chrome-ui-gate.txt)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          $shot = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-screenshot\onyx-rust-top-bar.png"
+          if (Test-Path $shot) {
+            "- top-bar screenshot artifact: onyx-rust-topbar-screenshot-${{ github.sha }} (onyx-rust-top-bar.png $((Get-Item $shot).Length) bytes)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            "- top-bar screenshot artifact: NONE (capture did not produce onyx-rust-top-bar.png)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          "- install path (confirmed default on C): $env:LOCALAPPDATA\ONYX\ONYX-RUST\Application\onyx-rust.exe" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           $installerStage = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer"
           $setupFile = Get-ChildItem $installerStage -Recurse -Filter OnyxRustSetup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($setupFile) {
