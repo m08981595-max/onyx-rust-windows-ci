@@ -342,7 +342,9 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "top-bar screenshot failed (exit $LASTEXITCODE)" }
               Add-SummaryNote "top-bar screenshot: onyx-rust-top-bar.png + onyx-rust-window.png + top-bar-report.json in screenshot artifact"
               $printDir = Join-Path $shotDir "print-dialog"
-              $printOut = & pwsh -NoProfile -File installer\windows\capture-top-bar.ps1 -ExePath $installedExe -OutputDir $printDir -SettleSeconds 14 -AllowSmallWindow -BrowserArgs '--url=https://example.com/ --hold-seconds=40 --actions-after=8|print-system|' 2>&1
+              $env:ONYX_BROWSER_ARGS = '--url=https://example.com/ --hold-seconds=40 --actions-after=8|print-system|'
+              $printOut = & pwsh -NoProfile -File installer\windows\capture-top-bar.ps1 -ExePath $installedExe -OutputDir $printDir -SettleSeconds 14 -AllowSmallWindow 2>&1
+              Remove-Item Env:ONYX_BROWSER_ARGS -ErrorAction SilentlyContinue
               $printOut | ForEach-Object { Write-Host $_ }
               if ($LASTEXITCODE -ne 0) {
                 $tail = ($printOut | Select-Object -Last 6) -join ' | '
