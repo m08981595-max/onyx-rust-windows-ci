@@ -37,6 +37,11 @@ if (-not (Test-Path -LiteralPath $uninstallScript -PathType Leaf)) {
 if (-not $env:LOCALAPPDATA -or -not $env:APPDATA) {
   throw 'LOCALAPPDATA/APPDATA غير معرّفة؛ هذا السكربت لويندوز فقط.'
 }
+# المسار الافتراضي المؤكد على C حصرًا (قرار عبد الله 2026-12-20):
+# LOCALAPPDATA على محرك آخر = رفض صريح، لا تثبيت صامت في مكان آخر.
+if ($env:LOCALAPPDATA -notmatch '^C:[\\]Users[\\][^\\]+[\\]AppData[\\]Local$') {
+  throw "رفض: التثبيت في المسار الافتراضي على C فقط (C:\Users\<user>\AppData\Local\ONYX\ONYX-RUST)، وLOCALAPPDATA الحالي: $env:LOCALAPPDATA"
+}
 $desktop = [Environment]::GetFolderPath('Desktop')
 if (-not $desktop) { throw 'مجلد سطح المكتب غير معروف على هذا الجهاز.' }
 

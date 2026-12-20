@@ -157,3 +157,27 @@ fn fallback_roots_stay_per_user_with_own_identity() {
     )
     .is_ok());
 }
+
+#[test]
+fn install_root_must_be_default_path_on_c() {
+    // المسار الافتراضي المؤكد: C:\Users\<user>\AppData\Local
+    assert!(is_default_c_local_app_data(RUNNER_LOCAL));
+    assert!(is_default_c_local_app_data(
+        r"c:\users\abdullah\appdata\local\"
+    ));
+    assert!(assert_default_c_local_app_data(RUNNER_LOCAL).is_ok());
+    // أي وجهة أخرى مرفوضة صراحة قبل الكتابة.
+    for bad in [
+        r"D:\Users\abdullah\AppData\Local",
+        r"C:\ONYX\ONYX-RUST",
+        r"C:\Users\abdullah\AppData\Roaming",
+        r"C:\Users\abdullah\AppData\Local\Extra",
+        r"\\server\share\AppData\Local",
+        r"C:\Users\..\AppData\Local",
+        "",
+    ] {
+        assert!(!is_default_c_local_app_data(bad), "accepted: {bad}");
+        let err = assert_default_c_local_app_data(bad).unwrap_err();
+        assert!(err.contains("default path on C"), "{err}");
+    }
+}

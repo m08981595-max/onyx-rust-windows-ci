@@ -91,7 +91,16 @@ fn encode_refuses_bad_payloads() {
     ];
     assert!(encode_payload("0.1.0.0", Channel::Stable, &files).is_err());
     // اسم هارب / مكرر / فارغ
-    for bad in ["..\\evil.exe", "sub\\evil.exe", "C:evil.exe", ""] {
+    for bad in [
+        "..\\evil.exe",
+        "sub\\evil.exe",
+        "C:evil.exe",
+        "",
+        "../evil.exe",
+        "locales/../evil.exe",
+        "/abs/evil.exe",
+        "locales//ar.pak",
+    ] {
         let mut files = sample_files();
         files.push((bad.into(), fake_exe(5)));
         assert!(
@@ -99,6 +108,14 @@ fn encode_refuses_bad_payloads() {
             "name {bad:?}"
         );
     }
+    // مسار فرعي آمن (CEF locales) مقبول ويرجع كما هو
+    let mut files = sample_files();
+    files.push(("locales/ar.pak".into(), vec![7u8; 16]));
+    files.push(("libcef.dll".into(), fake_exe(8)));
+    let blob = encode_payload("0.1.0.0", Channel::Stable, &files).unwrap();
+    let setup = append_overlay(&fake_exe(9), &blob);
+    let decoded = decode_overlay(&setup).unwrap().unwrap();
+    assert!(decoded.file("locales/ar.pak").is_some());
     let mut files = sample_files();
     files.push((BROWSER_EXE.into(), fake_exe(6)));
     assert!(encode_payload("0.1.0.0", Channel::Stable, &files).is_err());

@@ -171,6 +171,11 @@ fn roots(create_dirs: bool) -> Result<WindowsRoots, String> {
         fallback_start_menu_programs(env_var("APPDATA").as_deref()),
     )?;
     if create_dirs {
+        // التثبيت في المسار الافتراضي على C حصرًا (قرار عبد الله
+        // 2026-12-20): LocalAppData على محرك آخر = رفض قبل أي كتابة.
+        // إلغاء التثبيت (create_dirs=false) لا يُحرس حتى يبقى تنظيف
+        // أي تثبيت سابق ممكنًا.
+        assert_default_c_local_app_data(&local)?;
         for dir in [&local, &desktop, &programs] {
             std::fs::create_dir_all(dir).map_err(|e| format!("create {dir}: {e}"))?;
         }
@@ -458,9 +463,14 @@ pub fn install(payload: &Payload, self_bytes: &[u8], args: &SetupArgs) -> Result
     std::fs::create_dir_all(&version_dir)
         .map_err(|e| format!("create {}: {e}", version_dir.display()))?;
 
-    // ملفات الحزمة في Application (أسماء مسطحة متحقق منها في الفك).
+    // ملفات الحزمة في Application (مسارات نسبية آمنة متحقق
+    // منها في الفك؛ locales/ وغيرها تُنشأ مجلداتها).
     for (name, data) in &payload.files {
-        let dest = app_dir.join(name);
+        let dest = app_dir.join(name.replace('/', "\\"));
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
         std::fs::write(&dest, data).map_err(|e| {
             format!(
                 "write {} failed ({e}); close ONYX RUST if it is running and retry",

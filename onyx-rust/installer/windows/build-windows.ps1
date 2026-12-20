@@ -8,6 +8,12 @@
 # Output: staging folder + zip + payload-manifest.json + SHA256SUMS.txt.
 #
 # Hard refusals (explicit failure, nothing produced):
+#   - browser exe does not embed Abdullah's chrome UI
+#     (onyx-browser-ui.html markers; TEAM29 shipped the temporary
+#     egui shell instead). -AllowMissingChromeUi waives this ONLY to
+#     gather CI install/screenshot evidence; the manifest then says
+#     chromeUiGate=waived + doNotShip=true and the CI gate step
+#     (ci/check_chrome_ui_gate.py) still fails the job.
 #   - no onyx-rust.exe in -BrowserBuildDir, empty, or not a PE (no MZ).
 #   - version is not four numeric components.
 #   - approved icon missing or SHA-256 differs from the pinned hash.
@@ -23,7 +29,8 @@ param(
     [ValidateSet('stable', 'beta', 'dev', 'nightly')]
     [string]$Channel = 'stable',
     [string]$OutputDir = (Join-Path $PSScriptRoot 'out'),
-    [switch]$Force
+    [switch]$Force,
+    [switch]$AllowMissingChromeUi
 )
 $ErrorActionPreference = 'Stop'
 
@@ -52,6 +59,45 @@ if (-not (Test-Path -LiteralPath $browserExe -PathType Leaf)) {
     throw "REFUSED: browser executable not found: $browserExe (no real browser binary, no installer)"
 }
 Assert-PeFile $browserExe 'browser executable'
+
+# Abdullah chrome UI gate: markers of onyx-browser-ui.html must be
+# embedded in the exe the shortcut opens. Keep in sync with
+# ci/check_chrome_ui_gate.py MARKERS / FORBIDDEN_MARKERS.
+$chromeUiMarkers = @(
+    '<title>Onyx Rust – Browser Chrome</title>',
+    '--cream:#efe4c4',
+    '--gold:#f5c23d',
+    'class="tabbar"',
+    'class="omnibox"',
+    'ONYX RUST <svg class="i"><use href="#diamond"/>'
+)
+$browserBytes = [System.IO.File]::ReadAllBytes($browserExe)
+$browserText = [System.Text.Encoding]::UTF8.GetString($browserBytes)
+# CEF sandbox model: onyx-rust.exe is CEF bootstrap, the host+UI is
+# onyx-rust.dll next to it; markers are checked in the DLL then.
+$hostDll = Join-Path $BrowserBuildDir 'onyx-rust.dll'
+$hasCefRuntime = (Test-Path -LiteralPath $hostDll -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $BrowserBuildDir 'libcef.dll') -PathType Leaf)
+if ($hasCefRuntime) {
+    $browserText = [System.Text.Encoding]::UTF8.GetString(
+        [System.IO.File]::ReadAllBytes($hostDll))
+    foreach ($required in @('libcef.dll', 'chrome_elf.dll', 'resources.pak',
+                            'icudtl.dat', 'locales\ar.pak', 'locales\en-US.pak')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $BrowserBuildDir $required) -PathType Leaf)) {
+            throw "REFUSED: CEF runtime incomplete, missing $required in $BrowserBuildDir"
+        }
+    }
+}
+$missingMarkers = @($chromeUiMarkers | Where-Object { -not $browserText.Contains($_) })
+$hasTempShell = $browserText.Contains('Core slice 1 shell — Chromium engine not wired yet')
+$chromeUiGate = 'pass'
+if ($missingMarkers.Count -gt 0 -or $hasTempShell) {
+    if (-not $AllowMissingChromeUi) {
+        throw "REFUSED: browser executable does not embed Abdullah's chrome UI (missing $($missingMarkers.Count)/$($chromeUiMarkers.Count) markers, temporaryShell=$hasTempShell): $browserExe. Package the CEF host build that embeds chrome_ui_html.h, or pass -AllowMissingChromeUi for CI evidence only (manifest doNotShip=true, CI gate still fails)."
+    }
+    $chromeUiGate = 'waived'
+    Write-Host "WARNING: chrome UI gate WAIVED (-AllowMissingChromeUi): missing $($missingMarkers.Count)/$($chromeUiMarkers.Count) markers, temporaryShell=$hasTempShell. Evidence package only, doNotShip=true."
+}
 $winHostExe = Join-Path $BrowserBuildDir 'onyx-rust-win-host.exe'
 $hasWinHost = Test-Path -LiteralPath $winHostExe -PathType Leaf
 if ($hasWinHost) { Assert-PeFile $winHostExe 'win-host executable' }
@@ -85,7 +131,7 @@ $zipPath = "$staging.zip"
 $setupName = 'OnyxRustSetup.exe'
 
 if (-not $PSCmdlet.ShouldProcess($staging, "Build $setupName (per-user installer) for ONYX RUST $Version ($Channel)")) {
-    Write-Host "WhatIf: inputs valid (browser exe, version, icon hash, win-host present=$hasWinHost). Would build the installer with cargo and pack $setupName into $staging and $zipPath. Nothing written."
+    Write-Host "WhatIf: inputs valid (browser exe, version, icon hash, win-host present=$hasWinHost, chromeUiGate=$chromeUiGate). Would build the installer with cargo and pack $setupName into $staging and $zipPath. Nothing written."
     return
 }
 
@@ -128,6 +174,22 @@ Copy-Item -LiteralPath $icon -Destination (Join-Path $payloadDir 'onyx-rust-icon
 if ($hasWinHost) {
     Copy-Item -LiteralPath $winHostExe -Destination (Join-Path $payloadDir 'onyx-rust-win-host.exe')
 }
+$payloadFiles = @('onyx-rust.exe', 'onyx-rust-icon.ico')
+if ($hasWinHost) { $payloadFiles += 'onyx-rust-win-host.exe' }
+if ($hasCefRuntime) {
+    # Full CEF runtime (host DLL, libcef, paks, locales) recursively;
+    # build junk (.pdb/.lib/.exp) never ships.
+    $browserRoot = (Resolve-Path $BrowserBuildDir).Path
+    foreach ($file in Get-ChildItem -LiteralPath $browserRoot -Recurse -File) {
+        if ($file.Extension -in @('.pdb', '.lib', '.exp', '.ilk')) { continue }
+        $rel = $file.FullName.Substring($browserRoot.Length).TrimStart('\')
+        if ($rel -in @('onyx-rust.exe', 'onyx-rust-icon.ico', 'onyx-rust-win-host.exe')) { continue }
+        $dest = Join-Path $payloadDir $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+        Copy-Item -LiteralPath $file.FullName -Destination $dest
+        $payloadFiles += ($rel -replace '\\', '/')
+    }
+}
 
 # ---- Pack the single-file installer and prove it. ----
 $setupPath = Join-Path $staging $setupName
@@ -156,8 +218,13 @@ $manifest = [ordered]@{
     createdUtc   = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
     signed       = $false
     scope        = 'per-user (no admin/UAC; system-level not implemented)'
+    installPath  = 'C:\Users\<user>\AppData\Local\ONYX\ONYX-RUST (confirmed default on C; installer refuses other roots)'
+    chromeUiGate = $chromeUiGate
+    doNotShip    = ($chromeUiGate -ne 'pass')
     setupExeMode = 'real single-file installer, embedded hash-verified payload'
-    payloadFiles = @('onyx-rust.exe', 'onyx-rust-icon.ico') + $(if ($hasWinHost) { @('onyx-rust-win-host.exe') } else { @() })
+    payloadFiles = $payloadFiles
+    cefRuntime   = $hasCefRuntime
+    cefModel     = $(if ($hasCefRuntime) { 'onyx-rust.exe = CEF bootstrap (sandbox on), loads onyx-rust.dll (stage7 host + Abdullah chrome UI)' } else { 'no CEF runtime in payload' })
     icon         = [ordered]@{ path = 'onyx-rust-icon.ico (embedded in payload and setup resources)'; sha256 = $iconHash }
     files        = $files
     manifestNote = 'payload-manifest.json and SHA256SUMS.txt are not listed in files.'
@@ -189,4 +256,5 @@ Write-Host "  zip sha256: $zipHash"
     Version    = $Version
     Channel    = $Channel
     HasWinHost = $hasWinHost
+    ChromeUiGate = $chromeUiGate
 }

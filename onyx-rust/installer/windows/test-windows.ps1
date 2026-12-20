@@ -28,11 +28,19 @@
 # data preservation, and that Brave/Chrome sentinel paths are
 # untouched; finally reinstalls and uninstalls with --delete-profile.
 # Refuses to run if ONYX RUST is already installed here.
+# Install path is the confirmed default on C only
+# (C:\Users\<user>\AppData\Local\ONYX\ONYX-RUST); asserted for the
+# root, installed exe, shortcut target and registry InstallLocation.
+# -AllowMissingChromeUi forwards the build-windows waiver so CI can
+# gather install/screenshot evidence while ci/check_chrome_ui_gate.py
+# still fails the job; without it a browser exe lacking Abdullah's
+# chrome UI markers is refused at packaging.
 [CmdletBinding()]
 param(
     [switch]$PackageSmoke,
     [switch]$RealInstall,
-    [string]$BrowserBuildDir
+    [string]$BrowserBuildDir,
+    [switch]$AllowMissingChromeUi
 )
 $ErrorActionPreference = 'Stop'
 $installerDir = Split-Path -Parent $PSScriptRoot
@@ -79,6 +87,9 @@ function Wait-Gone([string]$Path, [int]$Seconds) {
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("onyx-installer-ci-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
 $onyxRoot = Join-Path $env:LOCALAPPDATA 'ONYX\ONYX-RUST'
+if ($onyxRoot -notmatch '^C:[\\]Users[\\][^\\]+[\\]AppData[\\]Local[\\]ONYX[\\]ONYX-RUST$') {
+    throw "REFUSED: install root is not the confirmed default path on C: $onyxRoot"
+}
 $onyxRootExistedBefore = Test-Path -LiteralPath $onyxRoot
 $script:realInstallDone = $false
 
@@ -162,10 +173,36 @@ try {
         Write-Host 'NOTE: using built installer binary as placeholder PE (packaging/install mechanics only, not the browser).'
     }
     $browserExe = Join-Path $browserDir 'onyx-rust.exe'
+    # CEF sandbox model: UI lives in onyx-rust.dll next to the
+    # bootstrap exe; check the DLL when the CEF runtime is present.
+    $uiBinary = $browserExe
+    $hostDll = Join-Path $browserDir 'onyx-rust.dll'
+    if ((Test-Path -LiteralPath $hostDll -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $browserDir 'libcef.dll') -PathType Leaf)) {
+        $uiBinary = $hostDll
+    }
+    $uiText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($uiBinary))
+    $uiPresent = $uiText.Contains('--gold:#f5c23d') -and $uiText.Contains('class="tabbar"') -and
+        -not $uiText.Contains('Core slice 1 shell — Chromium engine not wired yet')
+    # Waiver only when the UI is really absent: a package with the UI
+    # must never be stamped waived/doNotShip.
+    $waiveChromeUi = (-not $uiPresent) -and ($usingPlaceholder -or $AllowMissingChromeUi)
+    Write-Host "  chrome UI present in ${uiBinary}: $uiPresent (waive=$waiveChromeUi)"
+
+    Step 'build-windows refuses browser exe without Abdullah chrome UI (no waiver)' {
+        if ($uiPresent) {
+            Write-Host '  browser binary embeds chrome UI markers; refusal case not applicable'
+        } else {
+            Invoke-ExpectThrow {
+                & $buildScript -BrowserBuildDir $browserDir -Version $testVersion `
+                    -OutputDir (Join-Path $tempRoot 'out-noui') -WhatIf
+            } 'does not embed' 'build without chrome UI and without waiver'
+        }
+    }
 
     Step 'build-windows -WhatIf validates and writes nothing' {
         $outDir = Join-Path $tempRoot 'out-whatif'
-        & $buildScript -BrowserBuildDir $browserDir -Version $testVersion -OutputDir $outDir -WhatIf | Out-Null
+        & $buildScript -BrowserBuildDir $browserDir -Version $testVersion -OutputDir $outDir -AllowMissingChromeUi:$waiveChromeUi -WhatIf | Out-Null
         Assert (-not (Test-Path -LiteralPath $outDir)) 'WhatIf build created output'
     }
 
@@ -192,7 +229,7 @@ try {
                 Write-Host 'WARNING: placeholder PE package - proves packaging only, NOT a browser installer. Do not ship.'
             }
             $outDir = Join-Path $tempRoot 'out-package'
-            $result = & $buildScript -BrowserBuildDir $browserDir -Version $testVersion -OutputDir $outDir
+            $result = & $buildScript -BrowserBuildDir $browserDir -Version $testVersion -OutputDir $outDir -AllowMissingChromeUi:$waiveChromeUi
             $staging = Join-Path $outDir "OnyxRust-$testVersion-stable"
             $script:builtSetup = Join-Path $staging 'OnyxRustSetup.exe'
             Assert (Test-Path -LiteralPath $script:builtSetup -PathType Leaf) 'staging OnyxRustSetup.exe missing'
@@ -201,6 +238,12 @@ try {
             Assert ($manifest.version -eq $testVersion) 'manifest version mismatch'
             Assert ($manifest.signed -eq $false) 'manifest must state signed=false'
             Assert ($manifest.scope -match 'per-user') 'manifest must state per-user scope'
+            Assert ($manifest.installPath -match '^C:') 'manifest must state the default C install path'
+            Assert ($manifest.chromeUiGate -in @('pass', 'waived')) 'manifest chromeUiGate missing/invalid'
+            if ($manifest.chromeUiGate -eq 'waived') {
+                Assert ($manifest.doNotShip -eq $true) 'waived chrome UI package must be doNotShip=true'
+                Write-Host '  WARNING: chromeUiGate=waived, doNotShip=true (evidence only; CI gate must fail)'
+            }
             foreach ($entry in $manifest.files) {
                 $actual = (Get-FileHash -LiteralPath (Join-Path $staging $entry.name) -Algorithm SHA256).Hash.ToLower()
                 Assert ($actual -eq $entry.sha256) "manifest hash mismatch for $($entry.name)"
@@ -257,6 +300,8 @@ try {
                 Write-Host $r.Output
 
                 $installedExe = Join-Path $appDir 'onyx-rust.exe'
+                Assert ($installedExe -match '^C:[\\]Users[\\][^\\]+[\\]AppData[\\]Local[\\]ONYX[\\]ONYX-RUST[\\]Application[\\]onyx-rust\.exe$') `
+                    "installed exe not at confirmed default path on C: $installedExe"
                 Assert (Test-Path -LiteralPath $installedExe -PathType Leaf) 'installed onyx-rust.exe missing'
                 $srcHash = (Get-FileHash -LiteralPath $browserExe -Algorithm SHA256).Hash
                 $dstHash = (Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash
@@ -288,6 +333,7 @@ try {
                 $props = Get-ItemProperty $unKey
                 Assert ($props.DisplayName -eq 'ONYX RUST') 'DisplayName mismatch'
                 Assert ($props.DisplayVersion -eq $testVersion) 'DisplayVersion mismatch'
+                Assert ($props.InstallLocation -eq $onyxRoot) "InstallLocation '$($props.InstallLocation)' != default C root '$onyxRoot'" 
                 Assert ($props.UninstallString -like "*$installedSetup*--uninstall*") 'UninstallString mismatch'
                 Assert ($props.QuietUninstallString -like '*--silent*') 'QuietUninstallString mismatch'
 
