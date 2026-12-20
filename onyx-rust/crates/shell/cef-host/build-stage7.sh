@@ -24,5 +24,5 @@ export PATH="$HOME/.cargo/bin:$PATH"
   "$CEF_WORK/libcef_dll_wrapper.a" \
   -L"$RUN_DIR" -lcef -Wl,-rpath,'$ORIGIN' \
   "$ROOT/target/release/libonyx_rust_shell.a" \
-  -ldl -lpthread -lm -o "$OUT"
+  $(pkg-config --cflags --libs pangocairo) -ldl -lpthread -lm -o "$OUT"
 echo "built $OUT"
