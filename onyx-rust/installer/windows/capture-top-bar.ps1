@@ -23,7 +23,8 @@ param(
     [Parameter(Mandatory = $true)][string]$OutputDir,
     [int]$WaitSeconds = 30,
     [int]$SettleSeconds = 5,
-    [int]$TopCropHeight = 220
+    [int]$TopCropHeight = 220,
+    [string[]]$BrowserArgs = @()
 )
 $ErrorActionPreference = 'Stop'
 
@@ -53,7 +54,7 @@ public static class OnyxWin32 {
 
 $proc = $null
 try {
-    $proc = Start-Process -FilePath $exeFull -WorkingDirectory (Split-Path -Parent $exeFull) -PassThru `
+    $proc = Start-Process -FilePath $exeFull -WorkingDirectory (Split-Path -Parent $exeFull) -PassThru -ArgumentList $BrowserArgs `
         -RedirectStandardOutput (Join-Path $outFull 'host-stdout.log') `
         -RedirectStandardError (Join-Path $outFull 'host-stderr.log')
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
