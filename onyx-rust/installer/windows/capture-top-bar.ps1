@@ -53,7 +53,9 @@ public static class OnyxWin32 {
 
 $proc = $null
 try {
-    $proc = Start-Process -FilePath $exeFull -WorkingDirectory (Split-Path -Parent $exeFull) -PassThru
+    $proc = Start-Process -FilePath $exeFull -WorkingDirectory (Split-Path -Parent $exeFull) -PassThru `
+        -RedirectStandardOutput (Join-Path $outFull 'host-stdout.log') `
+        -RedirectStandardError (Join-Path $outFull 'host-stderr.log')
     $deadline = (Get-Date).AddSeconds($WaitSeconds)
     $handle = [IntPtr]::Zero
     while ((Get-Date) -lt $deadline) {
@@ -89,36 +91,62 @@ try {
         throw "main window degenerate: ${width}x${height} at ($($rect.Left),$($rect.Top))"
     }
 
-    $full = New-Object System.Drawing.Bitmap($width, $height)
-    $gfx = [System.Drawing.Graphics]::FromImage($full)
-    try {
-        $gfx.CopyFromScreen($rect.Left, $rect.Top, 0, 0,
-            (New-Object System.Drawing.Size($width, $height)))
-    } finally { $gfx.Dispose() }
+    # CEF first paint can lag window creation (black window on
+    # runner 50583167602): retry capture until the chrome UI is
+    # really painted (colours + gold/cream pixels + non-trivial
+    # PNG), up to 60s; the last capture is kept either way.
     $fullPath = Join-Path $outFull 'onyx-rust-window.png'
-    $full.Save($fullPath, [System.Drawing.Imaging.ImageFormat]::Png)
-
-    $cropHeight = [Math]::Min($TopCropHeight, $height)
-    $crop = $full.Clone(
-        (New-Object System.Drawing.Rectangle(0, 0, $width, $cropHeight)),
-        $full.PixelFormat)
     $topPath = Join-Path $outFull 'onyx-rust-top-bar.png'
-    $crop.Save($topPath, [System.Drawing.Imaging.ImageFormat]::Png)
-
-    # Pixel statistics on the top strip, sampled every 4px.
-    $colours = @{}
-    $sampled = 0; $goldish = 0; $dark = 0
-    for ($y = 0; $y -lt $cropHeight; $y += 4) {
-        for ($x = 0; $x -lt $width; $x += 4) {
-            $c = $crop.GetPixel($x, $y)
-            $colours["$($c.R),$($c.G),$($c.B)"] = $true
-            $sampled++
-            # Abdullah UI gold/cream family: warm, red >= green >= blue.
-            if ($c.R -gt 140 -and $c.G -gt 90 -and $c.R -ge $c.G -and $c.G -ge $c.B -and ($c.R - $c.B) -gt 40) { $goldish++ }
-            if ($c.R -lt 60 -and $c.G -lt 60 -and $c.B -lt 60) { $dark++ }
+    $colours = @{}; $sampled = 0; $goldish = 0; $dark = 0; $cropHeight = 0
+    $paintDeadline = (Get-Date).AddSeconds(60)
+    while ($true) {
+        $proc.Refresh()
+        $title = $proc.MainWindowTitle
+        $rect = [OnyxWin32+RECT]::new()
+        if (-not [OnyxWin32]::GetWindowRect($handle, [ref]$rect)) {
+            throw 'GetWindowRect failed for the main window'
         }
+        $width = $rect.Right - $rect.Left
+        $height = $rect.Bottom - $rect.Top
+        if ($width -lt 400 -or $height -lt 300) {
+            throw "main window degenerate: ${width}x${height} at ($($rect.Left),$($rect.Top))"
+        }
+        $full = New-Object System.Drawing.Bitmap($width, $height)
+        $gfx = [System.Drawing.Graphics]::FromImage($full)
+        try {
+            $gfx.CopyFromScreen($rect.Left, $rect.Top, 0, 0,
+                (New-Object System.Drawing.Size($width, $height)))
+        } finally { $gfx.Dispose() }
+        $full.Save($fullPath, [System.Drawing.Imaging.ImageFormat]::Png)
+
+        $cropHeight = [Math]::Min($TopCropHeight, $height)
+        $crop = $full.Clone(
+            (New-Object System.Drawing.Rectangle(0, 0, $width, $cropHeight)),
+            $full.PixelFormat)
+        $crop.Save($topPath, [System.Drawing.Imaging.ImageFormat]::Png)
+
+        # Pixel statistics on the top strip, sampled every 4px.
+        $colours = @{}
+        $sampled = 0; $goldish = 0; $dark = 0
+        for ($y = 0; $y -lt $cropHeight; $y += 4) {
+            for ($x = 0; $x -lt $width; $x += 4) {
+                $c = $crop.GetPixel($x, $y)
+                $colours["$($c.R),$($c.G),$($c.B)"] = $true
+                $sampled++
+                # Abdullah UI gold/cream family: warm, red >= green >= blue.
+                if ($c.R -gt 140 -and $c.G -gt 90 -and $c.R -ge $c.G -and $c.G -ge $c.B -and ($c.R - $c.B) -gt 40) { $goldish++ }
+                if ($c.R -lt 60 -and $c.G -lt 60 -and $c.B -lt 60) { $dark++ }
+            }
+        }
+        $crop.Dispose(); $full.Dispose()
+        $painted = ($colours.Count -ge 8) -and ($sampled -gt 0) -and
+            (($goldish / $sampled) -gt 0.003) -and
+            ((Get-Item -LiteralPath $topPath).Length -ge 2048)
+        Write-Host "capture attempt: colours=$($colours.Count) goldish=$goldish/$sampled topPng=$((Get-Item -LiteralPath $topPath).Length) painted=$painted"
+        if ($painted -or (Get-Date) -ge $paintDeadline) { break }
+        if ($proc.HasExited) { throw "installed browser exited during capture (code $($proc.ExitCode))" }
+        Start-Sleep -Seconds 3
     }
-    $crop.Dispose(); $full.Dispose()
 
     $report = [ordered]@{
         exe            = $exeFull
@@ -142,6 +170,16 @@ try {
 
     if ($colours.Count -lt 8) {
         throw "top-bar crop is blank/flat: only $($colours.Count) distinct sampled colours"
+    }
+    if (($goldish / $sampled) -le 0.003) {
+        foreach ($log in @('host-stdout.log', 'host-stderr.log')) {
+            $logPath = Join-Path $outFull $log
+            if (Test-Path -LiteralPath $logPath) {
+                Write-Host "--- $log (tail) ---"
+                Get-Content -LiteralPath $logPath -Tail 40 | Write-Host
+            }
+        }
+        throw "top-bar crop has no Abdullah UI gold/cream pixels (goldish $goldish/$sampled, dark $($report.darkRatio)): chrome UI did not paint"
     }
     foreach ($png in @($fullPath, $topPath)) {
         if ((Get-Item -LiteralPath $png).Length -lt 2048) {
