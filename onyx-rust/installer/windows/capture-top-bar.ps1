@@ -143,7 +143,7 @@ try {
         }
         $crop.Dispose(); $full.Dispose()
         $painted = ($colours.Count -ge 8) -and ($sampled -gt 0) -and
-            (($goldish / $sampled) -gt 0.003) -and
+            (($dark / $sampled) -lt 0.35) -and
             ((Get-Item -LiteralPath $topPath).Length -ge 2048)
         Write-Host "capture attempt: colours=$($colours.Count) goldish=$goldish/$sampled topPng=$((Get-Item -LiteralPath $topPath).Length) painted=$painted"
         if ($AllowSmallWindow -or $painted -or (Get-Date) -ge $paintDeadline) { break }
@@ -174,7 +174,7 @@ try {
     if (-not $AllowSmallWindow -and $colours.Count -lt 8) {
         throw "top-bar crop is blank/flat: only $($colours.Count) distinct sampled colours"
     }
-    if (-not $AllowSmallWindow -and ($goldish / $sampled) -le 0.003) {
+    if (-not $AllowSmallWindow -and ($dark / $sampled) -ge 0.35) {
         foreach ($log in @('host-stdout.log', 'host-stderr.log')) {
             $logPath = Join-Path $outFull $log
             if (Test-Path -LiteralPath $logPath) {
@@ -182,7 +182,7 @@ try {
                 Get-Content -LiteralPath $logPath -Tail 40 | Write-Host
             }
         }
-        throw "top-bar crop has no Abdullah UI gold/cream pixels (goldish $goldish/$sampled, dark $($report.darkRatio)): chrome UI did not paint"
+        throw "top-bar crop is not Brave-light chrome (dark $($report.darkRatio)): chrome UI did not paint as Brave twin"
     }
     foreach ($png in @($fullPath, $topPath)) {
         if ((Get-Item -LiteralPath $png).Length -lt 2048) {
