@@ -806,7 +806,8 @@ def main():
                           else "within-load-limit")
             check("main active tab pulse gap bounded",
                   tl_active[0] >= max(3, MAIN_SECONDS // 15)
-                  and (tl_active[3] or 999) < 75,
+                  and (tl_active[3] or 999) < 75
+                  and load_start <= 5 * cores,
                   "active=%s first_active_pulse_s=%s "
                   "loadavg_start=%s loadavg_end=%s cores=%d "
                   "load_per_core=%.2f load_class=%s"

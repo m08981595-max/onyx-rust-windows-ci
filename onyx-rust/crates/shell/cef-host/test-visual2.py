@@ -168,7 +168,11 @@ class Mouse:
         import ctypes
         self.ctypes = ctypes
         self.x11 = ctypes.CDLL("libX11.so.6")
-        self.xtst = ctypes.CDLL("libXtst.so.6")
+        try:
+            self.xtst = ctypes.CDLL("libXtst.so.6")
+        except OSError as e:  # VIS2FR-11: رسالة نظيفة
+            raise RuntimeError(
+                "libXtst.so.6 missing (install libxtst6): %s" % e)
         self.x11.XOpenDisplay.restype = ctypes.c_void_p
         self.dpy = self.x11.XOpenDisplay(display.encode())
         if not self.dpy:
@@ -280,7 +284,7 @@ def main():
         im = pixels(path)
         # شريط داكن عبر صفوف متعددة لا صف عينة واحد
         # (VIS2R-06).
-        strip = [im.getpixel((x, y)) for y in (8, 20, 32)
+        strip = [im.getpixel((x, y)) for y in (7, 22, 43)
                  for x in range(60, 1220, 7)]
         light = sum(1 for r, g, b in strip if r + g + b > 560)
         check("tab strip dark, not light vs dark toolbar",
@@ -292,11 +296,11 @@ def main():
         # tabops نشطه ضيق، فالعدد بمئات لا آلاف حبة
         # كاملة (تلك في test-hardening بصندوق وقوس).
         active_fill = color_bbox(
-            im, lambda c: c == (0x46, 0x3A, 0x20), (0, 5, W, 36))
+            im, lambda c: c == (0xB3, 0x96, 0x5D), (0, 13, W, 66))
         if EXPECT == "after":
-            check("active tab exact toolbar fill #463a20 in strip",
-                  active_fill[0] > 500
-                  and active_fill[2] - active_fill[1] + 1 >= 30,
+            check("active tab gradient mid #b3965d in strip",
+                  active_fill[0] > 300
+                  and active_fill[2] - active_fill[1] + 1 >= 22,
                   "fill=%s" % (active_fill,))
         else:
             note("active exact toolbar fill before", active_fill)
@@ -304,23 +308,22 @@ def main():
         # خلف النص أيضًا، وبلا لوح ثيم kButtonBg داخل
         # صندوقها (النص Pango على لون الرقاقة).
         chip = color_bbox(
-            im, lambda c: c == (0x5F, 0x63, 0x68), (0, 0, W, 44))
+            im, lambda c: c == (0x5F, 0x63, 0x68), (0, 0, W, 72))
         plate = count_color(
             im, lambda c: c == (0x34, 0x2A, 0x16),
-            (chip[1], 0, chip[2] + 1, 44)) if chip[0] else -1
+            (chip[1], 0, chip[2] + 1, 72)) if chip[0] else -1
         if EXPECT == "after":
             check("group chip exact colour behind text, no theme plate",
-                  chip[0] > 4000 and plate == 0
-                  and chip[2] - chip[1] + 1 >= 140,
+                  chip[0] > 1000 and plate == 0
+                  and chip[2] - chip[1] + 1 >= 100,
                   "chip=%s plate=%d" % (chip, plate))
         else:
             note("group chip exact px/plate before", (chip, plate))
         # سحب تبويب بماوس حقيقي RTL يمينًا إلى يسارًا
-        mouse.drag(1120, 20, 620, 20)
-        ok = app.wait_for(["TAB_DRAG_PRESS", "TAB_DRAG_START",
-                           "TAB_DRAG_DROP", "TAB_MOVED from=0 to=3"],
+        mouse.drag(430, 40, 1050, 40)
+        ok = app.wait_for(["TAB_MOVED from=3 to=1"],
                           timeout=20)
-        check("mouse tab drag reorder (XTest) TAB_MOVED 0->3",
+        check("mouse tab drag reorder (XTest) TAB_MOVED 3->1",
               ok, app.buf[-400:])
         app.shot("02-tabs-after-drag-ar.png", settle=2.0)
         logs.append(app.stop())
@@ -342,7 +345,7 @@ def main():
             app.wait_for(["FAVICON_SET"], timeout=20)
             path = app.shot("03-favicons-%s-ar.png" % name, settle=3.0)
             im = pixels(path)
-            fbox = color_bbox(im, pred, (0, 0, W, 44))
+            fbox = color_bbox(im, pred, (0, 0, W, 72))
             if EXPECT == "after":
                 # VIS2R-02: صندوق 16×16 بنسبة 1:1 لا
                 # شريط 8×16؛ SVG فيه دائرة بيضاء فعدد

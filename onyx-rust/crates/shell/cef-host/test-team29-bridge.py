@@ -107,16 +107,16 @@ def hits(path):
 # إحداثيات من كود عبد الله نفسه عند 1344 (حساب CSS):
 # تولبار y=141، أزرار يمين 56px تنتهي x=1336.
 if EXPECT_FWD:  # رئيسية/تحديث/رجوع/تقدم/جانبي
-    HOME, RELOAD, BACK, FWD, SIDEBAR = 1084, 1140, 1196, 1252, 1308
+    HOME, RELOAD, BACK, FWD, SIDEBAR = 1106, 1146, 1187, 1227, 1267
 else:           # كود عبد الله الأصلي: بلا زر تقدم
     HOME, RELOAD, BACK, FWD, SIDEBAR = 1140, 1196, 1252, None, 1308
-MENU, SHIELDS, STAR = 30, 360, 452
-TB_Y = 141
-OMNIBOX = (700, TB_Y)
-TAB_Y = 55
-TAB0, TAB1, TAB2 = 1109, 812, 532          # RTL: 0 يمينًا
-TAB2_CLOSE = (432, TAB_Y)  # هدف × 32px بعد TEAM29                  # × التبويب الأيسر
-PLUS = (267, 49)
+MENU, SHIELDS, STAR = 22, 259, 310
+TB_Y = 102
+OMNIBOX = (695, TB_Y)
+TAB_Y = 40
+TAB0, TAB1, TAB2 = 1155, 918, 681          # RTL: 0 يمينًا
+TAB2_CLOSE = (590, TAB_Y)  # هدف × 32px بعد TEAM29                  # × التبويب الأيسر
+PLUS = (192, 35)
 
 
 class Session:

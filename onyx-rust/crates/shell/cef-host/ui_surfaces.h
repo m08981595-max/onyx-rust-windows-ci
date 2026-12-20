@@ -49,25 +49,25 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        "a{color:inherit}"
        ".brand{position:fixed;top:18px;inset-inline-start:26px;font-weight:800;"
        "letter-spacing:3px;font-size:16px;text-shadow:0 1px 8px rgba(0,0,0,.55)}"
-       ".brand .rust{background:#ffcc00;color:#000;padding:1px 9px;"
+       ".brand .rust{background:#c7b280;color:#000;padding:1px 9px;"
        "border-radius:6px;letter-spacing:2px}"
-       ".brand i{color:#ffcc00;font-style:normal;font-size:12px}"
+       ".brand i{color:#c7b280;font-style:normal;font-size:12px}"
        ".wrap{max-width:760px;margin:0 auto;text-align:center;padding:100px 20px 90px}"
        ".clock{font-size:72px;direction:ltr;font-weight:300;line-height:1;"
        "letter-spacing:1px;text-shadow:0 2px 14px rgba(0,0,0,.45)}"
-       ".clock .ampm{font-size:26px;font-weight:600;color:#ffcc00;opacity:.95;"
+       ".clock .ampm{font-size:26px;font-weight:600;color:#c7b280;opacity:.95;"
        "margin-inline-start:10px;vertical-align:baseline}"
        ".greet{margin:12px 0 0;font-size:17px;text-shadow:0 1px 8px rgba(0,0,0,.5)}"
        ".greet:after{content:'';display:block;width:34px;height:2px;"
-       "background:#ffcc00;border-radius:2px;margin:10px auto 0;opacity:.85}"
+       "background:#c7b280;border-radius:2px;margin:10px auto 0;opacity:.85}"
        "form{margin:32px auto 0;max-width:568px}"
        ".searchbox{display:flex;align-items:center;gap:10px;height:52px;"
        "border-radius:26px;background:" + card +
        ";border:1px solid rgba(255,214,150,.30)"
        ";padding:0 20px;backdrop-filter:blur(10px) saturate(1.1);"
        "box-shadow:0 8px 30px rgba(0,0,0,.35)}"
-       ".searchbox:focus-within{border-color:rgba(255,204,0,.65);"
-       "box-shadow:0 0 0 1px rgba(255,204,0,.35),0 8px 30px rgba(0,0,0,.35)}"
+       ".searchbox:focus-within{border-color:rgba(199,178,128,.65);"
+       "box-shadow:0 0 0 1px rgba(199,178,128,.35),0 8px 30px rgba(0,0,0,.35)}"
        ".searchbox svg{flex:0 0 auto;opacity:.75}"
        ".searchbox input{flex:1;border:0;background:transparent;color:" + fg +
        ";font-size:15px;outline:none;min-width:0}"
@@ -77,10 +77,10 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        "align-items:center;gap:9px;text-decoration:none;font-size:13px;"
        "text-shadow:0 1px 6px rgba(0,0,0,.6);"
        "position:relative;padding-top:4px;border-radius:12px}"
-       ".tile:hover{background:rgba(255,204,0,.08)}"
-       ".tile:focus-visible,.customize a:focus-visible{outline:2px solid #ffcc00;outline-offset:2px}"
-       ".tile .ic{color:#ffcc00}"
-       ".tile:hover .ic{border-color:rgba(255,204,0,.65)}"
+       ".tile:hover{background:rgba(199,178,128,.08)}"
+       ".tile:focus-visible,.customize a:focus-visible{outline:2px solid #c7b280;outline-offset:2px}"
+       ".tile .ic{color:#c7b280}"
+       ".tile:hover .ic{border-color:rgba(199,178,128,.65)}"
        ".tile .ic{width:58px;height:58px;border-radius:15px;"
        "background:rgba(28,22,17,.68);backdrop-filter:blur(10px) saturate(1.1);"
        "border:1px solid rgba(255,214,150,.22);"
@@ -101,7 +101,7 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        ".editcard input{height:38px;border-radius:8px;border:1px solid " + border +
        ";background:transparent;color:" + fg + ";padding:0 12px;font-size:14px}"
        ".editcard button{height:38px;border-radius:999px;border:0;cursor:pointer;"
-       "background:#ffcc00;color:#000;font-weight:700}"
+       "background:#c7b280;color:#000;font-weight:700}"
        ".stats{position:fixed;bottom:24px;inset-inline-start:24px;"
        "width:min(505px,calc(100vw - 48px));box-sizing:border-box;"
        "background:rgba(26,20,16,.72);border:1px solid " + border +
@@ -119,7 +119,7 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        "backdrop-filter:blur(10px) saturate(1.1);"
        "border-radius:999px;padding:8px 15px;text-decoration:none;"
        "font-size:13px;display:inline-flex;gap:7px;align-items:center}"
-       ".customize a:hover{outline:1px solid #ffcc00}"
+       ".customize a:hover{outline:1px solid #c7b280}"
        // TEAM12 widgets: تحت 900px تتكدس الإحصاء
        // والتخصيص في التدفق بدل زاويتين متصادمتين.
        "@media (max-width:900px){.wrap{padding:64px 14px 30px}.brand{top:14px;inset-inline-start:16px}"
@@ -229,7 +229,7 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
     // TEAM13: درع ذهبي عند بداية بطاقة الإحصاء كما
     // الهدف المعتمد (كان غائبًا في المضيف الحي).
     h += "<div class=stats><svg width=26 height=26 viewBox='0 0 24 24' "
-         "fill=none stroke='#ffcc00' stroke-width=2 aria-hidden=true>"
+         "fill=none stroke='#c7b280' stroke-width=2 aria-hidden=true>"
          "<path d='M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z'/>"
          "<path d='M9.5 12l2 2 3.5-4'/></svg>"
          "<div><div class=v>" + std::to_string(total) +
@@ -247,7 +247,7 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
   auto chip = [&](const char* action, const std::string& label, bool on) {
     return "<a href=\"onyx://newtab?action=" + std::string(action) +
            "\" aria-pressed=\"" + (on ? "true" : "false") + "\">" +
-           (on ? "<span style='color:#ffcc00'>●</span>" : "") + label +
+           (on ? "<span style='color:#c7b280'>●</span>" : "") + label +
            "</a>";
   };
   h += "<div class=customize>"
@@ -306,19 +306,19 @@ static std::string SettingsHtml() {
       "border-radius:10px;text-decoration:none;color:#e9e2d2;font-size:15px;"
       "white-space:nowrap}"
       "nav a:hover{background:rgba(255,220,170,.07)}"
-      "nav a.active{background:rgba(246,194,28,.16);color:#f6c21c;font-weight:650}"
-      "nav a.active svg{color:#f6c21c}"
-      "nav a:focus-visible,.choice:focus-visible,.toggle:focus-visible{outline:2px solid #ffcc00;outline-offset:2px}"
+      "nav a.active{background:rgba(199,178,128,.16);color:#c7b280;font-weight:650}"
+      "nav a.active svg{color:#c7b280}"
+      "nav a:focus-visible,.choice:focus-visible,.toggle:focus-visible{outline:2px solid #c7b280;outline-offset:2px}"
       "nav a svg{flex:0 0 auto;color:#cfc4ab}"
-      "nav a:hover svg{color:#ffcc00}"
-      "nav .sep{border-top:1px solid rgba(246,194,28,.28);margin:12px 16px}"
+      "nav a:hover svg{color:#c7b280}"
+      "nav .sep{border-top:1px solid rgba(199,178,128,.28);margin:12px 16px}"
       "main{flex:1;min-width:0;max-width:680px;padding:26px 8px 60px}"
       "h1{font-size:24px;font-weight:700;color:#f5efe2;margin:0 0 18px}"
-      "h1 .gold{color:#ffcc00;font-size:13px;vertical-align:2px}"
-      "h2{font-size:16px;font-weight:650;color:#f5efe2;margin:26px 0 12px;display:flex;align-items:center;gap:10px}"
-      "h2:after{content:'';flex:1;height:1px;background:linear-gradient(to left,rgba(255,204,0,.45),transparent)}"
+      "h1 .gold{color:#c7b280;font-size:13px;vertical-align:2px}"
+      "h2{scroll-margin-top:18px;font-size:16px;font-weight:650;color:#f5efe2;margin:26px 0 12px;display:flex;align-items:center;gap:10px}"
+      "h2:after{content:'';flex:1;height:1px;background:linear-gradient(to left,rgba(199,178,128,.45),transparent)}"
       ".row{display:flex;justify-content:space-between;align-items:center;gap:16px;"
-      "padding:8px 18px;background:rgba(33,32,27,.94);border:1px solid #3a372c;"
+      "padding:8px 18px;background:rgba(21,19,18,.94);border:1px solid #3a372c;"
       "border-bottom:1px solid #35342f;font-size:14px;min-height:52px;line-height:1.45;"
       "box-shadow:inset 0 1px 0 rgba(255,220,170,.05)}"
       ".row>div:first-child{min-width:0;overflow-wrap:anywhere}"
@@ -331,20 +331,20 @@ static std::string SettingsHtml() {
       ".switch{width:40px;height:20px;border-radius:999px;background:#4c4a44;"
       "display:inline-flex;align-items:center;padding:2px;flex:0 0 auto}"
       ".switch .knob{width:16px;height:16px;border-radius:50%;background:#d8d2c4}"
-      ".switch.on{background:#f4bc21;justify-content:flex-end}"
+      ".switch.on{background:#c7b280;justify-content:flex-end}"
       ".switch.on .knob{background:#241a0d}"
       ".choices{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}"
       ".choice{text-decoration:none;border:1px solid #454239;border-radius:999px;"
-      "padding:6px 14px;white-space:nowrap;font-size:13px;display:inline-block;background:rgba(33,32,27,.9)}"
-      ".choice:hover{border-color:#ffcc00}"
-      ".choice.sel{background:#ffcc00;color:#000;border-color:#ffcc00;font-weight:700}"
+      "padding:6px 14px;white-space:nowrap;font-size:13px;display:inline-block;background:rgba(21,19,18,.9)}"
+      ".choice:hover{border-color:#c7b280}"
+      ".choice.sel{background:#c7b280;color:#000;border-color:#c7b280;font-weight:700}"
       ".searchwrap{position:relative}"
       ".searchwrap svg{position:absolute;inset-inline-start:16px;top:50%;transform:translateY(-50%);color:#a8a8a8;pointer-events:none}"
       "#q{width:100%;height:38px;border-radius:999px;border:1px solid #3e3d38;"
       "background:rgba(24,23,18,.9);color:#f3efe6;padding:0 46px;font-size:14px;outline:none;font-family:inherit}"
-      "#q:focus{border-color:#ffcc00;box-shadow:0 0 0 3px rgba(255,204,0,.15)}"
-      ".badge{background:#f6c21c;color:#1a1405;border-radius:5px;padding:1px 8px;font-weight:750}"
-      ".big{font-size:24px;font-weight:800;color:#ffcc00}"
+      "#q:focus{border-color:#c7b280;box-shadow:0 0 0 3px rgba(199,178,128,.15)}"
+      ".badge{background:#c7b280;color:#1a1405;border-radius:5px;padding:1px 8px;font-weight:750}"
+      ".big{font-size:24px;font-weight:800;color:#c7b280}"
       // RTL narrow: nav becomes top chip bar, rows stack, no clipping/crowding
       "@media (max-width:820px){.layout{flex-direction:column}"
       "nav{width:100%;flex:none;height:auto;position:static;display:flex;flex-wrap:wrap;gap:4px;padding:16px 12px 4px}"
@@ -354,7 +354,7 @@ static std::string SettingsHtml() {
       ".choices{justify-content:flex-start}}"
       "</style></head><body><div class=layout><nav>"
       "<div class=brandline dir=ltr style='font-weight:700;font-size:15px;letter-spacing:2.5px;padding:2px 16px 20px;text-align:start'>"
-      "ONYX <span class=badge>RUST</span> <span style='color:#f6c21c;font-size:12px'>◆</span></div>";
+      "ONYX <span class=badge>RUST</span> <span style='color:#c7b280;font-size:12px'>◆</span></div>";
   struct Sec { const char* id; const char* ar; const char* en; };
   static const Sec kSecs[] = {
       {"appearance", "المظهر", "Appearance"}, {"search", "محرك البحث", "Search"},
@@ -406,12 +406,65 @@ static std::string SettingsHtml() {
        "stroke=currentColor stroke-width=2><path d='M10.5 4.3a6.2 6.2 0 1 0 .001 0'/>"
        "<path d='M15.2 15.2 20 20'/></svg>"
        "<input id=q placeholder=\"" + L("ابحث في الإعدادات", "Search settings") + "\"></div>"
-       "<script>document.getElementById('q').addEventListener('input',function(e){"
-       "var q=e.target.value.toLowerCase();document.querySelectorAll('.row').forEach(function(r){"
+       "<script>document.addEventListener('DOMContentLoaded',function(){"
+       "document.getElementById('q').addEventListener('input',function(e){"
+       "var q=e.target.value.toLowerCase();"
+       "if(q){document.querySelectorAll('.settings-section').forEach(function(sec){sec.style.display='';});"
+       "var ov=document.getElementById('sec-overview');if(ov)ov.style.display='none';}"
+       "document.querySelectorAll('.row').forEach(function(r){"
        "r.style.display=r.textContent.toLowerCase().includes(q)?'':'none';});});"
-       "document.querySelectorAll('nav a').forEach(function(a){a.addEventListener('click',function(){"
-       "document.querySelectorAll('nav a').forEach(function(x){x.classList.remove('active')});"
-       "a.classList.add('active');});});</script>";
+       // Abdullah: each settings section is its own view.
+       // Clicking a section shows only it (no long scroll page,
+       // no content leaking between sections); back returns to
+       // the overview. Search temporarily shows matches across
+       // sections.
+       "var main=document.querySelector('main');"
+       "var secs=[];"
+       "document.querySelectorAll('h2[id^=sec-]').forEach(function(h){"
+       "var sec=document.createElement('section');"
+       "sec.dataset.sec=h.id;sec.className='settings-section';"
+       "h.parentNode.insertBefore(sec,h);"
+       "var n=h;while(n&&!(n.tagName==='H2'&&n!==h)){var nx=n.nextSibling;"
+       "sec.appendChild(n);n=nx;}"
+       "secs.push(sec);});"
+       "var back=document.createElement('button');back.id='sec-back';"
+       "back.textContent=document.documentElement.lang==='en'?'\\u2190 All settings':'\\u2192 كل الإعدادات';"
+       "back.style.cssText='display:none;background:#1c1a14;color:#f0d48a;"
+       "border:1px solid rgba(217,169,63,.45);border-radius:999px;"
+       "padding:7px 16px;font-size:14px;cursor:pointer;margin:0 0 14px';"
+       "main.insertBefore(back,main.children[2]||null);"
+       "function setActive(id){document.querySelectorAll('nav a').forEach(function(x){"
+       "x.classList.toggle('active',x.getAttribute('href')==='#'+id);});}"
+       "function showSection(id){secs.forEach(function(sec){"
+       "sec.style.display=sec.dataset.sec===id?'':'none';});"
+       "back.style.display='';setActive(id);window.scrollTo(0,0);"
+       "var h=document.getElementById(id);"
+       "document.title='SETTINGS_SECTION:'+id+':'+(h?h.textContent:'');}"
+       "function showOverview(){secs.forEach(function(sec){"
+       "sec.style.display='none';});back.style.display='none';"
+       "setActive('');window.scrollTo(0,0);"
+       "document.title='SETTINGS_OVERVIEW';"
+       "var ov=document.getElementById('sec-overview');"
+       "if(ov)ov.style.display='';}"
+       "var ov=document.createElement('div');ov.id='sec-overview';"
+       "ov.style.cssText='display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;margin-top:18px';"
+       "secs.forEach(function(sec){var h=sec.querySelector('h2');"
+       "var card=document.createElement('button');"
+       "card.textContent=h?h.textContent:sec.dataset.sec;"
+       "card.style.cssText='text-align:start;background:rgba(21,19,18,.94);"
+       "color:#f0d48a;border:1px solid rgba(217,169,63,.35);border-radius:14px;"
+       "padding:18px;font-size:16px;cursor:pointer';"
+       "card.onclick=function(){ov.style.display='none';showSection(sec.dataset.sec);};"
+       "ov.appendChild(card);});"
+       "main.appendChild(ov);"
+       "back.onclick=function(){showOverview();};"
+       "document.querySelectorAll('nav a[href^=\"#sec-\"]').forEach(function(a){"
+       "a.addEventListener('click',function(e){e.preventDefault();"
+       "var ov2=document.getElementById('sec-overview');"
+       "if(ov2)ov2.style.display='none';"
+       "showSection(a.getAttribute('href').slice(1));});});"
+       "showOverview();});"
+       "</script>";
   auto row = [&](const std::string& label, const std::string& sub,
                  const std::string& control) {
     h += "<div class=row><div>" + label +
@@ -419,8 +472,18 @@ static std::string SettingsHtml() {
          "</div><div>" + control + "</div></div>";
   };
   h += "<h2 id=sec-appearance>" + L("المظهر", "Appearance") + "</h2>";
-  row(L("الهوية", "Theme"), L("أسود وذهبي ONYX RUST", "ONYX RUST black and gold"),
-      "<span style='color:#ffcc00'>◆</span> <span class=badge>RUST</span>");
+  {
+    std::string theme = "onyx";
+    for (auto& u : g_profile.unknown_lines)
+      if (u.rfind("theme=", 0) == 0) theme = u.substr(6);
+    row(L("الهوية", "Theme"),
+        L("الافتراضي فحمي داكن وذهبي عتيق كما ONYX CODE",
+          "Default deep charcoal & antique gold, as ONYX CODE"),
+        ChoiceLinks("theme",
+                    {{"onyx", L("أسود/ذهبي", "Black/Gold")},
+                     {"classic", L("كلاسيك بني", "Classic brown")}},
+                    theme));
+  }
   row(L("شريط الإشارات على صفحة البداية", "Bookmarks bar on New Tab"), "",
       ToggleLink("bookmarks_bar", g_profile.bookmarks_bar));
   row(L("شريط الإشارات دائمًا", "Always show bookmarks bar"),

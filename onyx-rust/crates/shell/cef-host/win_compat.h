@@ -7,8 +7,8 @@
 // الروابط في مسارات خاصة تتحقق بـfilesystem::is_symlink في
 // تنفيذ Windows لـRemovePrivateTree (stage7_host.cc)، وصلاحيات
 // 0600/0700 على Windows من ACL مجلد المستخدم المؤقت لا بتات
-// POSIX. الطباعة GTK/CUPS وX11 على Linux فقط: dlopen هنا يفشل
-// صراحة في مسار الطباعة (عيب مسجل)، وموضع الماوس في
+// POSIX. الطباعة على Windows أصلية في CEF (لا CefPrintHandler
+// ولا GTK/CUPS)، وموضع الماوس في
 // PollTabDrag من GetCursorPos أصلًا على Windows.
 #pragma once
 #ifdef _WIN32

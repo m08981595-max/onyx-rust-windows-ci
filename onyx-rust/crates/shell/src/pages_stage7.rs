@@ -130,7 +130,7 @@ fn key_set(dir: &Path, key: &str, value: &str) {
 
 const STYLE: &str = "<style>body{font-family:sans-serif;background:#0a0a0c;color:#f5f5f7;\
 margin:0;padding:28px 36px}h1{font-size:26px}a{color:#ffd60a}table{width:100%;\
-border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #2a2a30;text-align:right}\
+border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #2a2a30;text-align:start}\
 input,select,textarea{background:#17171c;color:#fff;border:1px solid #333;border-radius:8px;\
 padding:8px;min-width:280px}textarea{width:92%;min-height:110px}\
 button{background:#fff;color:#000;border:0;border-radius:8px;padding:8px 16px;cursor:pointer;margin:4px}\
@@ -141,6 +141,15 @@ border-radius:10px}.warn{color:#ffb340}code{direction:ltr;unicode-bidi:embed}\
 .bubble{border-radius:14px;padding:12px 16px;margin:10px 0;max-width:82%;white-space:pre-wrap}\
 .user{background:#26262e;margin-inline-start:auto}.assistant{background:#17171c;border:1px solid #333}\
 .system{background:#2a2113;border:1px solid #6b5518}.gate{display:inline-block;padding:2px 10px;border-radius:999px;border:1px solid #444;font-size:13px}.gate-ready{border-color:#2f5d2f;color:#9fe8a9}.gate-blocked{border-color:#6b5518;color:#ffb340}.chip{display:inline-block;padding:1px 8px;border-radius:999px;background:#26262e;color:#ffd60a;font-size:12px}</style>";
+
+fn ui_lang_dir(profile_dir: &Path) -> (&'static str, &'static str) {
+    let text = std::fs::read_to_string(profile_dir.join("profile.txt")).unwrap_or_default();
+    if text.lines().any(|l| l.trim() == "language=en") {
+        ("en", "ltr")
+    } else {
+        ("ar", "rtl")
+    }
+}
 
 fn shell(dir: &Path, title: &str, private: bool, body: &str) -> String {
     let notice = take_notice(dir);
@@ -154,8 +163,9 @@ fn shell(dir: &Path, title: &str, private: bool, body: &str) -> String {
     } else {
         ""
     };
+    let (lang_code, ui_dir) = ui_lang_dir(dir);
     format!(
-        "<!doctype html><html lang=ar dir=rtl><head><meta charset=utf-8>\
+        "<!doctype html><html lang={lang_code} dir={ui_dir}><head><meta charset=utf-8>\
          <title>{title} — ONYX RUST</title>{STYLE}</head><body>\
          <main aria-label=\"{title}\"><h1>{title}</h1>{notice_html}{private_html}{body}</main></body></html>"
     )

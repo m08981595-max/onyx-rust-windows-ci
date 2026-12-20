@@ -38,6 +38,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <set>
 #include <vector>
 #include <cerrno>
@@ -256,6 +257,7 @@ int onyx_favicon_cache_fresh(long long, long long);
 // مضمّن حرفيًا؛ الكروم العلوي صفحة ويب منه لا رسم
 // تقريبي فوق طبقات TEAM18-27.
 #include "chrome_ui_html.h"
+#include "onyx_updater.h"
 
 // TEAM28: كل نسب الكروم العلوي من نظام التصميم
 // الواحد في chrome_soft_geometry.h (مقاس من مرجعي
@@ -278,6 +280,12 @@ constexpr int kVerticalTabsWidth = 220;
 constexpr int kSidebarWidth = 42;
 constexpr int kSidebarEdge = 1;
 constexpr int kSidebarButton = 32;
+// مقياس كروم عبد الله: كوده عند 1344 بارتفاع 190 وثلاثة
+// تبويبات ~298؛ بلا مقياس صار التبويب الوحيد ~800 والشريط
+// ربع نافذة 800 (لقطة جهاز عبد الله). 72% يحفظ الهوية
+// والنسب: ارتفاع 137، تبويب أقصاه 320 قبل المقياس=230 فعليًا.
+constexpr int kChromeUiHeight = 137;  // round(190 * 0.72)
+constexpr int kChromeTabStripHeight = 66;  // round(92 * 0.72)
 constexpr int kSidebarIcon = 20;
 constexpr int kToolbarIcon = 20;
 constexpr int kTabIcon = design::kTabIcon;
@@ -1845,6 +1853,10 @@ struct Options {
   // للتكرار (navigate/activate/back/forward/scroll/
   // extract-scroll/suspend-inactive). لا واجهة مستخدم.
   std::vector<std::tuple<int, std::string, std::string>> actions_after;
+  bool check_update_now = false;
+  bool apply_update_now = false;
+  std::string update_manifest_url;
+  std::string current_version_override;
 };
 static Options g_opt;
 static int g_blocked_total = 0;
@@ -1855,6 +1867,19 @@ static int g_pdf_switches_code = 0;
 static int g_windows_open = 0;
 static onyx::Profile g_profile;
 static std::string g_profile_dir;
+// Self-update state (Windows/GitHub Releases): startup check only
+// notifies via banner; install starts from banner or explicit flag.
+static std::mutex g_update_mu;
+static std::string g_update_available_version;
+static bool g_update_busy = false;
+static void WriteUpdateStatus(const std::string& state,
+                              const std::string& detail) {
+  if (g_profile_dir.empty()) return;
+  std::ofstream out(g_profile_dir + "/update-status.txt",
+                    std::ios::trunc);
+  out << "state=" << state << "\n" << detail << "\n";
+}
+static void StartUpdateCheck(bool apply, int delay_seconds);
 // مجلد نافذة الخاصة الأولى يُنشأ في main قبل CEF حتى يكون
 // فشله خروجًا صريحًا لا نافذة على بروفايل العادية (C6-PRIV).
 static std::string g_initial_private_dir;
@@ -3351,6 +3376,7 @@ class SizedPanelDelegate : public CefPanelDelegate {
     return CefSize(w_, h_);
   }
   void SetWidth(int w) { w_ = w; }
+  void SetHeight(int h) { h_ = h; }
   CefSize GetMinimumSize(CefRefPtr<CefView>) override {
     // TEAM17-TAB-SIDEBAR: حد أدنى عبر المفوّض لا
     // يُحترم للوحة ذات BoxLayout (مقاس حيًا:
@@ -3466,9 +3492,9 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
     // مرساة الصورة: يسارًا في RTL (x=12) ومرآتها
     // يمينًا في LTR، تحت الكروم مباشرة (y=87).
     int x = g_profile.Ar() ? 12 : g_opt.width - 392;
-    // TEAM28: تحت كروم الويب 190، وارتفاع محبوس بالنافذة.
-    return CefRect(x, 196, 380,
-                   std::min(569, std::max(200, g_opt.height - 206)));
+    // تحت كروم الويب المقاس 137، وارتفاع محبوس بالنافذة.
+    return CefRect(x, layout::kChromeUiHeight + 6, 380,
+                   std::min(569, std::max(200, g_opt.height - layout::kChromeUiHeight - 16)));
   }
   void OnWindowCreated(CefRefPtr<CefWindow> window) override {
     window_ = window;
@@ -3868,8 +3894,8 @@ class SiteInfoPopup : public CefWindowDelegate, public CefButtonDelegate {
   CefRect GetInitialBounds(CefRefPtr<CefWindow>) override {
     int x = g_profile.Ar() ? g_opt.width - 372 : 12;
     int h = 150 + static_cast<int>(perms_.size()) * 40 + 120;
-    return CefRect(x, 196, 360,
-                   std::min(h, std::max(200, g_opt.height - 206)));
+    return CefRect(x, layout::kChromeUiHeight + 6, 360,
+                   std::min(h, std::max(200, g_opt.height - layout::kChromeUiHeight - 16)));
   }
   void OnWindowCreated(CefRefPtr<CefWindow> window) override {
     window_ = window;
@@ -4619,7 +4645,16 @@ class ShellClient : public CefClient,
   // النظام بمعالجين حقيقيين (كانا غائبين: بحث بلا
   // عدّاد وطباعة نظام بلا إلغاء مسجل).
   CefRefPtr<CefFindHandler> GetFindHandler() override { return this; }
-  CefRefPtr<CefPrintHandler> GetPrintHandler() override { return this; }
+  CefRefPtr<CefPrintHandler> GetPrintHandler() override {
+#ifdef _WIN32
+    // CefPrintHandler عقد Linux فقط؛ إرجاعه على Windows
+    // كان يحوّل الطباعة لمسار GTK/CUPS الغائب. nullptr
+    // يترك حوار/مهمة طباعة Windows الأصلية في CEF تعمل.
+    return nullptr;
+#else
+    return this;
+#endif
+  }
   void OnFindResult(CefRefPtr<CefBrowser> browser, int identifier,
                     int count, const CefRect& selection_rect,
                     int active_ordinal, bool final_update) override;
@@ -4856,6 +4891,7 @@ struct Tab {
   std::string favicon_url;
   std::string favicon_origin;
   CefRefPtr<CefImage> favicon_image;
+  std::string favicon_data;  // VIS2FR-01: data URI لكروم HTML
   // حالة تعليق مقاسة من العارض (S6-06): صوت مشغّل/نموذج
   // غير محفوظ، مع وقت القياس حتى لا يُبنى قرار على قديم.
   bool audible = false;
@@ -5154,13 +5190,13 @@ class ChromeUiDelegate : public CefBrowserViewDelegate {
     return CEF_RUNTIME_STYLE_ALLOY;
   }
   CefSize GetPreferredSize(CefRefPtr<CefView>) override {
-    return CefSize(0, 190);  // 92 شريط + 98 تولبار من الكود
+    return CefSize(0, layout::kChromeUiHeight);
   }
   CefSize GetMinimumSize(CefRefPtr<CefView>) override {
-    return CefSize(0, 190);
+    return CefSize(0, layout::kChromeUiHeight);
   }
   CefSize GetMaximumSize(CefRefPtr<CefView>) override {
-    return CefSize(100000, 190);
+    return CefSize(100000, layout::kChromeUiHeight);
   }
   IMPLEMENT_REFCOUNTING(ChromeUiDelegate);
 };
@@ -5184,6 +5220,10 @@ class ChromeUiClient : public CefClient,
                        public CefDragHandler,
                        public CefLifeSpanHandler {
  public:
+  // SUSPENDMEM: معرّف متصفح الكروم المتوقع؛ رسالة هوية
+  // العارض لا تُقبل إلا من هذا المتصفح نفسه (العميل هذا
+  // ملحق بعرض الكروم وحده أصلًا، والمعرّف تحقق ثانٍ).
+  int chrome_browser_id = 0;
   CefRefPtr<CefMessageRouterBrowserSide> router;
   std::function<void()> on_loaded;
   std::function<void(const std::vector<CefDraggableRegion>&)>
@@ -5221,6 +5261,31 @@ class ChromeUiClient : public CefClient,
   bool OnProcessMessageReceived(
       CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
       CefProcessId source, CefRefPtr<CefProcessMessage> message) override {
+    // SUSPENDMEM: هوية عملية عارض الكروم (pid+زمن بدء)
+    // يبلّغها كود العارض الأصلي وحده؛ النوع زُرع في
+    // extra_info عند إنشاء المتصفح من المضيف فلا تصنعه
+    // صفحة ويب، والقبول مشروط بمطابقة متصفح الكروم.
+    if (message->GetName() == "onyx-renderer-identity") {
+      auto args = message->GetArgumentList();
+      std::string kind =
+          args->GetSize() > 0 ? args->GetString(0).ToString() : "";
+      int pid = args->GetSize() > 1 ? args->GetInt(1) : 0;
+      std::string start =
+          args->GetSize() > 2 ? args->GetString(2).ToString() : "";
+      bool start_ok = !start.empty() &&
+          start.find_first_not_of("0123456789-") == std::string::npos;
+      if (!browser || kind != "chrome" || pid <= 0 || !start_ok ||
+          (chrome_browser_id != 0 &&
+           browser->GetIdentifier() != chrome_browser_id)) {
+        Log("CHROME_RENDERER_REJECTED",
+            "kind=" + kind + " pid=" + std::to_string(pid));
+        return true;
+      }
+      Log("CHROME_RENDERER",
+          "pid=" + std::to_string(pid) + " start=" + start +
+              " browser=" + std::to_string(browser->GetIdentifier()));
+      return true;
+    }
     return router &&
            router->OnProcessMessageReceived(browser, frame, source,
                                             message);
@@ -5320,6 +5385,31 @@ class ShellWindow : public CefWindowDelegate,
   bool CanClose(CefRefPtr<CefWindow>) override;
   void OnWindowBoundsChanged(CefRefPtr<CefWindow>,
                              const CefRect& bounds) override {
+    // Responsive chrome: scale with window size (DIP, so DPI
+    // is already accounted by CEF Views), clamped so small
+    // windows are not inflated and large ones not empty.
+    // 1280x800 -> 0.72 (Abdullah approved), range 0.55..0.85.
+    {
+      double f = std::min(bounds.width / 1280.0, bounds.height / 800.0);
+      double scale = std::clamp(0.72 * f, 0.55, 0.85);
+      int milli = static_cast<int>(scale * 1000 + 0.5);
+      if (milli != chrome_scale_milli_ && chrome_delegate_) {
+        chrome_scale_milli_ = milli;
+        chrome_delegate_->SetHeight(
+            static_cast<int>(190 * scale + 0.5) +
+            (dl_panel_open_ ? 270 : 0));
+        if (chrome_panel_) chrome_panel_->Layout();
+        if (window_) window_->Layout();
+        Log("CHROME_SCALE", "scale=" + std::to_string(milli) +
+                                " height=" +
+                                std::to_string(
+                                    static_cast<int>(190 * scale + 0.5)) +
+                                " window=" +
+                                std::to_string(bounds.width) + "x" +
+                                std::to_string(bounds.height));
+        PushChromeState();
+      }
+    }
     // HARD-02: حد 1080 نافذ عبر عرض مفضل لحاوية العنوان.
     if (!omnibox_delegate_) return;
     // TEAM11/TEAM19: حجز أزرار 300 (كان 400 Brave فحبة
@@ -5488,9 +5578,20 @@ class ShellWindow : public CefWindowDelegate,
   // (extra_info يصل العارض في OnBrowserCreated قبل أي
   // سياق صفحة) فلا سباق رسالة عملية مع أول حقن.
   CefRefPtr<CefDictionaryValue> PrivateExtraInfo() const {
-    if (!private_window_) return nullptr;
+    return BrowserExtraInfo("tab");
+  }
+  // SUSPENDMEM: نوع المتصفح (tab/chrome/popup) يزرعه
+  // المضيف في extra_info عند الإنشاء فيصل العارض في
+  // OnBrowserCreated قبل أي سياق صفحة؛ به يبلّغ العارض
+  // هويته (pid+زمن بدء) فيميّز المجس عارض الكروم من
+  // عارضي التبويبات بيقين لا بحجمه أو عمره. مجلد الخاصة
+  // للتبويبات/المنبثقات كما كان؛ الكروم بلا مجلد كما كان
+  // (extra_info فارغًا قبلًا) فلا يتغير عزل خاصة/بروفايل.
+  CefRefPtr<CefDictionaryValue> BrowserExtraInfo(const char* kind) const {
     auto info = CefDictionaryValue::Create();
-    info->SetString("onyx_private_dir", private_dir_);
+    info->SetString("onyx_browser_kind", kind);
+    if (private_window_ && std::string(kind) != "chrome")
+      info->SetString("onyx_private_dir", private_dir_);
     return info;
   }
   CefRefPtr<CefRequestContext> RequestContext() const {
@@ -5920,6 +6021,10 @@ class ShellWindow : public CefWindowDelegate,
   CefRefPtr<CefPanel> sidebar_wrap_;  // TEAM18: سكة 42 + حد 1
   CefRefPtr<CefPanel> toolbar_;
   CefRefPtr<CefBrowserView> chrome_view_;
+  CefRefPtr<CefPanel> chrome_panel_;
+  SizedPanelDelegate* chrome_delegate_ = nullptr;
+  int chrome_scale_milli_ = 720;  // responsive chrome scale x1000
+  bool dl_panel_open_ = false;
   CefRefPtr<ChromeUiClient> chrome_client_;
   CefRefPtr<CefMessageRouterBrowserSide> chrome_router_;
   ChromeQueryHandler chrome_query_handler_;
@@ -7298,6 +7403,29 @@ static CefRefPtr<CefImage> MakeFaviconImage(const std::string& bytes) {
   return ok && !image->IsEmpty() ? image : nullptr;
 }
 
+// VIS2FR-01: favicon المنظّم (PNG/JPEG) كـdata URI
+// لجسر كروم HTML الظاهر؛ بلا هذا كان المعيّن مكانه.
+static std::string FaviconDataUri(const std::string& bytes) {
+  static const char* kB64 =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out = (bytes.size() > 3 &&
+                     static_cast<unsigned char>(bytes[0]) == 0xff &&
+                     static_cast<unsigned char>(bytes[1]) == 0xd8)
+                        ? "data:image/jpeg;base64,"
+                        : "data:image/png;base64,";
+  for (size_t i = 0; i < bytes.size(); i += 3) {
+    unsigned v = static_cast<unsigned char>(bytes[i]) << 16;
+    int rem = static_cast<int>(bytes.size() - i);
+    if (rem > 1) v |= static_cast<unsigned char>(bytes[i + 1]) << 8;
+    if (rem > 2) v |= static_cast<unsigned char>(bytes[i + 2]);
+    out += kB64[(v >> 18) & 63];
+    out += kB64[(v >> 12) & 63];
+    out += rem > 1 ? kB64[(v >> 6) & 63] : '=';
+    out += rem > 2 ? kB64[v & 63] : '=';
+  }
+  return out;
+}
+
 onyx::SiteShields ShellWindow::SiteShieldsFor(const std::string& host) {
   if (private_window_) {
     auto it = private_sites_.find(host);
@@ -8147,7 +8275,7 @@ void ShellWindow::RebuildSidebar() {
       {icon::kReader, "وضع القراءة", "Speedreader"},
       {icon::kGear, "الإعدادات", "Settings"},
   };
-  const int rail_h = std::max(200, g_opt.height - 140);
+  const int rail_h = std::max(200, g_opt.height - layout::kChromeUiHeight);
   int page_index = 0;
   int cursor = 0;  // y الحالي داخل السكة
   auto glass_btn = [&](int h, bool sep_line = false) {
@@ -8351,9 +8479,53 @@ void ShellWindow::ApplySetting(const std::string& key,
     RefreshChrome();
     return;
   }
+  else if (key == "theme") {
+    if (val == "onyx" || val == "classic") {
+      std::string line = "theme=" + val;
+      bool replaced = false;
+      for (auto& u : g_profile.unknown_lines)
+        if (u.rfind("theme=", 0) == 0) { u = line; replaced = true; }
+      if (!replaced) g_profile.unknown_lines.push_back(line);
+      if (!private_window_) SaveProfileNow();
+      Log("THEME_SET", val);
+      RefreshChrome();
+      for (auto& t : tabs_)
+        if (t.url.rfind("onyx://", 0) == 0 && t.view &&
+            t.view->GetBrowser())
+          t.view->GetBrowser()->GetMainFrame()->LoadURL(
+              LoadUrlFor(t.url));
+      Log("SETTING_SET", key + "=" + val);
+      return;
+    }
+  }
   else if (key == "search_engine") g_profile.search_engine = val;
   else if (key == "language") {
-    if (val == "ar" || val == "en") g_profile.lang = val;
+    if (val == "ar" || val == "en") {
+      g_profile.lang = val;
+      if (!private_window_) SaveProfileNow();
+      Log("LANGUAGE_SET",
+          "lang=" + val + " dir=" + (val == "ar" ? "rtl" : "ltr"));
+      // Flip the whole UI now: chrome via state push, internal
+      // pages by reloading them in the new direction.
+      RefreshChrome();
+      for (auto& t : tabs_) {
+        if (t.url.rfind("onyx://", 0) == 0 && t.view &&
+            t.view->GetBrowser()) {
+          std::string page = t.url.substr(
+              7, t.url.find('?') == std::string::npos
+                     ? std::string::npos
+                     : t.url.find('?') - 7);
+          std::string load =
+              page == "newtab"
+                  ? DataUrl(StartPageHtml(g_blocked_total, -2,
+                                          private_window_))
+                  : LoadUrlFor(t.url);
+          t.view->GetBrowser()->GetMainFrame()->LoadURL(load);
+        }
+      }
+      Log("SETTING_SET", key + "=" + val);
+      return;
+    }
   } else if (key == "startup") {
     if (val == "ntp" || val == "restore") g_profile.startup = val;
   } else if (key == "suspend_idle_minutes") {
@@ -8650,6 +8822,7 @@ void ShellWindow::CloseRight(size_t index) {
 }
 
 void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
+  Log("STARTUP", "window-created");
   window_ = window;
   ++g_windows_open;
   window->SetTitle(private_window_ ? "ONYX RUST — Private" : "ONYX RUST");
@@ -8724,8 +8897,8 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
     edge->SetBackgroundColor(color::kSidebarEdge);
     // TEAM19: حد أيمن زجاجي من عمود الصورة الأخير.
     auto edge_img = icon::SidebarGlassImage(
-        1, std::max(200, g_opt.height - 140),
-        0, std::max(200, g_opt.height - 140), 42);
+        1, std::max(200, g_opt.height - layout::kChromeUiHeight),
+        0, std::max(200, g_opt.height - layout::kChromeUiHeight), 42);
     edge->SetImage(CEF_BUTTON_STATE_NORMAL, edge_img);
     edge->SetImage(CEF_BUTTON_STATE_HOVERED, edge_img);
     edge->SetImage(CEF_BUTTON_STATE_PRESSED, edge_img);
@@ -9449,7 +9622,7 @@ void ShellWindow::LoadIntoTab(Tab& tab, const std::string& url) {
   }
   std::string load = url;
   if (url == "onyx://newtab" || url.rfind("onyx://newtab?", 0) == 0) {
-    tab.title = "New Tab";
+    tab.title = InternalTabTitle("newtab");  // VIS2FR-09
     auto params = onyx::QueryParams(url);
     int edit_index = params.count("edit") ? std::atoi(params["edit"].c_str())
                                           : -2;
@@ -9557,6 +9730,10 @@ void ShellWindow::LoadIntoTab(Tab& tab, const std::string& url) {
   if (tab.view && tab.view->GetBrowser()) {
     tab.view->GetBrowser()->GetMainFrame()->LoadURL(load);
   }
+  // VIS2FR-09: عنوان داخلي حي قابل للفحص لكل slug.
+  if (tab.url.rfind("onyx://", 0) == 0)
+    Log("INTERNAL_TAB_TITLE",
+        "page=" + tab.url.substr(7) + " title=" + tab.title);
   RefreshChrome();
   SaveSession();
 }
@@ -9657,6 +9834,7 @@ void ShellWindow::OpenTab(const std::string& url_in, bool activate,
       RegisterNewTabView(private_window_);
     load = DataUrl(StartPageHtml(g_blocked_total, edit_index, private_window_));
     tab.url = "onyx://newtab";
+    tab.title = InternalTabTitle("newtab");  // VIS2FR-09
   } else if (url.rfind("onyx://", 0) == 0) {
     std::string page = url.substr(7, url.find('?') == std::string::npos ? std::string::npos : url.find('?') - 7);
     tab.title = InternalTabTitle(page);
@@ -9738,6 +9916,9 @@ void ShellWindow::OpenTab(const std::string& url_in, bool activate,
     if (tab.view->GetBrowser())
       tab.browser_id = tab.view->GetBrowser()->GetIdentifier();
   }
+  if (tab.url.rfind("onyx://", 0) == 0)
+    Log("INTERNAL_TAB_TITLE",
+        "page=" + tab.url.substr(7) + " title=" + tab.title);
   tabs_.push_back(tab);
   size_t index = tabs_.size() - 1;
   Log(tab.suspended ? "TAB_OPENED_SUSPENDED" : "TAB_OPENED",
@@ -10348,12 +10529,14 @@ bool ShellWindow::SuspendTab(size_t index) {
   // ولا نموذج غير محفوظ؛ لا تعليق غير مقاس أبدًا.
   long long measured_age_ms = static_cast<long long>(
       (NowS() - tab.state_measured_s) * 1000);
+  int suspended_browser_id = tab.browser_id;  // SUSPENDMEM
   DestroyTabBrowser(tab);
   tab.browser_id = 0;
   tab.suspended = true;
   tab.has_pending_scroll = false;
   Log("TAB_SUSPENDED",
-      "index=" + std::to_string(index) + " " +
+      "index=" + std::to_string(index) +
+          " browser=" + std::to_string(suspended_browser_id) + " " +
           SafeUrlForLog(tab.url) +
           " entries=" + std::to_string(tab.nav.entries.size()) +
           " nav_index=" + std::to_string(tab.nav.index) +
@@ -12128,18 +12311,21 @@ void ShellWindow::BuildChromeUi(CefRefPtr<CefPanel> main_column) {
         SetChromeDragRegions(r);
       };
   CefBrowserSettings settings;
-  settings.background_color = CefColorSetARGB(255, 20, 17, 9);
+  settings.background_color = CefColorSetARGB(255, 11, 11, 13);
   chrome_view_ = CefBrowserView::CreateBrowserView(
-      chrome_client_, DataUrl(onyx::chrome_ui::kHtml), settings, nullptr,
-      request_context_, new ChromeUiDelegate());
-  // الحجم 190 من مفوّض العرض (preferred/min/max).
-  chrome_view_->SetBackgroundColor(CefColorSetARGB(255, 20, 17, 9));
-  // ارتفاع 190 مضمون بلوحة حاوية (مفوّض حجم العرض
+      chrome_client_, DataUrl(onyx::chrome_ui::kHtml), settings,
+      BrowserExtraInfo("chrome"), request_context_,
+      new ChromeUiDelegate());
+  // الحجم 137 (190×0.72) من مفوّض العرض.
+  chrome_view_->SetBackgroundColor(CefColorSetARGB(255, 11, 11, 13));
+  // ارتفاع 137 مضمون بلوحة حاوية (مفوّض حجم العرض
   // وحده أعطى ارتفاع صفر حيًا فملأ المحتوى النافذة).
-  auto chrome_panel = CefPanel::CreatePanel(new SizedPanelDelegate(
-      0, 190, CefColorSetARGB(255, 20, 17, 9)));
-  chrome_panel->SetBackgroundColor(CefColorSetARGB(255, 20, 17, 9));
-  // تخطيط أفقي بحد أدنى للمحور العرضي 190 كما شريط
+  chrome_delegate_ = new SizedPanelDelegate(
+      0, layout::kChromeUiHeight, CefColorSetARGB(255, 11, 11, 13));
+  auto chrome_panel = CefPanel::CreatePanel(chrome_delegate_);
+  chrome_panel_ = chrome_panel;
+  chrome_panel->SetBackgroundColor(CefColorSetARGB(255, 11, 11, 13));
+  // تخطيط أفقي بحد أدنى للمحور العرضي 137 كما شريط
   // التبويبات تمامًا: FillLayout حسب المفضل من عرض
   // المتصفح (صفر) فانهار الارتفاع حيًا.
   CefBoxLayoutSettings chrome_settings;
@@ -12147,7 +12333,7 @@ void ShellWindow::BuildChromeUi(CefRefPtr<CefPanel> main_column) {
   chrome_settings.inside_border_horizontal_spacing = 0;
   chrome_settings.inside_border_vertical_spacing = 0;
   chrome_settings.between_child_spacing = 0;
-  chrome_settings.minimum_cross_axis_size = 190;
+  chrome_settings.minimum_cross_axis_size = layout::kChromeUiHeight;
   chrome_settings.cross_axis_alignment = CEF_AXIS_ALIGNMENT_STRETCH;
   auto chrome_layout = chrome_panel->SetToBoxLayout(chrome_settings);
   chrome_panel->AddChildView(chrome_view_);
@@ -12155,20 +12341,28 @@ void ShellWindow::BuildChromeUi(CefRefPtr<CefPanel> main_column) {
   main_column->AddChildView(chrome_panel);
   if (chrome_view_->GetBrowser())
     chrome_browser_id_ = chrome_view_->GetBrowser()->GetIdentifier();
-  Log("CHROME_UI", "embedded=onyx-browser-ui.html height=190 browser=" +
+  chrome_client_->chrome_browser_id = chrome_browser_id_;
+  Log("CHROME_UI", "embedded=onyx-browser-ui.html height=" +
+                       std::to_string(layout::kChromeUiHeight) +
+                       " scale=0.72 tab_max=230 browser=" +
                        std::to_string(chrome_browser_id_));
 }
 
 void ShellWindow::ChromeLoaded() {
   if (!chrome_view_ || !chrome_view_->GetBrowser()) return;
   chrome_browser_id_ = chrome_view_->GetBrowser()->GetIdentifier();
+  if (chrome_client_) chrome_client_->chrome_browser_id = chrome_browser_id_;
   static const char* kBridge = R"ONYXJS(
 (function(){
  if(window.__onyxChrome)return; window.__onyxChrome=1;
  var send=function(o){if(window.cefQuery)cefQuery({request:JSON.stringify(o),onSuccess:function(){},onFailure:function(){}});};
  var st=document.createElement('style');
- st.textContent='.browser{max-width:none}'+
-  '.tab{min-width:0}.tab .label{overflow:hidden;text-overflow:ellipsis}'+
+ st.textContent='html{zoom:.72}html,body{overflow:hidden}'+
+  '.browser{width:100%;max-width:none;margin:0!important}'+
+  '.tabbar,.toolbar{direction:ltr}'+
+  '.tabs{justify-content:flex-start}'+
+  '.tab,.tab:nth-child(1),.tab:nth-child(2),.tab:nth-child(3){flex:0 1 320px!important;max-width:320px;min-width:72px}'+
+  '.tab .label{overflow:hidden;text-overflow:ellipsis}'+
   'input.url{background:none;border:0;outline:none;font:inherit;min-width:0}'+
   '.tabbar{-webkit-app-region:drag}'+
   '.tabbar button,.tab,.tabs-menu{-webkit-app-region:no-drag}'+
@@ -12178,7 +12372,33 @@ void ShellWindow::ChromeLoaded() {
   '.tb.back.on,.tb.fwd.on{opacity:1}.tb.fwd{opacity:.5}'+
   '.tb:disabled{cursor:default}.tb{flex:none}.omnibox{min-width:0}'+
   // هدف نقر × أوسع (32) والأيقونة 22 كما الكود.
-  '.tab .close{width:32px;height:32px;padding:5px}';
+  '.tab .close{width:32px;height:32px;padding:5px}'+
+  '.tab .ico{display:grid;place-items:center}'+'.tab .ico img{width:22px;height:22px;display:block}'+
+  '.gchip{flex:none;align-self:center;height:40px;padding:0 18px;border-radius:12px;display:flex;align-items:center;font-size:20px;font-weight:600;cursor:pointer;white-space:nowrap}'+
+  '.omnibox{flex:1 1 auto;max-width:1080px}'+
+  // English: whole chrome mirrors LTR; window controls move to
+  // the right with close outermost (min/max/close), tabs start
+  // left, toolbar nav left and actions right.
+  '.browser.ltr .tabbar{flex-direction:row-reverse;padding:6px 0 0 34px}'+
+  '.browser.ltr .wc{flex-direction:row-reverse;padding-left:0;padding-right:18px}'+
+  '.browser.ltr .tabs{direction:ltr;margin-right:0;margin-left:20px}'+
+  '.browser.ltr .tab{direction:ltr}'+
+  '.browser.ltr .tab.active .label{transform:none}'+
+  '.browser.ltr .toolbar{flex-direction:row-reverse}'+
+  // ONYX CODE identity: deep charcoal base, warm glow, antique
+  // gold only in borders/active/icons. No brown wash.
+  'html,body{background:#050505}'+
+  '.browser:not(.classic){--cream:#e6dcc4;--cream-dim:#ab9876;--gold:#c7b280;--tabbar-1:#1a1816;--tabbar-2:#111010}'+
+  '.browser:not(.classic) .tabbar{background:radial-gradient(520px 120px at 70% 0%,rgba(199,178,128,.08),transparent 70%),linear-gradient(180deg,#1a1816,#111010)}'+
+  '.browser:not(.classic) .tabbar::before{background:linear-gradient(90deg,transparent,rgba(199,178,128,.5),transparent);height:1px}'+
+  '.browser:not(.classic) .toolbar{background:radial-gradient(620px 140px at 85% 0%,rgba(199,178,128,.07),transparent 70%),linear-gradient(180deg,#171513,#0d0c0b);box-shadow:inset 0 1px 0 rgba(199,178,128,.12),inset 0 -1px 0 rgba(0,0,0,.6)}'+
+  '.browser:not(.classic) .tab{color:#ab9876;background:none}'+
+  '.browser:not(.classic) .tab.active{color:#f2e1b8;background:linear-gradient(180deg,#24211c,#1a1816);box-shadow:inset 0 0 0 1px rgba(199,178,128,.5),0 -4px 18px rgba(199,178,128,.10);text-shadow:none}'+
+  '.browser:not(.classic) .tab.active .ico{color:#c7b280}'+
+  '.browser:not(.classic) .omnibox{background:#0a0a09;box-shadow:inset 0 0 0 1px rgba(199,178,128,.4),0 4px 18px rgba(0,0,0,.45)}'+
+  '.browser:not(.classic) .tag{background:#151312;box-shadow:inset 0 0 0 1px rgba(199,178,128,.4)}'+
+  '.browser:not(.classic) .tabs-menu{background:#151312;border-color:rgba(199,178,128,.35)}'+
+  '.browser:not(.classic) .tb .badge{background:#1c1a19;color:#c7b280}';
  document.head.appendChild(st);
  var urlEl=document.querySelector('.omnibox .url');
  var input=document.createElement('input');
@@ -12241,7 +12461,8 @@ void ShellWindow::ChromeLoaded() {
      send({a:'forward'});}});
  var tabsEl=document.querySelector('.tabs');
  function wireTabs(){
-   tabsEl.querySelectorAll('.tab').forEach(function(t,i){
+   tabsEl.querySelectorAll('.tab').forEach(function(t){
+     var i=parseInt(t.dataset.i,10);
      t.onclick=function(e){if(e.target.closest('.close'))return;
        send({a:'tab',i:i});};
      var c=t.querySelector('.close');
@@ -12250,43 +12471,94 @@ void ShellWindow::ChromeLoaded() {
      t.oncontextmenu=function(e){e.preventDefault();
        send({a:'tab-context',i:i,x:Math.round(e.clientX),
              y:Math.round(e.clientY)});};
+     t.onpointerdown=function(e){
+       if(e.target.closest('.close'))return;
+       window.__onyxDrag={from:i,x:e.clientX,y:e.clientY};};
+     t.onpointerup=function(e){
+       var d=window.__onyxDrag; window.__onyxDrag=null;
+       if(!d||Math.abs(e.clientX-d.x)<30)return;
+       var el=document.elementFromPoint(e.clientX,e.clientY);
+       var tgt=el&&el.closest?el.closest('.tab'):null;
+       if(tgt){var to=parseInt(tgt.dataset.i,10);
+         if(!isNaN(to)&&to!==d.from)
+           send({a:'tab-move',from:d.from,to:to});}};
      t.draggable=true;
      t.ondragstart=function(e){
-       e.dataTransfer.setData('text/plain',String(i));};
-     t.ondragover=function(e){e.preventDefault();};
+       e.dataTransfer.setData('text/plain',String(i));
+       e.dataTransfer.effectAllowed='move';};
+     t.ondragover=function(e){e.preventDefault();
+       e.dataTransfer.dropEffect='move';};
      t.ondrop=function(e){e.preventDefault();
        var from=parseInt(e.dataTransfer.getData('text/plain'),10);
        if(!isNaN(from)&&from!==i)send({a:'tab-move',from:from,to:i});};
+   });
+   tabsEl.querySelectorAll('.gchip').forEach(function(c){
+     c.onclick=function(){send({a:'group',i:parseInt(c.dataset.g,10)});};
    });
  }
  wireTabs();
  window.__onyxState=function(s){
    window.__onyxUrl=s.url;
+   var ltr=s.lang==='en';
+   document.documentElement.lang=ltr?'en':'ar';
+   document.documentElement.dir='ltr';
+   var br=document.querySelector('.browser');
+   br.classList.toggle('ltr',ltr);
+   br.classList.toggle('classic',s.theme==='classic');
+   if(s.scale){document.documentElement.style.zoom=s.scale/1000;}
    if(!editing)input.value=s.url;
-   var cur=tabsEl.querySelectorAll('.tab');
-   if(cur.length!==s.tabs.length){
-     tabsEl.innerHTML=s.tabs.map(function(t,i){
+   // VIS2FR-01/02: إعادة بناء عند تغير البنية/المجموعة/
+   // favicon؛ الرقاقة والأيقونة الحقيقية في الكروم الظاهر.
+   var sig=s.tabs.map(function(t){
+     return (t.gid||0)+':'+(t.fav?t.fav.length:0)+':'+
+       (t.collapsed?1:0);}).join(',');
+   if(sig!==window.__onyxSig){
+     window.__onyxSig=sig;
+     var html='',lastG=0;
+     s.tabs.forEach(function(t,i){
+       if(t.gid&&t.gid!==lastG){
+         html+='<div class="gchip" data-g="'+t.gid+'"></div>';
+       }
+       lastG=t.gid||0;
+       if(t.gid&&t.collapsed&&!t.active)return;
        var flex=t.active?298:(i===1?275:(i===2?265:240));
-       return '<div class="tab'+(t.active?' active':'')+
-        '" style="flex:'+flex+' 1 0">'+
-        '<span class="ico"><svg class="i"><use href="#diamond"/></svg></span>'+
+       html+='<div class="tab'+(t.active?' active':'')+
+        '" data-i="'+i+'" style="flex:'+flex+' 1 0">'+
+        '<span class="ico"></span>'+
         '<span class="label"></span>'+
         '<span class="close"><svg class="i"><use href="#x"/></svg></span></div>';
-     }).join('');
-     wireTabs(); cur=tabsEl.querySelectorAll('.tab');
+     });
+     tabsEl.innerHTML=html;
+     var chips=tabsEl.querySelectorAll('.gchip'),ci=0,seen={};
+     s.tabs.forEach(function(t){
+       if(t.gid&&!seen[t.gid]){seen[t.gid]=1;
+         var c=chips[ci++]; if(!c)return;
+         c.style.background=t.gcolor||'#5f6368';
+         c.style.color=t.gblack?'#000':'#fff';
+         c.textContent=(t.gname||'')+(t.collapsed?'  ›':'  ⌄');}});
+     wireTabs();
    }
-   s.tabs.forEach(function(t,i){if(!cur[i])return;
-     cur[i].classList.toggle('active',!!t.active);
-     var l=cur[i].querySelector('.label');
+   var cur=tabsEl.querySelectorAll('.tab');
+   cur.forEach(function(el){
+     var i=parseInt(el.dataset.i,10),t=s.tabs[i]; if(!t)return;
+     el.classList.toggle('active',!!t.active);
+     var l=el.querySelector('.label');
      if(l&&l.textContent!==t.title)l.textContent=t.title;
-     cur[i].title=t.title;});
+     el.title=t.title;
+     var ico=el.querySelector('.ico');
+     var key=t.fav?('f'+t.fav.length):'diamond';
+     if(ico&&ico.dataset.k!==key){
+       ico.dataset.k=key;
+       if(t.fav){var im=document.createElement('img');
+         im.width=16;im.height=16;im.alt='';im.src=t.fav;
+         ico.replaceChildren(im);}
+       else ico.innerHTML='<svg class="i"><use href="#diamond"/></svg>';
+     }});
    var back=document.querySelector('.tb.back');
    if(back){back.classList.toggle('on',!!s.canBack);
      back.disabled=!s.canBack;}
    if(fwdBtn){fwdBtn.classList.toggle('on',!!s.canForward);
      fwdBtn.disabled=!s.canForward;}
-   // TEAM29: نجمة ذهبية ممتلئة عند الإضافة للمفضلة
-   // (كانت لا تتلون أبدًا، عيب TEAM28 المعلن).
    var star=document.querySelector(
      '.ob[aria-label="إضافة للمفضلة"]');
    if(star){star.style.color=s.bookmarked?'#f5c23d':'';
@@ -12294,13 +12566,120 @@ void ShellWindow::ChromeLoaded() {
      if(ssvg)ssvg.style.fill=s.bookmarked?'currentColor':'none';}
    var tag=document.querySelector('.tag');
    if(tag)tag.style.visibility=s.internal?'visible':'hidden';
+   var ub=document.getElementById('onyx-update-banner');
+   if(s.upd&&!window.__onyxUpdDismissed){
+     if(!ub){ub=document.createElement('div');
+       ub.id='onyx-update-banner';
+       ub.style.cssText='position:fixed;bottom:6px;inset-inline-start:10px;z-index:99;background:#2a2110;color:#f5c23d;border:1px solid #f5c23d;border-radius:12px;padding:8px 14px;font-size:19px;display:flex;gap:12px;align-items:center;box-shadow:0 4px 18px rgba(0,0,0,.5)';
+       document.body.appendChild(ub);}
+     ub.innerHTML='';
+     var tx=document.createElement('span');
+     tx.textContent='يتوفر تحديث ONYX RUST '+s.upd;
+     var go=document.createElement('button');
+     go.textContent='حدّث الآن';
+     go.style.cssText='background:#f5c23d;color:#141109;border:0;border-radius:9px;padding:5px 14px;font-size:19px;font-weight:700;cursor:pointer';
+     go.onclick=function(){send({a:'update-now'});};
+     var later=document.createElement('button');
+     later.textContent='لاحقًا';
+     later.style.cssText='background:none;color:#f5c23d;border:1px solid #f5c23d;border-radius:9px;padding:5px 12px;font-size:19px;cursor:pointer';
+     later.onclick=function(){window.__onyxUpdDismissed=1;ub.remove();};
+     ub.append(tx,go,later);
+   } else if(ub)ub.remove();
+   // Downloads: fixed toolbar icon with gold progress ring +
+   // count; panel auto-hides after 6s or outside click.
+   var dlBtn=document.getElementById('onyx-dl-btn');
+   if(!dlBtn){
+     dlBtn=document.createElement('button');
+     dlBtn.id='onyx-dl-btn';dlBtn.className='tb';
+     dlBtn.setAttribute('aria-label','التنزيلات');
+     dlBtn.innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="M12 4v11m-5-4.5L12 15l5-4.5M5 19.5h14"/></svg><span class="badge" id="onyx-dl-badge" style="display:none"></span>';
+     var omni=document.querySelector('.omnibox');
+     omni.parentNode.insertBefore(dlBtn,omni);
+     dlBtn.onclick=function(e){e.stopPropagation();
+       window.__onyxDlOpen=!window.__onyxDlOpen;
+       send({a:'dl-panel',x:window.__onyxDlOpen?1:0});
+       window.__onyxDlUntil=Date.now()+6000;
+       if(window.__onyxDlRender)window.__onyxDlRender();};
+     document.addEventListener('click',function(e){
+       var panel=document.getElementById('onyx-dl-panel');
+       if(window.__onyxDlOpen&&panel&&!panel.contains(e.target)){
+         window.__onyxDlOpen=false;
+         send({a:'dl-panel',x:0});
+         if(window.__onyxDlRender)window.__onyxDlRender();}});
+   }
+   var dl=s.dl||[];
+   var active=dl.filter(function(d){return d.state==='in_progress';});
+   var badge=document.getElementById('onyx-dl-badge');
+   if(badge){badge.style.display=active.length?'':'none';
+     badge.textContent=active.length;}
+   var pct=0;
+   if(active.length&&active[0].total>0)
+     pct=Math.min(100,Math.round(active[0].recv*100/active[0].total));
+   dlBtn.style.borderRadius='50%';
+   dlBtn.style.background=active.length?
+     'conic-gradient(#c7b280 '+pct+'%,rgba(217,169,63,.15) '+pct+'%)':'';
+   dlBtn.style.boxShadow=active.length?'inset 0 0 0 3px #101013':'';
+   if(active.length&&!window.__onyxDlSeen){
+     window.__onyxDlSeen=active[0].id;
+     window.__onyxDlOpen=true;
+     send({a:'dl-panel',x:1});
+     window.__onyxDlUntil=Date.now()+6000;
+   }
+   if(!active.length)window.__onyxDlSeen=0;
+   window.__onyxDlRender=function(){
+     var panel=document.getElementById('onyx-dl-panel');
+     if(!window.__onyxDlOpen){if(panel)panel.remove();return;}
+     if(!panel){panel=document.createElement('div');
+       panel.id='onyx-dl-panel';
+       panel.style.cssText='position:fixed;top:6px;inset-inline-end:14px;z-index:98;width:430px;max-width:92vw;max-height:178px;overflow-y:auto;background:linear-gradient(180deg,#17171b,#101013);color:#e8ddc4;border:1px solid rgba(217,169,63,.45);border-radius:16px;padding:16px 18px;box-shadow:0 14px 40px rgba(0,0,0,.6);font-size:19px';
+       document.body.appendChild(panel);}
+     var en=s.lang==='en';
+     var html='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b style="color:#f0d48a">'+(en?'Downloads':'التنزيلات')+'</b><span style="color:#9a8f78;font-size:16px">'+active.length+' '+(en?'active':'نشط')+'</span></div>';
+     if(!dl.length)html+='<div style="color:#9a8f78">'+(en?'No downloads yet':'لا تنزيلات بعد')+'</div>';
+     dl.forEach(function(d){
+       var pc=d.total>0?Math.min(100,Math.round(d.recv*100/d.total)):0;
+       html+='<div style="padding:10px 0;border-top:1px solid rgba(217,169,63,.18)">'+
+        '<div style="display:flex;justify-content:space-between;gap:10px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+d.name+'</span><span style="color:#c7b280">'+pc+'%</span></div>'+
+        '<div style="height:6px;border-radius:3px;background:rgba(217,169,63,.15);margin:8px 0"><div style="height:6px;border-radius:3px;background:#c7b280;width:'+pc+'%"></div></div>'+
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">';
+       var btn=function(op,label){return '<button data-dl="'+op+'" data-id="'+d.id+'" style="background:#1c1a14;color:#f0d48a;border:1px solid rgba(217,169,63,.45);border-radius:9px;padding:4px 12px;font-size:17px;cursor:pointer">'+label+'</button>';};
+       if(d.state==='in_progress')html+=btn('pause',en?'Pause':'إيقاف')+btn('cancel',en?'Cancel':'إلغاء');
+       else if(d.state==='complete')html+=btn('open',en?'Open':'فتح')+btn('reveal',en?'Folder':'المجلد');
+       else html+=btn('resume',en?'Resume':'استئناف')+btn('cancel',en?'Cancel':'إلغاء');
+       html+='</div></div>';});
+     panel.innerHTML=html;
+     panel.querySelectorAll('button[data-dl]').forEach(function(b){
+       b.onclick=function(e){e.stopPropagation();
+         window.__onyxDlUntil=Date.now()+6000;
+         send({a:'dl-control',op:b.dataset.dl,i:parseInt(b.dataset.id,10)});};});
+   };
+   if(window.__onyxDlOpen&&Date.now()>window.__onyxDlUntil){
+     window.__onyxDlOpen=false;
+     send({a:'dl-panel',x:0});}
+   window.__onyxDlRender();
  };
- send({a:'ready',w:window.innerWidth,x:Math.round(document.querySelector('.tb').getBoundingClientRect().width)});
+ var _br=document.querySelector('.browser').getBoundingClientRect();
+ var _tab=document.querySelector('.tab').getBoundingClientRect();
+ var _wc=document.querySelector('.wc').getBoundingClientRect();
+ send({a:'ready',w:window.innerWidth,x:Math.round(document.querySelector('.tb').getBoundingClientRect().width),
+   q:'browser='+Math.round(_br.x)+','+Math.round(_br.width)+' tab='+Math.round(_tab.x)+','+Math.round(_tab.width)+' wc='+Math.round(_wc.x)+','+Math.round(_wc.width)});
 })();
 )ONYXJS";
   auto frame = chrome_view_->GetBrowser()->GetMainFrame();
   frame->ExecuteJavaScript(kBridge, frame->GetURL(), 0);
   chrome_ready_ = true;
+  // VIS2FR-02: دفعات مؤجلة حتى لا تضيع حالة مجموعة/
+  // favicon أُنشئت قبل جاهزية الجسر.
+  for (int delay : {400, 1200, 2500})
+    CefPostDelayedTask(
+        TID_UI,
+        base::BindOnce(
+            [](CefRefPtr<ShellWindow> self) {
+              if (!self->closing_) self->PushChromeState();
+            },
+            CefRefPtr<ShellWindow>(this)),
+        delay);
+  Log("STARTUP", "chrome-bridge-ready");
   Log("CHROME_UI", "bridge=injected browser=" +
                        std::to_string(chrome_browser_id_));
   PushChromeState();
@@ -12321,9 +12700,11 @@ bool ShellWindow::HandleChromeQuery(CefRefPtr<CefBrowser> browser,
     if (btn) OnButtonPressed(btn);
   };
   if (action == "ready") {
+    std::string rects;
+    ChromeJsonString(json, "q", &rects);
     Log("CHROME_UI", "viewport=" +
                          std::to_string(ChromeJsonInt(json, "w", 0)) +
-                         " tb=" + std::to_string(x));
+                         " tb=" + std::to_string(x) + " " + rects);
     chrome_ready_ = true;
     PushChromeState();
   } else if (action == "close-win") CloseWindow();
@@ -12333,7 +12714,23 @@ bool ShellWindow::HandleChromeQuery(CefRefPtr<CefBrowser> browser,
       if (window_->IsMaximized()) window_->Restore();
       else window_->Maximize();
     }
-  } else if (action == "new-tab") OpenTab("onyx://newtab");
+  } else if (action == "dl-panel") {
+    dl_panel_open_ = x != 0;
+    int base = static_cast<int>(190 * chrome_scale_milli_ / 1000.0 + 0.5);
+    if (chrome_delegate_)
+      chrome_delegate_->SetHeight(base + (dl_panel_open_ ? 270 : 0));
+    if (chrome_panel_) chrome_panel_->Layout();
+    if (window_) window_->Layout();
+    Log("DOWNLOAD_PANEL", dl_panel_open_ ? "open" : "closed");
+  } else if (action == "dl-control") {
+    std::string op;
+    ChromeJsonString(json, "op", &op);
+    DownloadControl({{"action", op},
+                     {"id", std::to_string(i)},
+                     {"confirm", "1"}});
+    PushChromeState();
+  } else if (action == "update-now") StartUpdateCheck(true, 0);
+  else if (action == "new-tab") OpenTab("onyx://newtab");
   else if (action == "tab" && i >= 0) ActivateTab(static_cast<size_t>(i));
   else if (action == "tab-close" && i >= 0)
     CloseTab(static_cast<size_t>(i));
@@ -12345,6 +12742,11 @@ bool ShellWindow::HandleChromeQuery(CefRefPtr<CefBrowser> browser,
   } else if (action == "tab-context" && i >= 0) {
     menu_tab_index_ = static_cast<size_t>(i);
     ShowTabMenu(tab_search_btn_, CefPoint(x, y));
+  } else if (action == "group" && i > 0) {
+    if (collapsed_groups_.count(i)) collapsed_groups_.erase(i);
+    else collapsed_groups_.insert(i);
+    Log("TAB_GROUP_TOGGLED", "group=" + std::to_string(i));
+    RebuildTabStrip();
   } else if (action == "tab-menu") {
     menu_tab_index_ = active_;
     ShowTabMenu(tab_search_btn_, CefPoint(x, y));
@@ -12446,14 +12848,71 @@ void ShellWindow::PushChromeState() {
                    ",\"canForward\":" +
                    (can_forward ? "true" : "false") +
                    ",\"bookmarked\":" +
-                   (bookmarked ? "true" : "false") + ",\"tabs\":[";
+                   (bookmarked ? "true" : "false") + ",\"upd\":\"" +
+                   [&] {
+                     std::lock_guard<std::mutex> lk(g_update_mu);
+                     return g_update_available_version;
+                   }() +
+                   "\",\"scale\":" +
+                   std::to_string(chrome_scale_milli_) +
+                   ",\"theme\":\"" +
+                   [&] {
+                     for (auto& u : g_profile.unknown_lines)
+                       if (u.rfind("theme=", 0) == 0) return u.substr(6);
+                     return std::string("onyx");
+                   }() +
+                   "\",\"lang\":\"" + g_profile.lang +
+                   "\",\"tabs\":[";
   for (size_t i = 0; i < tabs_.size(); ++i) {
     std::string title = tabs_[i].title;
     if (title == "New Tab" && Rtl()) title = "تبويب جديد";
     if (title.empty()) title = tabs_[i].url;
     if (i) js += ",";
+    bool gblack = true;
+    cef_color_t gc = tabs_[i].group_id > 0
+        ? GroupChipColor(tabs_[i].group_id, &gblack,
+                         tabs_[i].group_color)
+        : 0;
+    char ghex[8] = "#5f6368";
+    if (gc)
+      std::snprintf(ghex, sizeof(ghex), "#%02x%02x%02x",
+                    CefColorGetR(gc), CefColorGetG(gc),
+                    CefColorGetB(gc));
     js += "{\"title\":\"" + ChromeJsonEscape(title) +
-          "\",\"active\":" + (i == active_ ? "true" : "false") + "}";
+          "\",\"active\":" + (i == active_ ? "true" : "false") +
+          ",\"fav\":\"" + tabs_[i].favicon_data +
+          "\",\"gid\":" + std::to_string(tabs_[i].group_id) +
+          ",\"gname\":\"" + ChromeJsonEscape(tabs_[i].group_name) +
+          "\",\"gcolor\":\"" + ghex +
+          "\",\"gblack\":" + (gblack ? "true" : "false") +
+          ",\"collapsed\":" +
+          (collapsed_groups_.count(tabs_[i].group_id) ? "true"
+                                                      : "false") +
+          "}";
+  }
+  js += "],\"dl\":[";
+  {
+    std::ifstream din(DataDir() + "/downloads.txt");
+    std::string line;
+    std::vector<std::string> rows;
+    while (std::getline(din, line))
+      if (!line.empty()) rows.push_back(line);
+    size_t shown = 0;
+    for (size_t ri = rows.size(); ri-- > 0 && shown < 6;) {
+      std::vector<std::string> f;
+      size_t st = 0;
+      while (true) {
+        size_t t = rows[ri].find('\t', st);
+        if (t == std::string::npos) { f.push_back(rows[ri].substr(st)); break; }
+        f.push_back(rows[ri].substr(st, t - st));
+        st = t + 1;
+      }
+      if (f.size() < 7) continue;
+      if (shown++) js += ",";
+      js += "{\"id\":" + f[0] + ",\"name\":\"" +
+            ChromeJsonEscape(f[3]) + "\",\"recv\":" + f[4] +
+            ",\"total\":" + f[5] + ",\"state\":\"" + f[6] + "\"}";
+    }
   }
   js += "]})";
   auto frame = chrome_view_->GetBrowser()->GetMainFrame();
@@ -13026,10 +13485,11 @@ void ShellWindow::ShowDarkMenu(CefRefPtr<CefMenuModel> model,
   // الكروم (41+49) بهامش 12 فتبدأ عند y=102، ومرآتها
   // يمينًا في LTR. قوائم التبويب تبقى عند شريطها.
   menu_anchor_x_ = align_right ? g_opt.width - 324 - 10 : 10;
-  // TEAM28: تحت كروم الويب (190) لقائمة التطبيق،
-  // وتحت شريط التبويبات (92) لقائمة التبويبات فوق
+  // تحت كروم الويب المقاس (137) لقائمة التطبيق،
+  // وتحت شريط التبويبات المقاس (66) لقائمة التبويبات فوق
   // التولبار كما الأصل.
-  menu_anchor_y_ = kind == "app" ? 202 : 96;
+  menu_anchor_y_ = kind == "app" ? layout::kChromeUiHeight + 12
+                                 : layout::kChromeTabStripHeight + 6;
   menu_avail_h_ =
       std::max(200, g_opt.height - menu_anchor_y_ - 11);
   RenderDarkMenu(menu_root_, "");
@@ -14130,7 +14590,7 @@ void ShellWindow::ShowSuggestions() {
     // TEAM9/VIS-05: لوحة الاقتراحات لا تتجاوز النافذة؛
     // الفائض صفوف أقل معلنة بسجل لا قص صامت.
     int needs_scroll = 0;
-    int fit = onyx_menu_fit(g_opt.height, 196, height, 8, &needs_scroll);
+    int fit = onyx_menu_fit(g_opt.height, layout::kChromeUiHeight + 6, height, 8, &needs_scroll);
     if (needs_scroll && fit < height) {
       size_t rows = static_cast<size_t>(std::max(1, (fit - 12) / 38));
       if (rows < suggestions_.size()) {
@@ -14217,7 +14677,8 @@ void ShellWindow::ShowSuggestions() {
     int x = chrome_pill_x_;
     int w = panel_w;
     x = std::clamp(x, 8, std::max(8, g_opt.width - w - 8));
-    suggest_overlay_->SetBounds(CefRect(x, 196, w, height));
+    suggest_overlay_->SetBounds(
+        CefRect(x, layout::kChromeUiHeight + 6, w, height));
     suggest_overlay_->SetVisible(true);
     panel->SetBackgroundColor(color::kSurface);
   }
@@ -14823,6 +15284,7 @@ void ShellWindow::LoadEnded(int browser_id, const std::string& url,
   int i = TabIndexForBrowser(browser_id);
   if (i >= 0) tabs_[i].last_active_s = NowS();  // خمول من انتهاء التحميل
   Log("LOAD_END", "tab=" + std::to_string(i) +
+                      " browser=" + std::to_string(browser_id) +
                       " status=" + std::to_string(status) + " " +
                       SafeUrlForLog(url));
   // TABSTATE: لقطة سجل بعد كل تحميل + استعادة تمرير
@@ -15034,6 +15496,7 @@ void ShellWindow::AddressChanged(int browser_id, const std::string& url) {
   if (url.rfind("http", 0) == 0 &&
       tabs_[i].favicon_origin != onyx::HostOf(url)) {
     tabs_[i].favicon_image = nullptr;
+    tabs_[i].favicon_data.clear();
     tabs_[i].favicon_url.clear();
     tabs_[i].favicon_fallback_tried = false;
     tabs_[i].favicon_origin = onyx::HostOf(url);
@@ -15058,6 +15521,7 @@ void ShellWindow::AddressChanged(int browser_id, const std::string& url) {
                           std::istreambuf_iterator<char>());
         if (auto image = MakeFaviconImage(bytes)) {
           tabs_[i].favicon_image = image;
+          tabs_[i].favicon_data = FaviconDataUri(bytes);
           Log("FAVICON_CACHE_HIT", onyx::HostOf(url));
           RequestCoalescedUi(true, false, false);  // H4
         }
@@ -15334,6 +15798,7 @@ void ShellWindow::FaviconFetched(int browser_id, const std::string& page_url,
     return;
   }
   tabs_[i].favicon_image = image;
+  tabs_[i].favicon_data = FaviconDataUri(normalized);
   tabs_[i].favicon_origin = onyx::HostOf(page_url);
   // تخزين داخل مجلد بيانات النافذة (0700/0600، tmp+rename).
   char name_buf[128];
@@ -15627,7 +16092,11 @@ bool ShellWindow::DownloadControl(
       cb_it->second.second == DataDir()) {
     if (action == "pause") cb_it->second.first->Pause();
     else if (action == "resume") cb_it->second.first->Resume();
-    else cb_it->second.first->Cancel();
+    else if (action == "cancel") cb_it->second.first->Cancel();
+    else if (action == "open" || action == "reveal") {
+      DownloadOpenReveal(id, record_name, action == "reveal");
+      return true;
+    }
     Log("DOWNLOAD_CONTROL", action + " id=" + std::to_string(id));
     return true;
   }
@@ -17040,6 +17509,30 @@ bool ShellClient::OnBeforeBrowse(CefRefPtr<CefBrowser> browser,
 bool ShellClient::OnProcessMessageReceived(
     CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
     CefProcessId, CefRefPtr<CefProcessMessage> message) {
+  // SUSPENDMEM: هوية عارض تبويب/منبثقة؛ النوع مزروع من
+  // المضيف في extra_info، ومعرّف المتصفح من الرسالة
+  // نفسها لا من نصها. كروم يصل عبر عميله وحده فوصوله
+  // هنا مرفوض معلن.
+  if (message->GetName() == "onyx-renderer-identity") {
+    auto args = message->GetArgumentList();
+    std::string kind =
+        args->GetSize() > 0 ? args->GetString(0).ToString() : "";
+    int pid = args->GetSize() > 1 ? args->GetInt(1) : 0;
+    std::string start =
+        args->GetSize() > 2 ? args->GetString(2).ToString() : "";
+    bool start_ok = !start.empty() &&
+        start.find_first_not_of("0123456789-") == std::string::npos;
+    if (!browser || pid <= 0 || !start_ok ||
+        (kind != "tab" && kind != "popup")) {
+      Log("RENDERER_IDENTITY_REJECTED",
+          "kind=" + kind + " pid=" + std::to_string(pid));
+      return true;
+    }
+    Log(kind == "tab" ? "TAB_RENDERER" : "POPUP_RENDERER",
+        "pid=" + std::to_string(pid) + " start=" + start +
+            " browser=" + std::to_string(browser->GetIdentifier()));
+    return true;
+  }
   // TEAM12: طلب محفظة native من العارض؛ الإطار
   // الطالب نفسه (رابطه ومعرّفه) هو النسبة الموثوقة،
   // لا أي نص في الرسالة. تحليل صارم وفشل مغلق.
@@ -17229,7 +17722,7 @@ bool ShellClient::OnBeforePopup(
     CefBrowserSettings&, CefRefPtr<CefDictionaryValue>& extra_info, bool*) {
   // TEAM8-TF04: منبثقة خاصة ترث مجلد بروفايل نافذتها
   // (تعريف خارج الصنف: ShellWindow مكتمل هنا).
-  if (shell_->IsPrivate()) extra_info = shell_->PrivateExtraInfo();
+  extra_info = shell_->BrowserExtraInfo("popup");
   std::string url = target_url.ToString();
   if (url.rfind("onyx://", 0) == 0) {
     Log("INTERNAL_POPUP_BLOCKED", url.substr(0, url.find('?')));
@@ -17790,6 +18283,16 @@ class Stage1RenderHandler : public CefRenderProcessHandler {
   }
   void OnBrowserCreated(CefRefPtr<CefBrowser> browser,
                         CefRefPtr<CefDictionaryValue> extra_info) override {
+    // SUSPENDMEM: نوع المتصفح من extra_info المضيف وحده.
+    if (browser && extra_info &&
+        extra_info->HasKey("onyx_browser_kind")) {
+      std::string kind =
+          extra_info->GetString("onyx_browser_kind").ToString();
+      if (kind == "tab" || kind == "chrome" || kind == "popup") {
+        browser_kinds_[browser->GetIdentifier()] = kind;
+        ReportRendererIdentity(browser, browser->GetMainFrame());
+      }
+    }
     // TEAM8-TF04: تسجيل بروفايل الخاصة قبل أي سياق.
     if (browser && extra_info && extra_info->HasKey("onyx_private_dir")) {
       private_browsers_.insert(browser->GetIdentifier());
@@ -17805,11 +18308,15 @@ class Stage1RenderHandler : public CefRenderProcessHandler {
     if (browser) {
       private_browsers_.erase(browser->GetIdentifier());
       private_dirs_.erase(browser->GetIdentifier());
+      browser_kinds_.erase(browser->GetIdentifier());
+      identity_reported_.erase(browser->GetIdentifier());
     }
   }
   void OnContextCreated(CefRefPtr<CefBrowser> browser,
                         CefRefPtr<CefFrame> frame,
                         CefRefPtr<CefV8Context> context) override {
+    if (frame && frame->IsMain())
+      ReportRendererIdentity(browser, frame);  // SUSPENDMEM
     {
       std::string u = frame->GetURL().ToString();
       if (frame->IsMain() && u.rfind("data:text/html", 0) == 0 &&
@@ -18233,8 +18740,84 @@ try{
   CefRefPtr<CefMessageRouterRendererSide> chrome_router_;
   std::set<int> private_browsers_;
   std::map<int, std::string> private_dirs_;
+  // SUSPENDMEM: نوع كل متصفح في هذه العملية كما زرعه
+  // المضيف، ومن بُلّغت هويته من هذه العملية (مرة واحدة؛
+  // عملية عارض جديدة لتنقّل عبر موقع تبلّغ من جديد لأن
+  // معالجها نسخة جديدة).
+  std::map<int, std::string> browser_kinds_;
+  std::set<int> identity_reported_;
+  void ReportRendererIdentity(CefRefPtr<CefBrowser> browser,
+                              CefRefPtr<CefFrame> frame) {
+    if (!browser || !frame) return;
+    int id = browser->GetIdentifier();
+    auto it = browser_kinds_.find(id);
+    if (it == browser_kinds_.end() || identity_reported_.count(id))
+      return;
+    auto msg = CefProcessMessage::Create("onyx-renderer-identity");
+    auto args = msg->GetArgumentList();
+    args->SetString(0, it->second);
+    args->SetInt(1, static_cast<int>(getpid()));
+    args->SetString(2, std::to_string(ProcessStartTime(getpid())));
+    frame->SendProcessMessage(PID_BROWSER, msg);
+    identity_reported_.insert(id);
+  }
   IMPLEMENT_REFCOUNTING(Stage1RenderHandler);
 };
+
+
+// Self-update worker: check GitHub Releases manifest; notify only,
+// unless apply (banner button / --apply-update-now), then download,
+// verify sha256+size, launch installer, quit so it can replace files.
+static void StartUpdateCheck(bool apply, int delay_seconds) {
+  {
+    std::lock_guard<std::mutex> lk(g_update_mu);
+    if (g_update_busy) return;
+    g_update_busy = true;
+  }
+  std::thread([apply, delay_seconds] {
+    if (delay_seconds > 0)
+      std::this_thread::sleep_for(std::chrono::seconds(delay_seconds));
+    auto info = onyx_update::Check(g_opt.update_manifest_url,
+                                   g_opt.current_version_override);
+    Log("UPDATE_CHECK",
+        "current=" + info.current + " latest=" + info.version +
+            " available=" + (info.available ? "1" : "0") +
+            (info.error.empty() ? "" : " error=" + info.error));
+    if (!info.ok) {
+      WriteUpdateStatus("check-failed",
+                        "current=" + info.current + "\nerror=" + info.error);
+    } else if (!info.available) {
+      WriteUpdateStatus("up-to-date", "current=" + info.current +
+                                          "\nlatest=" + info.version);
+    } else {
+      {
+        std::lock_guard<std::mutex> lk(g_update_mu);
+        g_update_available_version = info.version;
+      }
+      WriteUpdateStatus("available", "current=" + info.current +
+                                        "\nlatest=" + info.version);
+      Log("UPDATE_AVAILABLE",
+          "version=" + info.version + " size=" + std::to_string(info.size));
+      if (apply) {
+        std::string err, installer;
+        Log("UPDATE_DOWNLOAD", "version=" + info.version);
+        if (onyx_update::DownloadVerifyLaunch(info, &err, &installer)) {
+          Log("UPDATE_INSTALLER_LAUNCHED",
+              "version=" + info.version + " sha256=verified");
+          WriteUpdateStatus("installing", "latest=" + info.version +
+                                              "\nsha256=verified");
+          CefPostTask(TID_UI, base::BindOnce([] { CefQuitMessageLoop(); }));
+        } else {
+          Log("UPDATE_REJECTED", "version=" + info.version + " error=" + err);
+          WriteUpdateStatus("rejected",
+                            "latest=" + info.version + "\nerror=" + err);
+        }
+      }
+    }
+    std::lock_guard<std::mutex> lk(g_update_mu);
+    g_update_busy = false;
+  }).detach();
+}
 
 class Stage1App : public CefApp, public CefBrowserProcessHandler {
  public:
@@ -18590,6 +19173,13 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
     }
     auto* shell = new ShellWindow(g_opt.private_window, urls);
     shell->Create();
+    // Self-update: explicit flags act now; normal startup checks
+    // after 20s and only notifies (banner), never installs silently.
+    if (!g_opt.private_window) {
+      if (g_opt.apply_update_now) StartUpdateCheck(true, 0);
+      else if (g_opt.check_update_now) StartUpdateCheck(false, 0);
+      else StartUpdateCheck(false, 20);
+    }
   }
 
  private:
@@ -18726,6 +19316,12 @@ static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
            v.substr(bar + 1, bar2 - bar - 1),
            bar2 == std::string::npos ? "" : v.substr(bar2 + 1)});
     }
+    else if (a == "--check-update-now") g_opt.check_update_now = true;
+    else if (a == "--apply-update-now") g_opt.apply_update_now = true;
+    else if (auto v = value("--update-manifest-url"); !v.empty())
+      g_opt.update_manifest_url = v;
+    else if (auto v = value("--current-version"); !v.empty())
+      g_opt.current_version_override = v;
     else if (a == "--no-restore") g_opt.no_restore = true;
     else if (a == "--restore") g_opt.restore = true;
     else if (a == "--private") g_opt.private_window = true;

@@ -336,12 +336,21 @@ pub fn unlocked_wallet_sign_legacy_tx(
 
 const STYLE: &str = "<style>body{font-family:sans-serif;background:#0a0a0c;color:#f5f5f7;\
 margin:0;padding:28px 36px}h1{font-size:26px}a{color:#ffd60a}table{width:100%;\
-border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #2a2a30;text-align:right}\
+border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #2a2a30;text-align:start}\
 input,select{background:#17171c;color:#fff;border:1px solid #333;border-radius:8px;padding:8px}\
 button{background:#fff;color:#000;border:0;border-radius:8px;padding:8px 16px;cursor:pointer}\
 .card{background:#131318;border:1px solid #26262e;border-radius:14px;padding:16px;margin:12px 0}\
 .muted{color:#9a9aa3}.notice{background:#1d2a1d;border:1px solid #2f5d2f;padding:10px;\
 border-radius:10px}.warn{color:#ffb340}code{direction:ltr;unicode-bidi:embed}</style>";
+
+fn ui_lang_dir(profile_dir: &Path) -> (&'static str, &'static str) {
+    let text = std::fs::read_to_string(profile_dir.join("profile.txt")).unwrap_or_default();
+    if text.lines().any(|l| l.trim() == "language=en") {
+        ("en", "ltr")
+    } else {
+        ("ar", "rtl")
+    }
+}
 
 fn page_shell(dir: &Path, title: &str, body: &str) -> String {
     let notice = take_notice(dir);
@@ -350,8 +359,9 @@ fn page_shell(dir: &Path, title: &str, body: &str) -> String {
     } else {
         format!("<p class=notice>{}</p>", esc(&notice))
     };
+    let (lang_code, ui_dir) = ui_lang_dir(dir);
     format!(
-        "<!doctype html><html lang=ar dir=rtl><head><meta charset=utf-8>\
+        "<!doctype html><html lang={lang_code} dir={ui_dir}><head><meta charset=utf-8>\
          <title>{title} — ONYX RUST</title>{STYLE}</head><body>\
          <h1>{title}</h1>{notice_html}{body}</body></html>"
     )

@@ -152,9 +152,10 @@ def main():
         # الفعلي. العتبة كما هي حرفيًا.
         def is_surface(x, y):
             i = (y * 1920 + x) * 3
-            return raw[i:i + 3] == bytes((0x2D, 0x27, 0x11))
+            r, g, b = raw[i], raw[i + 1], raw[i + 2]
+            return 55 < r < 80 and 44 < g < 68 and 22 < b < 42
         best = (0, 0, 0)  # (run, y, x0)
-        for y in range(42, 78):
+        for y in range(72, 134):
             run_start = None
             for x in range(1921):
                 if x < 1920 and is_surface(x, y):
@@ -173,13 +174,13 @@ def main():
             min_x = min(min_x, x)
             max_x = max(max_x, x)
             for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
-                if (0 <= nx < 1920 and 36 <= ny < 84
+                if (0 <= nx < 1920 and 66 <= ny < 137
                         and (nx, ny) not in seen and is_surface(nx, ny)):
                     seen.add((nx, ny))
                     stack.append((nx, ny))
         width = max_x - min_x + 1
-        check("HARD-02 omnibox pixel width <=1082 at 1920",
-              900 < width <= 1082 and width >= best[0],
+        check("HARD-02 omnibox pixel width <=782 at 1920 (1080x0.72)",
+              650 < width <= 782 and width >= best[0],
               "surface_bbox x0=%d x1=%d w=%d run=%d"
               % (min_x, max_x, width, best[0]))
         check("HARD-02 1920 shot saved",
