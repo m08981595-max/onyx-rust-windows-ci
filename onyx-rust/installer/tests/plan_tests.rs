@@ -114,7 +114,9 @@ fn registry_and_associations_use_own_names() {
 fn uninstall_preserves_data_by_default() {
     let keep = plan_uninstall(false);
     assert!(!keep.delete_user_data);
-    assert!(keep.remove_application && keep.remove_shortcuts && keep.remove_update_tasks);
+    assert!(keep.remove_application && keep.remove_shortcuts && keep.remove_registry);
+    // لا مهام/خدمات ينشئها المثبّت الحقيقي، فلا إزالة مدّعاة لها.
+    assert!(!keep.remove_update_tasks && !keep.remove_own_services);
     assert_eq!(keep.post_uninstall_url, None);
     assert!(plan_uninstall(true).delete_user_data);
 }

@@ -9,8 +9,11 @@
 //!
 //! الهوية كلها لنا: الاسم والمسارات ومفاتيح التسجيل وGUID التطبيق
 //! والأيقونة المعتمدة — لا شيء من Brave (لا GUID ولا URL ولا مفتاح).
-//! هذا الملف يبني «الخطة» ويختبرها على أي نظام؛ التنفيذ الفعلي على
-//! ويندوز خلف بوابة اكتمال المتصفح وإثباته، ولم يُكتب بعد عمدًا.
+//! هذا الملف يبني «الخطة» ويختبرها على أي نظام، وفي آخره منطق حزمة
+//! المثبّت الحقيقي النقي (TEAM29). التنفيذ الفعلي الحالي لكل مستخدم
+//! فقط (بلا UAC وبلا نظامي) في src/windows_exec.rs، وهو مجموعة
+//! جزئية معلنة من خطة التوأم: لا تنزيل ولا مهام تحديث ولا تسجيل
+//! متصفح افتراضي ولا خدمات ولا نقل بيانات من Brave/Chrome.
 
 #![forbid(unsafe_code)]
 
@@ -431,8 +434,10 @@ pub fn plan_uninstall(delete_browsing_data_checked: bool) -> UninstallPlan {
         remove_application: true,
         remove_shortcuts: true,
         remove_registry: true,
-        remove_update_tasks: true,
-        remove_own_services: true,
+        // المثبّت الحقيقي لا ينشئ مهام تحديث ولا خدمات، فلا شيء
+        // منهما يُزال ولا يُدّعى (TEAM29).
+        remove_update_tasks: false,
+        remove_own_services: false,
         delete_user_data: delete_browsing_data_checked,
         post_uninstall_url: None,
     }
@@ -448,6 +453,12 @@ pub struct SetupArgs {
     pub uninstall: bool,
     pub force_uninstall: bool,
     pub delete_profile: bool,
+    /// تنفيذ فعلي (تثبيت إن وُجدت حزمة مضمّنة؛ بلا حزمة رفض صريح).
+    pub execute: bool,
+    /// عرض الخطة فقط دون كتابة، حتى مع وجود حزمة.
+    pub dry_run: bool,
+    /// داخلي: نسخة إلغاء التثبيت المؤقتة في %TEMP% (لا تُرحَّل).
+    pub from_temp: bool,
     pub verbose_logging: bool,
     pub check_for_update: bool,
     pub previous_version: Option<String>,
@@ -471,6 +482,9 @@ where
                 out.force_uninstall = true;
             }
             "--delete-profile" => out.delete_profile = true,
+            "--execute" => out.execute = true,
+            "--dry-run" => out.dry_run = true,
+            "--from-temp" => out.from_temp = true,
             "--verbose-logging" => out.verbose_logging = true,
             "--check-for-update" => out.check_for_update = true,
             _ => {
@@ -531,4 +545,426 @@ pub fn validate_payload(m: &PayloadManifest) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+// =====================================================================
+// TEAM29: حزمة المثبّت الحقيقي (payload مضمّن داخل setup.exe نفسه)
+// =====================================================================
+//
+// المثبّت الحقيقي ملف واحد `OnyxRustSetup.exe`: ثنائي هذا الكريت
+// وملحق به (overlay) أرشيف الحزمة، بتذييل ثابت الحجم في آخر الملف.
+// لا تبعيات خارجية: SHA-256 منفذة هنا نقية ومختبرة بمتجهات معروفة،
+// والفك يتحقق من بصمة الأرشيف وبصمة كل ملف قبل أي كتابة على القرص.
+// الحزمة مسطحة (أسماء ملفات فقط بلا مجلدات) حتى يستحيل الهروب من
+// مجلد التثبيت، وتشترط وجود المتصفح والأيقونة المعتمدة ببصمتها
+// المثبتة. التنفيذ الفعلي (ويندوز، لكل مستخدم فقط) في src/main.rs
+// وsrc/windows_exec.rs؛ هذا الجزء نقي ويُختبر على أي نظام.
+
+/// اسم ملف الأيقونة داخل الحزمة ومجلد التثبيت.
+pub const ICON_FILE: &str = "onyx-rust-icon.ico";
+/// اسم مضيف ويندوز الاختياري داخل الحزمة (self-test على runner).
+pub const WIN_HOST_EXE: &str = "onyx-rust-win-host.exe";
+
+impl Channel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Beta => "beta",
+            Channel::Dev => "dev",
+            Channel::Nightly => "nightly",
+        }
+    }
+    pub fn parse_channel(s: &str) -> Option<Channel> {
+        match s {
+            "stable" => Some(Channel::Stable),
+            "beta" => Some(Channel::Beta),
+            "dev" => Some(Channel::Dev),
+            "nightly" => Some(Channel::Nightly),
+            _ => None,
+        }
+    }
+    fn tag(self) -> u8 {
+        match self {
+            Channel::Stable => 0,
+            Channel::Beta => 1,
+            Channel::Dev => 2,
+            Channel::Nightly => 3,
+        }
+    }
+    fn from_tag(tag: u8) -> Option<Channel> {
+        match tag {
+            0 => Some(Channel::Stable),
+            1 => Some(Channel::Beta),
+            2 => Some(Channel::Dev),
+            3 => Some(Channel::Nightly),
+            _ => None,
+        }
+    }
+}
+
+/// إصدار صالح للحزمة: أربعة أجزاء رقمية فقط (يمنع أيضًا أي حقن
+/// مسار عبر اسم مجلد الإصدار).
+pub fn validate_version4(version: &str) -> Result<(), &'static str> {
+    let parts: Vec<&str> = version.split('.').collect();
+    if parts.len() != 4
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || p.len() > 10 || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("version must be four numeric components");
+    }
+    Ok(())
+}
+
+// ---- SHA-256 نقية (FIPS 180-4)، بلا تبعيات ----
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    for block in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    sha256(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---- أرشيف الحزمة + تذييل overlay ----
+
+const PAYLOAD_MAGIC: &[u8; 8] = b"ONYXPAY1";
+const FOOTER_MAGIC: &[u8; 16] = b"ONYXRUSTSETUP1\0\0";
+/// magic(16) + offset u64 + len u64 + sha256(32)
+pub const FOOTER_LEN: usize = 64;
+
+/// حزمة مثبت مفكوكة ومتحقق من بصماتها.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Payload {
+    pub version: String,
+    pub channel: Channel,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+impl Payload {
+    pub fn file(&self, name: &str) -> Option<&[u8]> {
+        self.files
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, d)| d.as_slice())
+    }
+    pub fn total_bytes(&self) -> u64 {
+        self.files.iter().map(|(_, d)| d.len() as u64).sum()
+    }
+}
+
+/// اسم ملف حزمة صالح: اسم مسطح واحد فقط، بلا مجلدات ولا صعود ولا
+/// محرك ولا أحرف تحكم. هذا ما يجعل الكتابة محصورة في مجلد التثبيت.
+pub fn validate_payload_file_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty()
+        || name.len() > 128
+        || name == "."
+        || name == ".."
+        || name
+            .bytes()
+            .any(|b| matches!(b, b'\\' | b'/' | b':' | 0..=0x1f))
+    {
+        return Err("payload file names must be flat file names");
+    }
+    Ok(())
+}
+
+fn validate_payload_files(files: &[(String, Vec<u8>)]) -> Result<(), String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for (name, data) in files {
+        validate_payload_file_name(name).map_err(|e| format!("{e}: {name}"))?;
+        if data.is_empty() {
+            return Err(format!("payload file is empty: {name}"));
+        }
+        if seen.contains(&name.as_str()) {
+            return Err(format!("duplicate payload file: {name}"));
+        }
+        seen.push(name.as_str());
+    }
+    if !seen.contains(&BROWSER_EXE) {
+        return Err(format!("payload must contain {BROWSER_EXE}"));
+    }
+    match files.iter().find(|(n, _)| n == ICON_FILE) {
+        None => return Err(format!("payload must contain {ICON_FILE}")),
+        Some((_, icon)) if sha256_hex(icon) != ICON_SHA256 => {
+            return Err("payload icon is not the approved icon (hash mismatch)".into())
+        }
+        _ => {}
+    }
+    // كل .exe في الحزمة ثنائي ويندوز حقيقي (MZ)، لا ملف متنكر.
+    for (name, data) in files {
+        if name.to_ascii_lowercase().ends_with(".exe")
+            && (data.len() < 2 || data[0] != 0x4D || data[1] != 0x5A)
+        {
+            return Err(format!("payload exe is not a Windows PE (no MZ): {name}"));
+        }
+    }
+    Ok(())
+}
+
+/// ترميز أرشيف الحزمة (بلا تذييل). يرفض أي حزمة ناقصة/غير آمنة.
+pub fn encode_payload(
+    version: &str,
+    channel: Channel,
+    files: &[(String, Vec<u8>)],
+) -> Result<Vec<u8>, String> {
+    validate_version4(version).map_err(str::to_string)?;
+    validate_payload_files(files)?;
+    let mut out = Vec::new();
+    out.extend_from_slice(PAYLOAD_MAGIC);
+    out.extend_from_slice(&(version.len() as u16).to_le_bytes());
+    out.extend_from_slice(version.as_bytes());
+    out.push(channel.tag());
+    out.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    for (name, data) in files {
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        out.extend_from_slice(&sha256(data));
+        out.extend_from_slice(data);
+    }
+    Ok(out)
+}
+
+/// إلحاق أرشيف الحزمة بثنائي المثبّت + تذييل التحقق.
+pub fn append_overlay(exe: &[u8], blob: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(exe.len() + blob.len() + FOOTER_LEN);
+    out.extend_from_slice(exe);
+    out.extend_from_slice(blob);
+    out.extend_from_slice(FOOTER_MAGIC);
+    out.extend_from_slice(&(exe.len() as u64).to_le_bytes());
+    out.extend_from_slice(&(blob.len() as u64).to_le_bytes());
+    out.extend_from_slice(&sha256(blob));
+    out
+}
+
+struct Reader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        let end = self.pos.checked_add(n).ok_or("payload overflow")?;
+        let slice = self.data.get(self.pos..end).ok_or("payload truncated")?;
+        self.pos = end;
+        Ok(slice)
+    }
+    fn u16(&mut self) -> Result<u16, String> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> Result<u64, String> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+}
+
+/// فك حزمة من ملف مثبّت كامل. `Ok(None)` = لا حزمة مضمّنة أصلًا
+/// (ثنائي خطة فقط). `Err` = حزمة موجودة لكن فاسدة/معدّلة: رفض صريح
+/// قبل أي كتابة.
+pub fn decode_overlay(file: &[u8]) -> Result<Option<Payload>, String> {
+    if file.len() < FOOTER_LEN {
+        return Ok(None);
+    }
+    let footer = &file[file.len() - FOOTER_LEN..];
+    if &footer[..16] != FOOTER_MAGIC {
+        return Ok(None);
+    }
+    let offset = u64::from_le_bytes(footer[16..24].try_into().unwrap()) as usize;
+    let len = u64::from_le_bytes(footer[24..32].try_into().unwrap()) as usize;
+    let end = offset.checked_add(len).ok_or("payload range overflow")?;
+    if end != file.len() - FOOTER_LEN {
+        return Err("payload range does not match file size (corrupt installer)".into());
+    }
+    let blob = file.get(offset..end).ok_or("payload out of range")?;
+    if sha256(blob).as_slice() != &footer[32..64] {
+        return Err("payload hash mismatch (corrupt or modified installer)".into());
+    }
+    let mut r = Reader { data: blob, pos: 0 };
+    if r.take(8)? != PAYLOAD_MAGIC {
+        return Err("payload magic mismatch".into());
+    }
+    let vlen = r.u16()? as usize;
+    let version = String::from_utf8(r.take(vlen)?.to_vec())
+        .map_err(|_| "payload version is not UTF-8".to_string())?;
+    validate_version4(&version).map_err(str::to_string)?;
+    let channel = Channel::from_tag(r.take(1)?[0]).ok_or("payload channel tag invalid")?;
+    let count = r.u32()?;
+    if count == 0 || count > 64 {
+        return Err("payload file count out of range".into());
+    }
+    let mut files = Vec::new();
+    for _ in 0..count {
+        let nlen = r.u16()? as usize;
+        let name = String::from_utf8(r.take(nlen)?.to_vec())
+            .map_err(|_| "payload file name is not UTF-8".to_string())?;
+        let dlen = r.u64()? as usize;
+        let expected = r.take(32)?.to_vec();
+        let data = r.take(dlen)?.to_vec();
+        if sha256(&data).as_slice() != expected.as_slice() {
+            return Err(format!("payload file hash mismatch: {name}"));
+        }
+        files.push((name, data));
+    }
+    if r.pos != blob.len() {
+        return Err("payload has trailing bytes".into());
+    }
+    validate_payload_files(&files)?;
+    Ok(Some(Payload {
+        version,
+        channel,
+        files,
+    }))
+}
+
+// ---- حراس الحذف: إلغاء التثبيت يمسح ONYX RUST فقط ----
+
+fn normalize_win_path(path: &str) -> String {
+    path.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// هل المسار داخل تثبيت متصفح أجنبي (Brave/Chrome)؟ أي حذف يلمسه
+/// مرفوض مهما كان السبب: لا حذف ولا استبدال ولا نقل بيانات منه.
+pub fn is_foreign_browser_path(path: &str) -> bool {
+    let p = normalize_win_path(path);
+    p.contains("\\bravesoftware\\")
+        || p.ends_with("\\bravesoftware")
+        || p.contains("\\google\\chrome")
+        || p.contains("\\chromium\\")
+}
+
+/// جذر منتجنا المتوقع تحت LocalAppData لقناة.
+pub fn own_product_root(local_app_data: &str, channel: Channel) -> String {
+    join(&[local_app_data, VENDOR_DIR, &channel.product_dir()])
+}
+
+/// حارس قبل أي حذف متكرر في إلغاء التثبيت: المسار يجب أن يكون جذر
+/// منتجنا نفسه أو تحته بالضبط، وألا يكون متصفحًا أجنبيًا أبدًا.
+pub fn assert_own_deletable(
+    path: &str,
+    local_app_data: &str,
+    channel: Channel,
+) -> Result<(), String> {
+    if is_foreign_browser_path(path) {
+        return Err(format!("refusing to touch a foreign browser path: {path}"));
+    }
+    let root = normalize_win_path(&own_product_root(local_app_data, channel));
+    let p = normalize_win_path(path);
+    if p == root || p.starts_with(&format!("{root}\\")) {
+        Ok(())
+    } else {
+        Err(format!(
+            "refusing to delete outside the ONYX RUST install root: {path}"
+        ))
+    }
+}
+
+/// خطوات التنفيذ الحقيقي الحالي (TEAM29): مجموعة جزئية معلنة من
+/// خطة التوأم أعلاه. لا تنزيل، لا مهام تحديث مجدولة، لا تسجيل
+/// متصفح افتراضي، لا خدمات، لا DRM — لا يُدّعى ما لم يُبنَ.
+pub fn real_execution_steps() -> Vec<InstallStep> {
+    vec![
+        InstallStep::VerifyPayload,
+        InstallStep::ExtractToVersionDir,
+        InstallStep::RegisterUpdateClient,
+        InstallStep::CreateShortcuts,
+        InstallStep::LaunchFirstRun,
+    ]
+}
+
+/// طول الثنائي بلا حزمة ملحقة (لإعادة التغليف دون تراكم overlays).
+pub fn exe_len_without_overlay(file: &[u8]) -> usize {
+    if file.len() < FOOTER_LEN {
+        return file.len();
+    }
+    let footer = &file[file.len() - FOOTER_LEN..];
+    if &footer[..16] != FOOTER_MAGIC {
+        return file.len();
+    }
+    let offset = u64::from_le_bytes(footer[16..24].try_into().unwrap()) as usize;
+    if offset <= file.len() - FOOTER_LEN {
+        offset
+    } else {
+        file.len()
+    }
 }

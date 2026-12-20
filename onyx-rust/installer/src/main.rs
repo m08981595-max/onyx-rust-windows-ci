@@ -1,73 +1,332 @@
-//! نقطة دخول setup التجريبية: تعرض الخطة فقط.
+//! نقطة دخول مثبت ONYX RUST الحقيقي (TEAM29).
 //!
-//! التنفيذ الفعلي على ويندوز (رفع صلاحية، فك أرشيف، تسجيل،
-//! اختصارات) لا يوجد في هذا البناء عمدًا: بوابته اكتمال المتصفح
-//! وإثباته ثم بناء Windows وفحصه (SPEC-AR.md بنود 24-26).
-//! أي طلب تنفيذ هنا يُرفض صراحة حتى لا يُسلَّم مثبت قبل وقته.
+//! أوضاع:
+//! - بلا وسائط (أو `--silent`/`--execute`): تثبيت لكل مستخدم من
+//!   الحزمة المضمّنة في هذا الملف نفسه (overlay ببصمات SHA-256).
+//!   بلا حزمة مضمّنة: عرض الخطة فقط ورفض صريح لأي تنفيذ.
+//! - `--uninstall [--delete-profile]`: إلغاء نظيف يمسح ONYX RUST
+//!   فقط ويحفظ بيانات المستخدم افتراضيًا.
+//! - `--dry-run`: عرض الخطة دون كتابة.
+//! - `--make-installer <payload-dir> <out.exe> --version X.Y.Z.W
+//!   [--channel stable]`: تغليف حزمة داخل نسخة من هذا الثنائي
+//!   (يستعمله build-windows.ps1؛ يعمل على أي نظام).
+//! - `--inspect [file]` / `--self-test [file]`: فحص الحزمة المضمّنة
+//!   وبصماتها والأيقونة المعتمدة دون تثبيت.
+//!
+//! التنفيذ الفعلي ويندوز فقط ولكل مستخدم فقط: لا UAC ولا تثبيت
+//! نظامي ولا مهام تحديث ولا خدمات ولا نقل بيانات من Brave/Chrome.
+
+#[cfg(windows)]
+mod windows_exec;
 
 use onyx_rust_installer::*;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--execute") {
-        eprintln!(
-            "REFUSED: real installation is gated on the completed, proven \
-             Windows browser build (SPEC clauses 24-26). Plan only."
-        );
-        std::process::exit(2);
-    }
-    let parsed = match parse_args(args.iter()) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("error: {e}");
-            std::process::exit(2);
-        }
-    };
+fn fail(message: &str) -> ExitCode {
+    eprintln!("error: {message}");
+    ExitCode::from(2)
+}
+
+fn read_self() -> Result<Vec<u8>, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    std::fs::read(&exe).map_err(|e| format!("read {}: {e}", exe.display()))
+}
+
+fn print_plan(parsed: &SetupArgs) {
     let roots = WindowsRoots {
         program_files: r"C:\Program Files".to_string(),
         local_app_data: r"C:\Users\<user>\AppData\Local".to_string(),
         desktop: r"C:\Users\<user>\Desktop".to_string(),
         start_menu_programs:
             r"C:\Users\<user>\AppData\Roaming\Microsoft\Windows\Start Menu\Programs".to_string(),
-        taskbar_pinned:
-            r"C:\Users\<user>\AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
-                .to_string(),
+        taskbar_pinned: String::new(),
     };
-    let variant = if parsed.silent {
-        InstallerVariant::Silent
-    } else {
-        InstallerVariant::StubOnline
-    };
-    // عرض الخطة بافتراض رفض UAC ليرى القارئ مسار الرجوع الهادئ،
-    // وهو المسار الذي يجب ألا يفشل أبدًا في التجربة الحقيقية.
     let plan = plan_install(
         &roots,
-        variant,
+        InstallerVariant::StandaloneOffline,
         Elevation::Denied,
         Channel::Stable,
         "0.1.0.0",
         parsed.do_not_launch_browser,
     )
-    .expect("prefers/never scope decision cannot fail");
-    println!("{PRODUCT_NAME} installer plan (dry-run, nothing installed)");
+    .expect("prefers scope decision cannot fail");
+    // التنفيذ الحقيقي لكل مستخدم فقط، مهما قالت خطة التوأم عن النظامي.
+    let paths = InstallPaths::new(&roots, InstallScope::PerUser, Channel::Stable, "0.1.0.0");
+    println!("{PRODUCT_NAME} installer (per-user, single file, embedded payload)");
     println!("variant : {}", plan.variant.file_name());
-    println!("scope   : {:?}", plan.scope);
-    println!("exe     : {}", plan.paths.browser_exe);
-    println!("setup   : {}", plan.paths.setup_exe);
+    println!("scope   : PerUser (no admin/UAC; system-level not implemented)");
+    println!("exe     : {}", paths.browser_exe);
+    println!("setup   : {}", paths.setup_exe);
     println!(
-        "data    : {} (preserved on update/uninstall)",
-        plan.paths.user_data_dir
+        "data    : {} (preserved on update/uninstall; never imported from Brave/Chrome)",
+        paths.user_data_dir
     );
-    println!("desktop : {}", plan.paths.desktop_shortcut);
-    println!("start   : {}", plan.paths.start_menu_shortcut);
-    println!("taskbar : {} (best effort)", plan.paths.taskbar_shortcut);
+    println!("desktop : {}", paths.desktop_shortcut);
+    println!("start   : {}", paths.start_menu_shortcut);
     println!(
-        "registry: {}\\{}",
-        plan.registry.hive, plan.registry.uninstall_key
+        "registry: HKCU\\{}",
+        RegistryPlan::new(InstallScope::PerUser, Channel::Stable).uninstall_key
     );
-    println!("update  : task {}", update_task_name(plan.scope));
-    println!("steps   : {:?}", plan.steps);
+    println!("steps   : {:?}", real_execution_steps());
+    println!(
+        "not done: no download, no update tasks, no default-browser registration, no services/DRM"
+    );
     if parsed.uninstall {
         println!("uninstall: {:?}", plan_uninstall(parsed.delete_profile));
     }
 }
+
+fn inspect(bytes: &[u8], label: &str) -> Result<Payload, String> {
+    match decode_overlay(bytes)? {
+        None => Err(format!(
+            "no payload embedded in {label}; build the installer with windows/build-windows.ps1"
+        )),
+        Some(payload) => {
+            println!(
+                "payload: {PRODUCT_NAME} {} ({})",
+                payload.version,
+                payload.channel.as_str()
+            );
+            for (name, data) in &payload.files {
+                println!(
+                    "  {name}  {} bytes  sha256:{}",
+                    data.len(),
+                    sha256_hex(data)
+                );
+            }
+            println!("icon   : approved {ICON_FILE} sha256:{ICON_SHA256}");
+            Ok(payload)
+        }
+    }
+}
+
+fn tool_inspect(args: &[String], self_test: bool) -> ExitCode {
+    let (bytes, label) = match args.first() {
+        Some(path) => match std::fs::read(path) {
+            Ok(b) => (b, path.clone()),
+            Err(e) => return fail(&format!("read {path}: {e}")),
+        },
+        None => match read_self() {
+            Ok(b) => (b, "this installer".to_string()),
+            Err(e) => return fail(&e),
+        },
+    };
+    match inspect(&bytes, &label) {
+        Ok(payload) => {
+            if self_test {
+                // الفك نفسه تحقق من بصمة الأرشيف وكل ملف والأيقونة.
+                println!(
+                    "SELF-TEST PASS payload {} files={} bytes={}",
+                    payload.version,
+                    payload.files.len(),
+                    payload.total_bytes()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            if self_test {
+                println!("SELF-TEST FAIL {e}");
+            }
+            fail(&e)
+        }
+    }
+}
+
+fn tool_make_installer(args: &[String]) -> ExitCode {
+    let mut positional: Vec<String> = Vec::new();
+    let mut version: Option<String> = None;
+    let mut channel = Channel::Stable;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--version" => {
+                i += 1;
+                version = args.get(i).cloned();
+                if version.is_none() {
+                    return fail("--version requires a value");
+                }
+            }
+            "--channel" => {
+                i += 1;
+                match args.get(i).and_then(|s| Channel::parse_channel(s)) {
+                    Some(c) => channel = c,
+                    None => return fail("--channel must be stable|beta|dev|nightly"),
+                }
+            }
+            other if other.starts_with("--version=") => {
+                version = Some(other["--version=".len()..].to_string());
+            }
+            other if other.starts_with("--channel=") => {
+                match Channel::parse_channel(&other["--channel=".len()..]) {
+                    Some(c) => channel = c,
+                    None => return fail("--channel must be stable|beta|dev|nightly"),
+                }
+            }
+            other => positional.push(other.to_string()),
+        }
+        i += 1;
+    }
+    let (payload_dir, out_path) = match positional.as_slice() {
+        [dir, out] => (PathBuf::from(dir), PathBuf::from(out)),
+        _ => return fail(
+            "usage: --make-installer <payload-dir> <out.exe> --version X.Y.Z.W [--channel stable]",
+        ),
+    };
+    let version = match version {
+        Some(v) => v,
+        None => return fail("--make-installer requires --version X.Y.Z.W"),
+    };
+    // حزمة مسطحة معروفة فقط: المتصفح + الأيقونة المعتمدة + مضيف
+    // ويندوز اختياري. أي ملف آخر في المجلد يُتجاهل بصوت عالٍ.
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for name in [BROWSER_EXE, WIN_HOST_EXE, ICON_FILE] {
+        let path = payload_dir.join(name);
+        if path.is_file() {
+            match std::fs::read(&path) {
+                Ok(data) => files.push((name.to_string(), data)),
+                Err(e) => return fail(&format!("read {}: {e}", path.display())),
+            }
+        } else if name != WIN_HOST_EXE {
+            return fail(&format!(
+                "payload file missing: {} (no real browser binary/icon, no installer)",
+                path.display()
+            ));
+        }
+    }
+    let blob = match encode_payload(&version, channel, &files) {
+        Ok(b) => b,
+        Err(e) => return fail(&e),
+    };
+    let self_bytes = match read_self() {
+        Ok(b) => b,
+        Err(e) => return fail(&e),
+    };
+    let base = &self_bytes[..exe_len_without_overlay(&self_bytes)];
+    let out = append_overlay(base, &blob);
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                return fail(&format!("create {}: {e}", parent.display()));
+            }
+        }
+    }
+    if let Err(e) = std::fs::write(&out_path, &out) {
+        return fail(&format!("write {}: {e}", out_path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(0o755));
+    }
+    println!(
+        "installer built: {} ({} bytes, sha256:{})",
+        out_path.display(),
+        out.len(),
+        sha256_hex(&out)
+    );
+    println!(
+        "payload: {PRODUCT_NAME} {version} ({}) files={}",
+        channel.as_str(),
+        files.len()
+    );
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--make-installer") => return tool_make_installer(&args[1..]),
+        Some("--inspect") => return tool_inspect(&args[1..], false),
+        Some("--self-test") => return tool_inspect(&args[1..], true),
+        Some("--help" | "-h") => {
+            print_plan(&SetupArgs::default());
+            println!("usage: OnyxRustSetup.exe [--silent] [--do-not-launch-browser]");
+            println!("       setup.exe --uninstall [--delete-profile] [--silent]");
+            println!("       OnyxRustSetup.exe --inspect | --self-test | --dry-run");
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    let parsed = match parse_args(args.iter()) {
+        Ok(a) => a,
+        Err(e) => return fail(&e),
+    };
+    if parsed.check_for_update {
+        return fail("no update service exists yet; --check-for-update is not implemented");
+    }
+    if parsed.system_level {
+        return fail(
+            "system-level install is not implemented; this installer is per-user only (no admin needed)",
+        );
+    }
+    if parsed.dry_run {
+        print_plan(&parsed);
+        println!("dry-run: nothing written");
+        return ExitCode::SUCCESS;
+    }
+
+    let self_bytes = match read_self() {
+        Ok(b) => b,
+        Err(e) => return fail(&e),
+    };
+    let payload = match decode_overlay(&self_bytes) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+
+    if parsed.uninstall {
+        let channel = payload.map(|p| p.channel).unwrap_or(Channel::Stable);
+        #[cfg(windows)]
+        {
+            return match windows_exec::uninstall(channel, &parsed) {
+                Ok(msg) => {
+                    println!("{msg}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(&e),
+            };
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = channel;
+            return fail("uninstall execution is Windows-only");
+        }
+    }
+
+    let payload = match payload {
+        Some(p) => p,
+        None => {
+            if args.is_empty() {
+                // ثنائي تطوير بلا حزمة: خطة فقط، بلا ادعاء تثبيت.
+                print_plan(&parsed);
+                println!("no payload embedded in this binary: plan only, nothing installed");
+                return ExitCode::SUCCESS;
+            }
+            return fail(
+                "no payload embedded in this binary; refusing to install. Build OnyxRustSetup.exe with windows/build-windows.ps1",
+            );
+        }
+    };
+
+    #[cfg(windows)]
+    {
+        match windows_exec::install(&payload, &self_bytes, &parsed) {
+            Ok(msg) => {
+                println!("{msg}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = &payload;
+        fail("install execution is Windows-only; payload verified, nothing installed")
+    }
+}
+
+// مرجع حتى لا يشتكي المترجم على غير ويندوز من استيراد Path.
+#[allow(dead_code)]
+fn _path_marker(_: &Path) {}

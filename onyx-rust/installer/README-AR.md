@@ -1,57 +1,59 @@
-# مثبت ONYX RUST — جاهز لبناء/اختبار Windows runner، لا مثبت نهائي بعد
+# مثبت ONYX RUST — مثبت حقيقي لكل مستخدم (TEAM29)
 
-التجربة والخطوات توأم Brave (SPEC-AR.md بنود 24-26) بهوية
-ONYX RUST والأيقونة المعتمدة دون لمسها. لا تسليم ولا تثبيت على
-جهاز عبد الله ولا نشر الآن؛ التنفيذ الفعلي ينتظر اكتمال المتصفح
-وإثباته. ما جُهّز هو البناء والفحص على Windows runner فقط.
+ملف واحد `OnyxRustSetup.exe`: ثنائي المثبّت وبداخله حزمة مضمّنة
+(المتصفح `onyx-rust.exe` + الأيقونة المعتمدة + `onyx-rust-win-host.exe`
+إن وُجد) ببصمات SHA-256 تُفحص قبل أي كتابة. الأيقونة المعتمدة
+مضمّنة أيضًا في موارد setup.exe نفسه (build.rs) مع معلومات إصدار
+وmanifest ‏asInvoker. التوثيق الكامل: `../docs/TEAM29-INSTALLER-AR.md`.
 
-- `src/lib.rs` — منطق الخطة النقي: نطاق التثبيت والرجوع عند رفض
-  UAC، المسارات، التسجيل، الارتباطات، خطوات التثبيت بلا معالج،
-  التحديث التفاضلي/الكامل، إلغاء التثبيت مع حفظ البيانات،
-  وسائط setup، التحقق من وصف الحزمة (ومنع مسارات هاربة منها).
-- `src/main.rs` — عرض خطة فقط (dry-run)؛ `--execute` مرفوض صراحة
-  (exit 2) حتى بوابة Windows.
-- `tests/plan_tests.rs` — 15 اختبارًا خفيفًا بلا تبعيات، منطق نقي
-  يعمل على Windows كما على Linux.
-- `windows/build-windows.ps1` — يبني `setup.exe` بـcargo ويغلّفه مع
-  ثنائي متصفح مُمرَّر (`-BrowserBuildDir` فيه `onyx-rust.exe`) في
-  مجلد + zip + `payload-manifest.json` ببصمات SHA-256. يفشل صراحة
-  بلا ثنائي حقيقي (مفقود/فارغ/بلا ترويسة MZ)، أو إصدار غير رباعي،
-  أو أيقونة مخالفة للبصمة المعتمدة. يدعم `-WhatIf` (تحقق وعرض
-  فقط، بلا كتابة). لا يثبّت ولا ينشر ولا يوقّع.
+- تثبيت **لكل مستخدم فقط** بلا صلاحيات مدير/UAC في
+  `%LOCALAPPDATA%\ONYX\ONYX-RUST\Application\`، ونسخة المثبّت في
+  `Application\<version>\setup.exe` لخدمة إلغاء التثبيت.
+- اختصارا سطح مكتب وقائمة ابدأ بالأيقونة المعتمدة، ومدخل إلغاء
+  تثبيت HKCU بهوية ONYX RUST.
+- إلغاء نظيف يمسح ما أنشأه المثبّت فقط ويحفظ `User Data`
+  افتراضيًا (`--delete-profile` لحذفها صراحة). كل حذف متكرر يمر
+  بحارس يرفض أي مسار خارج جذرنا ويرفض مسارات Brave/Chrome صراحة.
+- لا حذف/استبدال Brave/Chrome، لا نقل/استيراد بيانات، لا تثبيت
+  نظامي، لا مهام تحديث، لا خدمات، لا تسجيل متصفح افتراضي، لا DRM
+  — لا يُدّعى ما لم يُبنَ. غير موقّع (`signed=false`).
+
+## الملفات
+
+- `src/lib.rs` — خطة التوأم النقية + منطق الحزمة الحقيقي:
+  SHA-256 نقية، ترميز/فك overlay، رفض العبث والهروب، حراس الحذف.
+- `src/main.rs` — الأوضاع: تثبيت/إلغاء/`--dry-run`/`--inspect`/
+  `--self-test`/`--make-installer` (تغليف الحزمة، أي نظام).
+- `src/windows_exec.rs` — تنفيذ ويندوز: مجلدات معروفة، اختصارات
+  COM ‏(IShellLinkW)، تسجيل HKCU، إلغاء عبر نسخة مؤقتة في %TEMP%.
+- `build.rs` — تضمين الأيقونة/الإصدار/manifest في setup.exe
+  ‏(rc.exe أو windres؛ غيابهما تحذير صريح وCI يفشل إن غابت الأيقونة).
+- `tests/` — 23 اختبارًا نقيًا (خطة + حزمة/حراس).
+- `windows/build-windows.ps1` — يبني المثبّت ويغلّف
+  `OnyxRustSetup.exe` + zip + `payload-manifest.json` + `SHA256SUMS.txt`؛
+  يرفض بلا ثنائي متصفح حقيقي أو أيقونة مخالفة؛ يدعم `-WhatIf`.
 - `windows/install-onyx-rust.ps1` / `uninstall-onyx-rust.ps1` —
-  تثبيت/إلغاء لكل مستخدم، `-WhatIf` للفحص الجاف؛ الإلغاء يحفظ
-  البيانات افتراضيًا (`-DeleteUserData` للحذف الصريح).
-- `windows/test-windows.ps1` — فحوص CI الآمنة على runner (parse
-  لكل السكربتات، cargo test/build، رفض `--execute`، رفض البناء
-  بلا ثنائي، WhatIf للتثبيت/الإلغاء/البناء) دون تثبيت أي شيء.
-  `-PackageSmoke` يضيف بناء حزمة فعليًا في مجلد مؤقت للتحقق من
-  التغليف والبصمات.
-- `windows/` أيضًا: قوالب manifest وversion.rc ومهمة التحديث
-  المجدولة (تضمين version.rc/الأيقونة داخل setup.exe غير موصول
-  بعد؛ الأيقونة تُشحن بجانب الثنائيات).
-- `payload-manifest.example.json` — مثال وصف حزمة؛ البصمات
-  الحقيقية ينتجها `build-windows.ps1` وقت البناء.
+  مساعدا تطوير/CI بنفس المسارات والهوية، `-WhatIf` للفحص الجاف.
+- `windows/test-windows.ps1` — فحوص runner: parse، cargo، رفضات،
+  WhatIf؛ `-PackageSmoke` يبني الحزمة ويفحصها؛ `-RealInstall`
+  يثبّت فعليًا ويشغّل ويلغي مع حراس Brave/Chrome وبيانات المستخدم.
 
-التوثيق الكامل: `../docs/TEAM7-INSTALLER-AR.md`
-
-## فحص محلي خفيف (Linux/Windows)
+## فحص محلي
 
 ```sh
 CARGO_TARGET_DIR=/tmp/onyx-installer-target cargo test -j2 --offline
+cargo clippy --all-targets -- -D warnings
+cargo fmt -- --check
+# بناء ويندوز من لينكس (فحص ترجمة فقط، لا تشغيل):
+cargo build --release --target x86_64-pc-windows-gnu
 ```
 
-## فحص Windows runner (CI)
+## بناء/فحص Windows runner
 
 ```powershell
-pwsh -NoProfile -File installer/windows/test-windows.ps1
-pwsh -NoProfile -File installer/windows/test-windows.ps1 -PackageSmoke
-# بثنائي متصفح حقيقي:
-pwsh -NoProfile -File installer/windows/test-windows.ps1 -PackageSmoke -BrowserBuildDir <dir-with-onyx-rust.exe>
-pwsh -NoProfile -File installer/windows/build-windows.ps1 -BrowserBuildDir <dir-with-onyx-rust.exe> -Version 0.1.0.0 -WhatIf
-pwsh -NoProfile -File installer/windows/build-windows.ps1 -BrowserBuildDir <dir-with-onyx-rust.exe> -Version 0.1.0.0 -OutputDir <out>
+pwsh -NoProfile -File installer/windows/build-windows.ps1 -BrowserBuildDir target\release -Version 0.1.0.0 -OutputDir out -Force
+pwsh -NoProfile -File installer/windows/test-windows.ps1 -PackageSmoke -RealInstall -BrowserBuildDir target\release
 ```
 
-بدون `-BrowserBuildDir` يستعمل فحص CI ثنائي المثبت المبني نفسه
-كبديل PE مؤقت لفحوص WhatIf/التغليف فقط، ويصرّح بذلك في المخرجات؛
-هذا لا يثبت شيئًا عن المتصفح ولا ينتج مثبتًا قابلًا للتسليم.
+بدون `-BrowserBuildDir` يستعمل الفحص ثنائي المثبّت نفسه كبديل PE
+مؤقت لفحوص التغليف فقط مع تصريح بذلك؛ لا يثبت شيئًا عن المتصفح.
