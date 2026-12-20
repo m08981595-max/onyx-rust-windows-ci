@@ -123,6 +123,11 @@ Invoke-Checked 'cl stage7_host.cc -> onyx-rust.dll' {
         comctl32.lib comdlg32.lib opengl32.lib imm32.lib propsys.lib
 }
 if (-not (Test-Path $dll)) { throw "host dll not produced: $dll" }
+# Link byproducts are not runtime payload.
+foreach ($junk in @('onyx-rust.exp', 'onyx-rust.lib')) {
+    $junkPath = Join-Path $OutputDir $junk
+    if (Test-Path $junkPath) { Remove-Item $junkPath -Force }
+}
 
 # ---- Assemble the complete payload next to the DLL. ----
 Copy-Item (Join-Path $CefDir 'Release\bootstrap.exe') (Join-Path $OutputDir 'onyx-rust.exe') -Force
