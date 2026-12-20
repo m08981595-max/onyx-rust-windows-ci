@@ -5,22 +5,18 @@ permissions:
   actions: read
 jobs:
   publish:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Download installer artifact from green run and publish to release v0.1.1
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh run download 50647868097 --repo ${{ github.repository }} --name onyx-rust-installer-ada4b2e1feb95b129c769a3e3f112a8ecf372af8 --dir dl
-          if ($LASTEXITCODE -ne 0) { throw "artifact download failed" }
-          $setup = Get-ChildItem dl -Recurse -Filter OnyxRustSetup.exe | Select-Object -First 1
-          if (-not $setup) { Get-ChildItem dl -Recurse | ForEach-Object FullName; throw "OnyxRustSetup.exe not in artifact" }
-          $sha = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
-          Write-Host "installer $($setup.Length) bytes sha256 $sha"
-          if ($sha -ne "efd2f471e77fb665e5fa249c1281ec45fd6018f11e4689414583ed675fb76633") { throw "sha mismatch: $sha" }
-          $manifest = [ordered]@{ version="0.1.1.0"; channel="stable"; url="https://github.com/${{ github.repository }}/releases/download/v0.1.1/OnyxRustSetup.exe"; sha256=$sha; size=$setup.Length } | ConvertTo-Json
-          Set-Content update-manifest.json $manifest -Encoding utf8
-          gh release upload v0.1.1 $setup.FullName update-manifest.json --clobber --repo ${{ github.repository }}
-          if ($LASTEXITCODE -ne 0) { throw "release upload failed" }
-          Write-Host "PUBLISHED v0.1.1 sha256 $sha"
+          setup=$(find dl -name OnyxRustSetup.exe | head -1)
+          test -n "$setup" || { find dl -type f; exit 1; }
+          sha=$(sha256sum "$setup" | cut -d' ' -f1); size=$(stat -c%s "$setup")
+          echo "installer $size bytes sha256 $sha"
+          test "$sha" = "efd2f471e77fb665e5fa249c1281ec45fd6018f11e4689414583ed675fb76633" || { echo "sha mismatch"; exit 1; }
+          printf '{"version":"0.1.1.0","channel":"stable","url":"https://github.com/${{ github.repository }}/releases/download/v0.1.1/OnyxRustSetup.exe","sha256":"%s","size":%s}' "$sha" "$size" > update-manifest.json
+          gh release upload v0.1.1 "$setup" update-manifest.json --clobber --repo ${{ github.repository }}
+          echo "PUBLISHED v0.1.1 sha256 $sha"
