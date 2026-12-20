@@ -170,10 +170,10 @@ try {
         (New-Object System.Text.UTF8Encoding($false)))
     Write-Host $reportJson
 
-    if ($colours.Count -lt 8) {
+    if (-not $AllowSmallWindow -and $colours.Count -lt 8) {
         throw "top-bar crop is blank/flat: only $($colours.Count) distinct sampled colours"
     }
-    if (($goldish / $sampled) -le 0.003) {
+    if (-not $AllowSmallWindow -and ($goldish / $sampled) -le 0.003) {
         foreach ($log in @('host-stdout.log', 'host-stderr.log')) {
             $logPath = Join-Path $outFull $log
             if (Test-Path -LiteralPath $logPath) {
