@@ -134,7 +134,7 @@ jobs:
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           Invoke-Timed "build-windows-cef.ps1 CEF payload" {
             $cefOut = Join-Path (Get-Location) "cef-payload"
-            $result = & pwsh -NoProfile -File crates\shell\cef-host\build-windows-cef.ps1 -OutputDir $cefOut
+            & pwsh -NoProfile -File crates\shell\cef-host\build-windows-cef.ps1 -OutputDir $cefOut
             if ($LASTEXITCODE -ne 0) { throw "build-windows-cef.ps1 failed" }
             foreach ($required in @('onyx-rust.exe','onyx-rust.dll','libcef.dll','chrome_elf.dll','resources.pak','icudtl.dat','locales\ar.pak')) {
               if (-not (Test-Path (Join-Path $cefOut $required))) { throw "CEF payload missing $required" }
@@ -228,7 +228,7 @@ jobs:
               if ($waive) { Add-SummaryNote "chrome UI missing from onyx-rust.dll: packaging with -AllowMissingChromeUi for EVIDENCE ONLY (doNotShip, gate below will fail)" }
               $buildArgs = @('-NoProfile', '-File', 'installer\windows\build-windows.ps1', '-BrowserBuildDir', 'cef-payload', '-Version', $version, '-OutputDir', $outDir, '-Force')
               if ($waive) { $buildArgs += '-AllowMissingChromeUi' }
-              $result = & pwsh @buildArgs
+              & pwsh @buildArgs
               if ($LASTEXITCODE -ne 0) { throw "build-windows.ps1 failed" }
               $setup = Join-Path $outDir "OnyxRust-$version-stable\OnyxRustSetup.exe"
               if (-not (Test-Path $setup)) { throw "OnyxRustSetup.exe missing after package build: $setup" }
