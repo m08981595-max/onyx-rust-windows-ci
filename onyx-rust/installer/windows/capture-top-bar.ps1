@@ -28,6 +28,7 @@ param(
     [switch]$AllowSmallWindow
 )
 $ErrorActionPreference = 'Stop'
+if (-not $BrowserArgs -and $env:ONYX_BROWSER_ARGS) { $BrowserArgs = $env:ONYX_BROWSER_ARGS }
 
 $exeFull = [System.IO.Path]::GetFullPath($ExePath)
 if ($exeFull -notmatch '^C:[\\]Users[\\][^\\]+[\\]AppData[\\]Local[\\]ONYX[\\]ONYX-RUST[\\]Application[\\]onyx-rust\.exe$') {
