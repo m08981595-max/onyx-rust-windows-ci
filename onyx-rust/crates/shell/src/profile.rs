@@ -68,7 +68,7 @@ impl Language {
 /// والمحركات الخارجية اختيار صريح من المستخدم فقط.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchEngine {
-    Onyx,
+    Unset,
     DuckDuckGo,
     Google,
     Bing,
@@ -76,7 +76,7 @@ pub enum SearchEngine {
 impl SearchEngine {
     pub fn id(self) -> &'static str {
         match self {
-            SearchEngine::Onyx => "onyx",
+            SearchEngine::Unset => "",
             SearchEngine::DuckDuckGo => "duckduckgo",
             SearchEngine::Google => "google",
             SearchEngine::Bing => "bing",
@@ -89,14 +89,14 @@ impl SearchEngine {
             "bing" => SearchEngine::Bing,
             // "brave" المحفوظة قديمًا تُرحَّل لبحث ONYX:
             // لا وجهة Brave تبقى قابلة للاختيار (بند 25).
-            _ => SearchEngine::Onyx,
+            _ => SearchEngine::Unset,
         }
     }
     pub fn search_url(self, query_encoded: &str) -> String {
         match self {
-            SearchEngine::Onyx => {
-                format!("onyx://search?q={query_encoded}")
-            }
+            // بلا اختيار: لا بحث أصلًا؛ العودة لصفحة
+            // البداية حيث سؤال أول تشغيل.
+            SearchEngine::Unset => "onyx://newtab".to_string(),
             SearchEngine::DuckDuckGo => {
                 format!("https://duckduckgo.com/?q={query_encoded}")
             }
@@ -108,8 +108,7 @@ impl SearchEngine {
             }
         }
     }
-    pub const ALL: [SearchEngine; 4] = [
-        SearchEngine::Onyx,
+    pub const ALL: [SearchEngine; 3] = [
         SearchEngine::DuckDuckGo,
         SearchEngine::Google,
         SearchEngine::Bing,
@@ -195,7 +194,7 @@ impl Default for Profile {
         Profile {
             version: 1,
             language: Language::Arabic,
-            search_engine: SearchEngine::Onyx,
+            search_engine: SearchEngine::Unset,
             bookmark_bar_visibility: BookmarkBarVisibilityState::OnlyShowOnNtp,
             ctrl_tab_mru: false,
             show_shields_stats: true,
@@ -691,8 +690,8 @@ mod tests {
     fn search_engine_urls() {
         // بند 25: الافتراضي بحث ONYX الداخلي، ولا محرك
         // يبني وجهة Brave، والقيمة القديمة تُرحَّل.
-        assert_eq!(Profile::default().search_engine, SearchEngine::Onyx);
-        assert_eq!(SearchEngine::Onyx.search_url("x"), "onyx://search?q=x");
+        assert_eq!(Profile::default().search_engine, SearchEngine::Unset);
+        assert_eq!(SearchEngine::Unset.search_url("x"), "onyx://newtab");
         for e in SearchEngine::ALL {
             assert!(!e.search_url("x").contains("brave.com"), "{e:?}");
             // بند 39: لا قالب اقتراحات لأي محرك مختار؛
@@ -705,8 +704,9 @@ mod tests {
             .contains("duckduckgo.com"));
         assert!(!SearchEngine::DuckDuckGo.search_url("q").contains("google"));
         assert!(!SearchEngine::Google.search_url("q").contains("duckduckgo"));
-        assert_eq!(SearchEngine::from_id("brave"), SearchEngine::Onyx);
-        assert_eq!(SearchEngine::from_id("nope"), SearchEngine::Onyx);
+        assert_eq!(SearchEngine::from_id("brave"), SearchEngine::Unset);
+        assert_eq!(SearchEngine::from_id("onyx"), SearchEngine::Unset);
+        assert_eq!(SearchEngine::from_id("nope"), SearchEngine::Unset);
     }
 
     #[test]

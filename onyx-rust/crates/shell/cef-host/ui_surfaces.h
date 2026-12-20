@@ -127,6 +127,14 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        "max-width:520px;justify-content:center;flex-wrap:wrap}"
        ".customize{position:static;justify-content:center;flex-wrap:wrap;max-width:100%;"
        "margin:16px auto 26px;padding:0 12px}}"
+       ".choose{max-width:568px;margin:32px auto 0;background:rgba(28,22,17,.82);"
+       "border:1px solid rgba(199,178,128,.55);border-radius:18px;padding:22px;"
+       "backdrop-filter:blur(10px);box-shadow:0 12px 36px rgba(0,0,0,.4)}"
+       ".choose h2{margin:0 0 6px;font-size:20px}.choose p{margin:0 0 16px;color:#e3d9cc;font-size:14px}"
+       ".choose .opts{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}"
+       ".choose a{padding:12px 22px;border-radius:999px;border:1px solid rgba(199,178,128,.6);"
+       "text-decoration:none;font-weight:700;background:rgba(199,178,128,.12)}"
+       ".choose a:hover{background:#c7b280;color:#000}"
        "</style></head><body>"
        "<div class=brand><span dir=ltr>ONYX <span class=rust>RUST</span> "
        "<i>◆</i></span></div><div class=wrap>";
@@ -145,6 +153,20 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
          "hr<12?'" + L("صباح الخير", "Good morning") + "':hr<18?'" +
          L("نهارك سعيد", "Good afternoon") + "':'" +
          L("مساء الخير", "Good evening") + "';}tick();setInterval(tick,30000);</script>";
+  if (!private_window && g_profile.search_engine.empty()) {
+    // قرار عبد الله: أول تشغيل يسأل، ولا بحث قبل الاختيار.
+    h += "<div class=choose role=dialog aria-label=\"" +
+         L("اختر محرك البحث", "Choose your search engine") +
+         "\"><h2>" + L("اختر محرك البحث", "Choose your search engine") +
+         "</h2><p>" +
+         L("هيتحفظ اختيارك في البروفايل، وتقدر تغيّره من الإعدادات في أي وقت.",
+           "Your choice is saved in your profile and can be changed in Settings.") +
+         "</p><div class=opts>"
+         "<a href=\"onyx://newtab?set=search_engine:duckduckgo\">DuckDuckGo</a>"
+         "<a href=\"onyx://newtab?set=search_engine:google\">Google</a>"
+         "<a href=\"onyx://newtab?set=search_engine:bing\">Bing</a>"
+         "</div></div>";
+  } else
   h += "<form action=\"" + g_profile.SearchAction() +
        "\" method=get><div class=searchbox>"
        "<svg width=20 height=20 viewBox='0 0 24 24' fill=none stroke=currentColor "
@@ -511,7 +533,7 @@ static std::string SettingsHtml() {
   h += "<h2 id=sec-search>" + L("محرك البحث", "Search engine") + "</h2>";
   row(L("المحرك الافتراضي", "Default engine"), "",
       ChoiceLinks("search_engine",
-                  {{"onyx", "ONYX"}, {"duckduckgo", "DuckDuckGo"},
+                  {{"duckduckgo", "DuckDuckGo"},
                    {"google", "Google"}, {"bing", "Bing"}},
                   g_profile.search_engine));
   h += "<h2 id=sec-shields>" + L("الحماية Shields", "Shields") + "</h2>";

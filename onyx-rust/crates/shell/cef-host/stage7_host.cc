@@ -8597,7 +8597,7 @@ void ShellWindow::ApplySetting(const std::string& key,
       return;
     }
   }
-  else if (key == "search_engine") g_profile.search_engine = val;
+  else if (key == "search_engine" && (val == "duckduckgo" || val == "google" || val == "bing")) { g_profile.search_engine = val; Log("SEARCH_ENGINE_CHOSEN", val); }
   else if (key == "language") {
     if (val == "ar" || val == "en") {
       g_profile.lang = val;

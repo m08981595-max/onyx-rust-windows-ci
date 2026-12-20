@@ -172,7 +172,7 @@ inline std::string SerializeSiteShields(const SiteShields& s) {
 
 struct Profile {
   std::string lang = "ar";
-  std::string search_engine = "onyx";
+  std::string search_engine;  // فارغ = لم يختر بعد (سؤال أول تشغيل)
   bool bookmarks_bar = false;  // TEAM19: كالصورة المعتمدة وChrome/Brave افتراضيًا؛ يُفعَّل من الإعدادات/القائمة
   bool show_stats = true;
   bool show_clock = true;
@@ -222,7 +222,7 @@ struct Profile {
     if (search_engine == "duckduckgo") return "https://duckduckgo.com/";
     if (search_engine == "google") return "https://www.google.com/search";
     if (search_engine == "bing") return "https://www.bing.com/search";
-    return "onyx://search";
+    return "onyx://newtab";  // بلا اختيار لا بحث
   }
 };
 
@@ -263,7 +263,7 @@ inline Profile LoadProfile(const std::string& dir) {
     if (k == "language") {
       if (v == "ar" || v == "en") p.lang = v;
     } else if (k == "search_engine")
-      p.search_engine = (v == "brave" ? "onyx" : v);  // بند 25: ترحيل
+      p.search_engine = (v == "duckduckgo" || v == "google" || v == "bing") ? v : "";  // onyx/brave المعطلان = بلا اختيار
     else if (k == "bookmarks_bar") p.bookmarks_bar = ParseBool(v, p.bookmarks_bar);
     else if (k == "show_shields_stats") p.show_stats = ParseBool(v, p.show_stats);
     else if (k == "show_clock") p.show_clock = ParseBool(v, p.show_clock);

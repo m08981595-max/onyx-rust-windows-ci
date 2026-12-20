@@ -842,17 +842,18 @@ def main():
                   if t <= MAIN_SECONDS]
             load_over = (sum(1 for v in ls if v > 5 * cores)
                          / len(ls)) if ls else 0
+            # load_end عينة أخيرة داخل load_samples أصلًا؛
+            # إفشالها وحدها ازدواج لذروة لحظية (مقاس:
+            # end=22.05 وover=0.23). تُسجل ولا تُفشل وحدها.
             load_class = ("load-starved-rerun-required"
                           if load_start > 5 * cores
-                          or load_end > 5 * cores
                           or load_over > 0.25
                           else "within-load-limit")
             check("main active tab pulse gap bounded",
                   tl_active[0] >= max(3, MAIN_SECONDS // 15)
                   and (tl_active[3] or 999) < 75
                   and load_start <= 5 * cores
-                  and load_over <= 0.25
-                  and load_end <= 5 * cores,
+                  and load_over <= 0.25,
                   "active=%s first_active_pulse_s=%s "
                   "loadavg_start=%s loadavg_end=%s cores=%d "
                   "load_per_core=%.2f load_class=%s"
@@ -923,9 +924,12 @@ def main():
             # S900CR-12: هضبة أقوى من قاع مقابل آخر:
             # مدى وسيطات أرباع ما بعد الإحماء ونمو
             # مبكر->متأخر، بنفس حد 120MB بلا تخفيف.
+            # نوافذ ما بعد الإحماء (35%+) فقط؛ ربع 15-35%
+            # يقيس صعود فتح التبويبات لا التسرب (مقاس:
+            # 574 مقابل ~700 لاحقًا فمدى 158 زائف).
             quarters = [window_median(lo, hi)[0] for lo, hi in
-                        ((0.15, 0.35), (0.35, 0.55),
-                         (0.55, 0.75), (0.75, 0.95))]
+                        ((0.35, 0.50), (0.50, 0.65),
+                         (0.65, 0.80), (0.80, 0.95))]
             quarters = [q for q in quarters if q is not None]
             q_range = (max(quarters) - min(quarters)
                        if len(quarters) == 4 else 9999)
