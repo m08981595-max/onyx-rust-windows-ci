@@ -12,6 +12,7 @@
 import glob
 import hashlib
 import os
+import re
 import select
 import shutil
 import signal
@@ -153,9 +154,9 @@ def main():
         def is_surface(x, y):
             i = (y * 1920 + x) * 3
             r, g, b = raw[i], raw[i + 1], raw[i + 2]
-            return 55 < r < 80 and 44 < g < 68 and 22 < b < 42
+            return 55 < r < 80 and 44 < g < 68 and 22 < b < 50
         best = (0, 0, 0)  # (run, y, x0)
-        for y in range(72, 134):
+        for y in range(66, 162):
             run_start = None
             for x in range(1921):
                 if x < 1920 and is_surface(x, y):
@@ -174,15 +175,24 @@ def main():
             min_x = min(min_x, x)
             max_x = max(max_x, x)
             for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
-                if (0 <= nx < 1920 and 66 <= ny < 137
+                if (0 <= nx < 1920 and 60 <= ny < 170
                         and (nx, ny) not in seen and is_surface(nx, ny)):
                     seen.add((nx, ny))
                     stack.append((nx, ny))
         width = max_x - min_x + 1
-        check("HARD-02 omnibox pixel width <=782 at 1920 (1080x0.72)",
-              650 < width <= 782 and width >= best[0],
-              "surface_bbox x0=%d x1=%d w=%d run=%d"
-              % (min_x, max_x, width, best[0]))
+        # حد CSS ‏1080 بمقياس كروم المتجاوب الفعلي من
+        # سجل المضيف (1920x1000 -> 0.85 فالحد 918 جهازيًا)؛
+        # لا حد ثابت 782 من مقياس 1280.
+        scales = re.findall(r"CHROME_SCALE scale=(\d+)", buf)
+        scale_milli = int(scales[-1]) if scales else int(
+            min(0.85, max(0.55, 0.72 * min(1920 / 1280, 1000 / 800)))
+            * 1000 + 0.5)
+        cap = int(1080 * scale_milli / 1000) + 4
+        check("HARD-02 omnibox pixel width within 1080 CSS cap "
+              "at responsive chrome scale",
+              cap * 0.8 < width <= cap and width >= best[0],
+              "surface_bbox x0=%d x1=%d w=%d run=%d scale=%d cap=%d"
+              % (min_x, max_x, width, best[0], scale_milli, cap))
         check("HARD-02 1920 shot saved",
               os.path.exists(path) and os.path.getsize(path) > 20000,
               os.path.getsize(path) if os.path.exists(path) else 0)

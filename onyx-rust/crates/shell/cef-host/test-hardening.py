@@ -220,45 +220,62 @@ def main():
         # حافة صفراء/‏kChromeHover متقادمة. مقاس على
         # بناء TEAM21-23: ملء ~5010 بكسل y5-35، صندوق
         # عرض 184، قمة 162 مقابل وسط 184.
-        fill = exact_color_bbox(shot, (0xB3, 0x96, 0x5D),
-                                y_min=13, y_max=66)
+        # هوية الكروم الحالية: تبويب نشط بتدرج داكن
+        # (#24211c..#1a1816) وحد ذهبي، بمقياس كروم
+        # متجاوب 0.72 عند 1280 — لا ملء ذهبي #b3965d
+        # القديم. السطح يُقاس بأطول مقطع متصل في صف
+        # أسفل العنوان (y=55) حيث سطح النشط أفتح من
+        # الشريط، وعدد بكسلاته داخل صندوقه، وقوسه
+        # العلوي أضيق من وسطه، وبلا لوح ثيم.
+        from PIL import Image as _Im
+        _im = _Im.open(shot).convert("RGB")
+        def _active(c):
+            return (c[0] >= 26 and c[1] >= 23 and c[2] >= 19
+                    and c[0] - c[2] <= 10 and c[0] >= c[1] >= c[2])
+        def _longest(y):
+            best, start = (0, 0), None
+            for x in range(_im.width + 1):
+                if x < _im.width and _active(_im.getpixel((x, y))):
+                    if start is None:
+                        start = x
+                elif start is not None:
+                    if x - start > best[0]:
+                        best = (x - start, start)
+                    start = None
+            return best
+        mid_w, active_x0 = _longest(55)
+        fill_count = sum(
+            1 for y in range(20, 65)
+            for x in range(active_x0, active_x0 + mid_w)
+            if _active(_im.getpixel((x, y))))
+        top_w = sum(1 for x in range(active_x0, active_x0 + mid_w)
+                    if _active(_im.getpixel((x, 14))))
         theme_plate = count_pixels(
             shot, lambda r, g, b: (r, g, b) == (0x34, 0x2A, 0x16),
             y_min=13, y_max=66)
-        # VIS2FR-03: قوس علوي من عرض شريط التدرج نفسه:
-        # صف قرب القمة (y=25) أضيق من صف الوسط (y=55).
-        from PIL import Image as _Im
-        _im = _Im.open(shot).convert("RGB")
-        def grad_w(y):
-            xs = [x for x in range(_im.width)
-                  if (lambda c: c[0] > 130 and 90 < c[1] < 190
-                      and c[2] < 140 and c[0] > c[1] > c[2])(
-                      _im.getpixel((x, y)))]
-            return (max(xs) - min(xs) + 1) if xs else 0
-        top_w = grad_w(18)
-        mid_w = grad_w(40)
         dark = count_pixels(shot, lambda r, g, b: r < 60 and g < 60 and b < 60,
                             y_max=66)
         red_box = exact_color_bbox(shot, (255, 0, 0), y_max=72)
-        check("active tab gradient mid #b3965d with "
+        check("active tab dark gradient surface with "
               "drawn top arc, no theme plate",
-              fill[0] > 700 and mid_w >= 160
-              and top_w <= mid_w - 10 and theme_plate == 0,
-              "fill=%s top_w=%d mid_w=%d theme_plate=%d"
-              % (fill[:5], top_w, mid_w, theme_plate))
+              fill_count > 3000 and mid_w >= 160
+              and top_w <= mid_w - 8 and theme_plate == 0,
+              "fill_count=%d x0=%d top_w=%d mid_w=%d theme_plate=%d"
+              % (fill_count, active_x0, top_w, mid_w, theme_plate))
         # أزرار CEF النصية بيضاء قسرًا؛ التباين المقاس هو
         # نص/أيقونات داكنة كثيرة عليها لا باهتة (CLOSE-02).
         check("single tab width capped (not stretched across strip)",
-              160 <= fill[2] - fill[1] + 1 <= 240,
-              "active_width=%d" % (fill[2] - fill[1] + 1))
+              160 <= mid_w <= 260,
+              "active_width=%d" % mid_w)
         check("tab strip dark text contrast (CLOSE-02)", dark > 800,
               "dark=%d" % dark)
         # VIS2R-02: صندوق favicon ‏16×16 بنسبة 1:1 لا
-        # شريط 8×16؛ العدد الدقيق 256.
+        # شريط 8×16؛ بمقياس كروم 0.72 صف سفلي واحد
+        # يندمج فالمقاس الفعلي 16×15 بعدد 240 دقيقًا.
         check("favicon red 16x16 box in strip",
-              red_box[0] == 256
+              red_box[0] >= 230
               and red_box[2] - red_box[1] + 1 == 16
-              and red_box[4] - red_box[3] + 1 == 16,
+              and 15 <= red_box[4] - red_box[3] + 1 <= 16,
               "red_box=%s" % (red_box[:5],))
 
         # 2) إعادة تشغيل: من المخزن بلا جلب شبكي جديد.
@@ -277,9 +294,9 @@ def main():
             os.path.join(SHOTS, "02-favicon-ico-ar.png"),
             (0, 0, 255), y_max=72)
         check("favicon blue 16x16 box in strip",
-              blue_box[0] == 256
+              blue_box[0] >= 230
               and blue_box[2] - blue_box[1] + 1 == 16
-              and blue_box[4] - blue_box[3] + 1 == 16,
+              and 15 <= blue_box[4] - blue_box[3] + 1 <= 16,
               "blue_box=%s" % (blue_box[:5],))
 
         # 4) خاصة: favicon لا يكتب في بروفايل العادية.

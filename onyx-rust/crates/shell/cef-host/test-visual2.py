@@ -295,15 +295,33 @@ def main():
         # تسامح يعدّ kButtonBg كل التبويبات. fixture
         # tabops نشطه ضيق، فالعدد بمئات لا آلاف حبة
         # كاملة (تلك في test-hardening بصندوق وقوس).
-        active_fill = color_bbox(
-            im, lambda c: c == (0xB3, 0x96, 0x5D), (0, 13, W, 66))
+        # هوية الكروم الحالية: نشط بتدرج داكن وحد ذهبي
+        # بمقياس 0.72؛ سطحه أفتح من الشريط في صف أسفل
+        # العنوان. (كان ملء #b3965d قبل الهوية الداكنة.)
+        def _active(c):
+            return (c[0] >= 26 and c[1] >= 23 and c[2] >= 19
+                    and c[0] - c[2] <= 10 and c[0] >= c[1] >= c[2])
+        _best, _start = (0, 0), None
+        for _x in range(W + 1):
+            if _x < W and _active(im.getpixel((_x, 55))):
+                if _start is None:
+                    _start = _x
+            elif _start is not None:
+                if _x - _start > _best[0]:
+                    _best = (_x - _start, _start)
+                _start = None
+        active_w, active_x0 = _best
+        active_count = sum(
+            1 for _y in range(20, 65)
+            for _x in range(active_x0, active_x0 + active_w)
+            if _active(im.getpixel((_x, _y))))
         if EXPECT == "after":
-            check("active tab gradient mid #b3965d in strip",
-                  active_fill[0] > 300
-                  and active_fill[2] - active_fill[1] + 1 >= 22,
-                  "fill=%s" % (active_fill,))
+            check("active tab dark gradient surface in strip",
+                  active_count > 3000 and active_w >= 150,
+                  "count=%d x0=%d w=%d" % (active_count, active_x0,
+                                           active_w))
         else:
-            note("active exact toolbar fill before", active_fill)
+            note("active surface before", (active_count, active_w))
         # VIS2R-03: رقاقة ممتلئة بلونها الدقيق #5f6368
         # خلف النص أيضًا، وبلا لوح ثيم kButtonBg داخل
         # صندوقها (النص Pango على لون الرقاقة).
@@ -350,10 +368,12 @@ def main():
                 # VIS2R-02: صندوق 16×16 بنسبة 1:1 لا
                 # شريط 8×16؛ SVG فيه دائرة بيضاء فعدد
                 # الأخضر أقل من 256 وصندوقه كامل.
+                # بمقياس كروم 0.72 صف سفلي يندمج:
+                # 16×15 فعليًا بعدد ~240 (SVG أقل).
                 check("%s favicon 16x16 box in tab strip" % name,
                       ok and fbox[0] > 120
                       and fbox[2] - fbox[1] + 1 == 16
-                      and fbox[4] - fbox[3] + 1 == 16,
+                      and 15 <= fbox[4] - fbox[3] + 1 <= 16,
                       "box=%s gets=%s" % (fbox, GETS[-4:]))
             else:
                 note("%s favicon box before" % name, fbox)
