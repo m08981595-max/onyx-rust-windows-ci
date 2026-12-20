@@ -12617,7 +12617,7 @@ void ShellWindow::ChromeLoaded() {
   '.omnibox{height:34px;margin:0 8px;padding:0 12px;border-radius:17px;background:#f1f3f4;box-shadow:none;max-width:none}'+
   '.omnibox .ob{width:28px;height:28px;color:#5f6368}.omnibox .ob svg{width:18px;height:18px}.omnibox .url{font-size:14px;color:#202124;margin-left:8px}'+
   '.browser.ltr .tabbar{flex-direction:row;padding:0 0 0 8px}.browser.ltr .wc{flex-direction:row;padding:0}.browser.ltr .tabs{margin:0}.browser.ltr .toolbar{flex-direction:row}'+
-  '.browser:not(.ltr) .tabbar{flex-direction:row-reverse;padding:0 8px 0 0}.browser:not(.ltr) .toolbar{flex-direction:row-reverse}';
+  '.browser:not(.ltr) .tabbar{flex-direction:row;padding:0 0 0 8px}.browser:not(.ltr) .toolbar{flex-direction:row}'+'.tabbar{background:#dee1e6!important}.toolbar{background:#fff!important}.tab{color:#3c4043!important;background:transparent!important}.tab.active{background:#fff!important;color:#202124!important;box-shadow:none!important}.omnibox{background:#f1f3f4!important;box-shadow:none!important}.tb,.wc button{color:#5f6368!important}';
  document.head.appendChild(st);
  var urlEl=document.querySelector('.omnibox .url');
  var input=document.createElement('input');
