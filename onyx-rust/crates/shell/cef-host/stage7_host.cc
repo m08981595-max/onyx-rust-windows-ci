@@ -5410,11 +5410,8 @@ class ShellWindow : public CefWindowDelegate,
       int milli = static_cast<int>(scale * 1000 + 0.5);
       if (milli != chrome_scale_milli_ && chrome_delegate_) {
         chrome_scale_milli_ = milli;
-        chrome_delegate_->SetHeight(
-            static_cast<int>(190 * scale + 0.5) +
-            (dl_panel_open_ ? 270 : 0));
-        if (chrome_panel_) chrome_panel_->Layout();
-        if (window_) window_->Layout();
+        SetChromeHeight(static_cast<int>(190 * scale + 0.5) +
+                        (dl_panel_open_ ? 270 : 0));
         Log("CHROME_SCALE", "scale=" + std::to_string(milli) +
                                 " height=" +
                                 std::to_string(
@@ -6013,6 +6010,7 @@ class ShellWindow : public CefWindowDelegate,
   // TEAM28: كروم الويب من كود عبد الله نفسه.
   void BuildChromeUi(CefRefPtr<CefPanel> main_column);
   void ChromeLoaded();
+  void SetChromeHeight(int height);
   bool HandleChromeQuery(CefRefPtr<CefBrowser> browser,
                          const std::string& json);
   void PushChromeState();
@@ -12369,6 +12367,24 @@ void ShellWindow::BuildChromeUi(CefRefPtr<CefPanel> main_column) {
                        std::to_string(chrome_browser_id_));
 }
 
+void ShellWindow::SetChromeHeight(int height) {
+  if (chrome_delegate_) chrome_delegate_->SetHeight(height);
+  if (chrome_panel_) {
+    CefBoxLayoutSettings cs;
+    cs.horizontal = true;
+    cs.inside_border_horizontal_spacing = 0;
+    cs.inside_border_vertical_spacing = 0;
+    cs.between_child_spacing = 0;
+    cs.minimum_cross_axis_size = height;
+    cs.cross_axis_alignment = CEF_AXIS_ALIGNMENT_STRETCH;
+    auto layout = chrome_panel_->SetToBoxLayout(cs);
+    if (layout && chrome_view_) layout->SetFlexForView(chrome_view_, 1);
+    chrome_panel_->InvalidateLayout();
+    chrome_panel_->Layout();
+  }
+  if (window_) window_->Layout();
+}
+
 void ShellWindow::ChromeLoaded() {
   if (!chrome_view_ || !chrome_view_->GetBrowser()) return;
   chrome_browser_id_ = chrome_view_->GetBrowser()->GetIdentifier();
@@ -12662,9 +12678,10 @@ void ShellWindow::ChromeLoaded() {
      if(!window.__onyxDlOpen){if(panel)panel.remove();return;}
      if(!panel){panel=document.createElement('div');
        panel.id='onyx-dl-panel';
-       panel.style.cssText='position:fixed;top:6px;inset-inline-end:14px;z-index:98;width:430px;max-width:92vw;max-height:178px;overflow-y:auto;background:linear-gradient(180deg,#17171b,#101013);color:#e8ddc4;border:1px solid rgba(217,169,63,.45);border-radius:16px;padding:16px 18px;box-shadow:0 14px 40px rgba(0,0,0,.6);font-size:19px';
+       panel.style.cssText='position:fixed;top:196px;left:380px;z-index:98;width:430px;max-width:92vw;max-height:360px;overflow-y:auto;background:linear-gradient(180deg,#17171b,#101013);color:#e8ddc4;border:1px solid rgba(217,169,63,.45);border-radius:16px;padding:16px 18px;box-shadow:0 14px 40px rgba(0,0,0,.6);font-size:19px';
        document.body.appendChild(panel);}
      var en=s.lang==='en';
+     panel.style.left=en?'auto':'380px';panel.style.right=en?'278px':'auto';
      var html='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b style="color:#f0d48a">'+(en?'Downloads':'التنزيلات')+'</b><span style="color:#9a8f78;font-size:16px">'+active.length+' '+(en?'active':'نشط')+'</span></div>';
      if(!dl.length)html+='<div style="color:#9a8f78">'+(en?'No downloads yet':'لا تنزيلات بعد')+'</div>';
      dl.forEach(function(d){
@@ -12748,10 +12765,7 @@ bool ShellWindow::HandleChromeQuery(CefRefPtr<CefBrowser> browser,
   } else if (action == "dl-panel") {
     dl_panel_open_ = x != 0;
     int base = static_cast<int>(190 * chrome_scale_milli_ / 1000.0 + 0.5);
-    if (chrome_delegate_)
-      chrome_delegate_->SetHeight(base + (dl_panel_open_ ? 270 : 0));
-    if (chrome_panel_) chrome_panel_->Layout();
-    if (window_) window_->Layout();
+    SetChromeHeight(base + (dl_panel_open_ ? 270 : 0));
     Log("DOWNLOAD_PANEL", dl_panel_open_ ? "open" : "closed");
   } else if (action == "dl-control") {
     std::string op;
