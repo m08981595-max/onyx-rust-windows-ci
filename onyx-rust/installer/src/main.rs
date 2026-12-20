@@ -178,20 +178,55 @@ fn tool_make_installer(args: &[String]) -> ExitCode {
         Some(v) => v,
         None => return fail("--make-installer requires --version X.Y.Z.W"),
     };
-    // حزمة مسطحة معروفة فقط: المتصفح + الأيقونة المعتمدة + مضيف
-    // ويندوز اختياري. أي ملف آخر في المجلد يُتجاهل بصوت عالٍ.
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    for name in [BROWSER_EXE, WIN_HOST_EXE, ICON_FILE] {
-        let path = payload_dir.join(name);
-        if path.is_file() {
-            match std::fs::read(&path) {
-                Ok(data) => files.push((name.to_string(), data)),
-                Err(e) => return fail(&format!("read {}: {e}", path.display())),
+    // حزمة كاملة من مجلد التجهيز: المتصفح (مضيف CEF) +
+    // الأيقونة المعتمدة + تشغيل CEF كاملًا بملفاته الفرعية
+    // (libcef.dll/bootstrap.exe/*.pak/locales/*.pak...).
+    // كل ملف منتظم تحت المجلد يدخل بمساره النسبي بشرطة
+    // أمامية، مرتبًا؛ التحقق الصارم في encode_payload.
+    fn collect_payload(
+        dir: &std::path::Path,
+        base: &std::path::Path,
+        out: &mut Vec<(String, Vec<u8>)>,
+    ) -> Result<(), String> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("read {}: {e}", dir.display()))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("read {}: {e}", dir.display()))?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("stat {}: {e}", path.display()))?;
+            if kind.is_dir() {
+                collect_payload(&path, base, out)?;
+            } else if kind.is_file() {
+                let rel = path
+                    .strip_prefix(base)
+                    .map_err(|_| format!("payload path outside dir: {}", path.display()))?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let data =
+                    std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+                out.push((rel, data));
+            } else {
+                return Err(format!(
+                    "payload entry is not a regular file: {}",
+                    path.display()
+                ));
             }
-        } else if name != WIN_HOST_EXE {
+        }
+        Ok(())
+    }
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Err(e) = collect_payload(&payload_dir, &payload_dir, &mut files) {
+        return fail(&e);
+    }
+    for required in [BROWSER_EXE, ICON_FILE] {
+        if !files.iter().any(|(n, _)| n == required) {
             return fail(&format!(
                 "payload file missing: {} (no real browser binary/icon, no installer)",
-                path.display()
+                payload_dir.join(required).display()
             ));
         }
     }

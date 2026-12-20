@@ -237,6 +237,40 @@ pub fn fallback_local_app_data(
     fallback_join(local_app_data, "").or_else(|| fallback_join(user_profile, r"AppData\Local"))
 }
 
+/// المسار الافتراضي المؤكد من عبد الله (2026-12-20): التثبيت لكل
+/// مستخدم على C في `C:\Users\<user>\AppData\Local` حصرًا. LocalAppData
+/// معاد توجيهه لمحرك آخر (D: مثلًا) أو UNC لا يُقبل وجهة تثبيت؛
+/// المثبّت يرفض صراحة بدل أن يثبّت في مكان غير المتفق عليه صامتًا.
+/// إلغاء التثبيت لا يمر بهذا الحارس حتى يبقى تنظيف تثبيت قديم ممكنًا.
+pub fn is_default_c_local_app_data(path: &str) -> bool {
+    let normalized = path.trim().trim_end_matches(['\\', '/']).replace('/', "\\");
+    let lower = normalized.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix(r"c:\users\") else {
+        return false;
+    };
+    // <user>\appdata\local بالضبط: لا مجلدات إضافية ولا صعود.
+    let parts: Vec<&str> = rest.split('\\').collect();
+    parts.len() == 3
+        && !parts[0].is_empty()
+        && parts[0] != "."
+        && parts[0] != ".."
+        && parts[1] == "appdata"
+        && parts[2] == "local"
+}
+
+/// رفض صريح إن لم يكن جذر LocalAppData هو الافتراضي على C.
+pub fn assert_default_c_local_app_data(path: &str) -> Result<(), String> {
+    if is_default_c_local_app_data(path) {
+        Ok(())
+    } else {
+        Err(format!(
+            "refusing to install outside the confirmed default path on C \
+             (C:/Users/<user>/AppData/Local/ONYX/ONYX-RUST): \
+             LocalAppData resolved to {path}"
+        ))
+    }
+}
+
 /// KnownFolder أولًا دائمًا؛ الرجوع للبيئة عند فشله فقط (أو رجوعه
 /// فارغًا). بلا رجوع صالح يبقى الخطأ الأصلي كما هو بلا إخفاء.
 pub fn resolve_known_folder(
@@ -812,18 +846,24 @@ impl Payload {
     }
 }
 
-/// اسم ملف حزمة صالح: اسم مسطح واحد فقط، بلا مجلدات ولا صعود ولا
-/// محرك ولا أحرف تحكم. هذا ما يجعل الكتابة محصورة في مجلد التثبيت.
+/// مسار ملف حزمة صالح: نسبي داخل مجلد التثبيت فقط، بشرطة
+/// أمامية واحدة بين مقاطع آمنة (CEF يحتاج locales/*.pak).
+/// لا صعود ولا محرك ولا شرطة خلفية ولا أحرف تحكم ولا مقطع
+/// فارغ/نقطي؛ هذا ما يجعل الكتابة محصورة في مجلد التثبيت.
 pub fn validate_payload_file_name(name: &str) -> Result<(), &'static str> {
     if name.is_empty()
-        || name.len() > 128
-        || name == "."
-        || name == ".."
-        || name
-            .bytes()
-            .any(|b| matches!(b, b'\\' | b'/' | b':' | 0..=0x1f))
+        || name.len() > 260
+        || name.bytes().any(|b| matches!(b, b'\\' | b':' | 0..=0x1f))
     {
-        return Err("payload file names must be flat file names");
+        return Err("payload file paths must be safe relative paths");
+    }
+    let segments: Vec<&str> = name.split('/').collect();
+    if segments.len() > 4
+        || segments
+            .iter()
+            .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+    {
+        return Err("payload file paths must be safe relative paths");
     }
     Ok(())
 }
@@ -950,7 +990,7 @@ pub fn decode_overlay(file: &[u8]) -> Result<Option<Payload>, String> {
     validate_version4(&version).map_err(str::to_string)?;
     let channel = Channel::from_tag(r.take(1)?[0]).ok_or("payload channel tag invalid")?;
     let count = r.u32()?;
-    if count == 0 || count > 64 {
+    if count == 0 || count > 1024 {
         return Err("payload file count out of range".into());
     }
     let mut files = Vec::new();
