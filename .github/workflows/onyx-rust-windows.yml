@@ -342,11 +342,11 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "top-bar screenshot failed (exit $LASTEXITCODE)" }
               Add-SummaryNote "top-bar screenshot: onyx-rust-top-bar.png + onyx-rust-window.png + top-bar-report.json in screenshot artifact"
               $printDir = Join-Path $shotDir "print-dialog"
-              & pwsh -NoProfile -File installer\windows\capture-top-bar.ps1 -ExePath $installedExe -OutputDir $printDir -SettleSeconds 14 -AllowSmallWindow -BrowserArgs '--url=https://example.com/ --actions-after=8|print-system|'
+              $printOut = & pwsh -NoProfile -File installer\windows\capture-top-bar.ps1 -ExePath $installedExe -OutputDir $printDir -SettleSeconds 14 -AllowSmallWindow -BrowserArgs '--url=https://example.com/ --hold-seconds=40 --actions-after=8|print-system|' 2>&1
+              $printOut | ForEach-Object { Write-Host $_ }
               if ($LASTEXITCODE -ne 0) {
-                $pl = Join-Path $printDir 'host-stdout.log'
-                if (Test-Path $pl) { Get-Content $pl -Tail 40 | ForEach-Object { Write-Host "print-host: $_" } }
-                throw "Windows print dialog screenshot failed (exit $LASTEXITCODE)"
+                $tail = ($printOut | Select-Object -Last 6) -join ' | '
+                throw "Windows print dialog screenshot failed (exit $LASTEXITCODE): $tail"
               }
               $printLog = Get-Content (Join-Path $printDir 'host-stdout.log') -Raw
               if ($printLog -notmatch 'PRINT_DIALOG opened') { throw "Windows print dialog did not open (no PRINT_DIALOG opened in host log)" }
