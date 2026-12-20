@@ -1,7 +1,9 @@
 //! تنفيذ المثبّت الحقيقي على ويندوز (TEAM29): لكل مستخدم فقط.
 //!
-//! بلا تبعيات: Win32/COM مباشرة (مجلدات معروفة، اختصارات
-//! IShellLinkW، تسجيل HKCU). ما يُنشأ بالضبط:
+//! بلا تبعيات: Win32/COM مباشرة (مجلدات معروفة بـKF_FLAG_CREATE
+//! مع رجوع لمسارات بيئة المستخدم وإنشاء المسارات عند غيابها —
+//! سطح مكتب غير موجود على runner كان يُفشل التثبيت بـ0x80070002 —
+//! اختصارات IShellLinkW، تسجيل HKCU). ما يُنشأ بالضبط:
 //! - `%LOCALAPPDATA%\ONYX\ONYX-RUST\Application\onyx-rust.exe`
 //!   (+ `onyx-rust-win-host.exe` إن كان في الحزمة + الأيقونة المعتمدة)
 //! - `Application\<version>\setup.exe` (نسخة المثبّت نفسه للإلغاء)
@@ -70,6 +72,9 @@ const HKEY_CURRENT_USER: usize = 0x8000_0001;
 const KEY_SET_VALUE: u32 = 0x0002;
 const REG_SZ: u32 = 1;
 const REG_DWORD: u32 = 4;
+/// SHGetKnownFolderPath: أنشئ المجلد إن لم يوجد. بدونها مجلد سطح
+/// مكتب غائب (ملف مستخدم ناقص على runner) يرجع 0x80070002.
+const KF_FLAG_CREATE: u32 = 0x0000_8000;
 const CLSCTX_INPROC_SERVER: u32 = 0x1;
 const COINIT_APARTMENTTHREADED: u32 = 0x2;
 
@@ -126,7 +131,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn known_folder(id: &Guid, what: &str) -> Result<String, String> {
     let mut ptr: *mut u16 = std::ptr::null_mut();
-    let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut ptr) };
+    let hr = unsafe { SHGetKnownFolderPath(id, KF_FLAG_CREATE, std::ptr::null_mut(), &mut ptr) };
     if hr < 0 || ptr.is_null() {
         return Err(format!(
             "SHGetKnownFolderPath({what}) failed: hr=0x{hr:08x}"
@@ -141,10 +146,35 @@ fn known_folder(id: &Guid, what: &str) -> Result<String, String> {
     Ok(text)
 }
 
-fn roots() -> Result<WindowsRoots, String> {
-    let local = known_folder(&FOLDERID_LOCAL_APP_DATA, "LocalAppData")?;
-    let desktop = known_folder(&FOLDERID_DESKTOP, "Desktop")?;
-    let programs = known_folder(&FOLDERID_PROGRAMS, "Programs")?;
+fn env_var(name: &str) -> Option<String> {
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
+}
+
+/// جذور لكل مستخدم فقط. KnownFolder أولًا (يحترم إعادة التوجيه
+/// كـOneDrive)؛ عند فشله رغم KF_FLAG_CREATE رجوع لمسارات البيئة
+/// القياسية (`%USERPROFILE%\Desktop` إلخ، منطقها النقي المختبر في
+/// lib.rs). `create_dirs` عند التثبيت فقط: إنشاء المسارات قبل أي
+/// كتابة ملفات، فالفشل مبكر وواضح لا نصف تثبيت بلا اختصارات.
+/// إلغاء التثبيت يحل المسارات نفسها دون إنشاء مجلدات جديدة.
+fn roots(create_dirs: bool) -> Result<WindowsRoots, String> {
+    let user_profile = env_var("USERPROFILE");
+    let local = resolve_known_folder(
+        known_folder(&FOLDERID_LOCAL_APP_DATA, "LocalAppData"),
+        fallback_local_app_data(env_var("LOCALAPPDATA").as_deref(), user_profile.as_deref()),
+    )?;
+    let desktop = resolve_known_folder(
+        known_folder(&FOLDERID_DESKTOP, "Desktop"),
+        fallback_desktop(user_profile.as_deref()),
+    )?;
+    let programs = resolve_known_folder(
+        known_folder(&FOLDERID_PROGRAMS, "Programs"),
+        fallback_start_menu_programs(env_var("APPDATA").as_deref()),
+    )?;
+    if create_dirs {
+        for dir in [&local, &desktop, &programs] {
+            std::fs::create_dir_all(dir).map_err(|e| format!("create {dir}: {e}"))?;
+        }
+    }
     Ok(WindowsRoots {
         // لا تثبيت نظامي في التنفيذ الحالي؛ الحقل لخطة التوأم فقط.
         program_files: String::new(),
@@ -416,7 +446,7 @@ fn manifest_json(payload: &Payload) -> String {
 }
 
 pub fn install(payload: &Payload, self_bytes: &[u8], args: &SetupArgs) -> Result<String, String> {
-    let roots = roots()?;
+    let roots = roots(true)?;
     let paths = InstallPaths::new(
         &roots,
         InstallScope::PerUser,
@@ -503,7 +533,7 @@ pub fn install(payload: &Payload, self_bytes: &[u8], args: &SetupArgs) -> Result
 }
 
 pub fn uninstall(channel: Channel, args: &SetupArgs) -> Result<String, String> {
-    let roots = roots()?;
+    let roots = roots(false)?;
     let paths = InstallPaths::new(&roots, InstallScope::PerUser, channel, "0.0.0.0");
     let product_root = PathBuf::from(&paths.product_root);
     let current = std::env::current_exe().unwrap_or_default();

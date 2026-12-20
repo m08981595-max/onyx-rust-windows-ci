@@ -168,6 +168,88 @@ fn join(parts: &[&str]) -> String {
     out
 }
 
+// ---- رجوع المجلدات المعروفة عند فشل SHGetKnownFolderPath ----
+//
+// على بيئات بلا ملف مستخدم كامل (GitHub Windows runner مثلًا) قد لا
+// يوجد مجلد سطح المكتب أصلًا، فيرجع SHGetKnownFolderPath بـ
+// 0x80070002 (ERROR_FILE_NOT_FOUND) ويفشل التثبيت كله قبل أي كتابة
+// (run 50566757639). التنفيذ في windows_exec.rs يطلب KF_FLAG_CREATE
+// أولًا ليُنشئ ويندوز المجلد، وإن فشل رغم ذلك يرجع هنا لمسارات
+// البيئة القياسية لكل مستخدم: `%USERPROFILE%\Desktop` و
+// `%APPDATA%\Microsoft\Windows\Start Menu\Programs` (وLocalAppData
+// من `%LOCALAPPDATA%` أو `%USERPROFILE%\AppData\Local`)، ثم ينشئ
+// المسارات قبل كتابة الاختصارات. الرجوع لا يتجاوز سطح مكتب معاد
+// توجيهه (OneDrive مثلًا) لأن KnownFolder ينجح هناك أصلًا، ولا
+// يخرج عن نطاق المستخدم الحالي أبدًا.
+
+/// مسار ويندوز مطلق؟ محرك (`C:\...`) أو UNC (`\\server\share\...`).
+/// الرجوع لمتغير بيئة نسبي/فارغ مرفوض: لا كتابة في مجلد عمل عشوائي.
+pub fn is_absolute_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/'))
+        || path.starts_with(r"\\")
+}
+
+fn fallback_base(value: Option<&str>) -> Option<&str> {
+    let value = value?.trim();
+    if value.is_empty() || !is_absolute_windows_path(value) {
+        return None;
+    }
+    Some(value)
+}
+
+fn fallback_join(base: Option<&str>, tail: &str) -> Option<String> {
+    let base = fallback_base(base)?;
+    let joined = join(&[base, tail]);
+    // join يقص الشرطات الطرفية؛ بادئة UNC تُحفظ صراحة.
+    let path = if base.starts_with(r"\\") {
+        format!(r"\\{joined}")
+    } else {
+        joined
+    };
+    // حارس Brave/Chrome يبقى: متغير بيئة يشير داخل تثبيت أجنبي لا
+    // يصبح وجهة اختصار/تثبيت عندنا مهما كان السبب.
+    if is_foreign_browser_path(&path) {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+/// `%USERPROFILE%\Desktop`
+pub fn fallback_desktop(user_profile: Option<&str>) -> Option<String> {
+    fallback_join(user_profile, "Desktop")
+}
+
+/// `%APPDATA%\Microsoft\Windows\Start Menu\Programs`
+pub fn fallback_start_menu_programs(app_data: Option<&str>) -> Option<String> {
+    fallback_join(app_data, r"Microsoft\Windows\Start Menu\Programs")
+}
+
+/// `%LOCALAPPDATA%`، وإلا `%USERPROFILE%\AppData\Local`.
+pub fn fallback_local_app_data(
+    local_app_data: Option<&str>,
+    user_profile: Option<&str>,
+) -> Option<String> {
+    fallback_join(local_app_data, "").or_else(|| fallback_join(user_profile, r"AppData\Local"))
+}
+
+/// KnownFolder أولًا دائمًا؛ الرجوع للبيئة عند فشله فقط (أو رجوعه
+/// فارغًا). بلا رجوع صالح يبقى الخطأ الأصلي كما هو بلا إخفاء.
+pub fn resolve_known_folder(
+    primary: Result<String, String>,
+    fallback: Option<String>,
+) -> Result<String, String> {
+    match primary {
+        Ok(path) if !path.trim().is_empty() => Ok(path),
+        Ok(_) => fallback.ok_or_else(|| "SHGetKnownFolderPath returned an empty path".to_string()),
+        Err(e) => fallback.ok_or(e),
+    }
+}
+
 /// كل مسارات التثبيت والبيانات لقناة ونطاق، ببنية الأصل نفسها:
 /// `Application\<version>\` للملفات و`User Data\` منفصلة تمامًا
 /// حتى لا يلمس التحديث أو إلغاء التثبيت بيانات المستخدم.
@@ -911,6 +993,7 @@ pub fn is_foreign_browser_path(path: &str) -> bool {
         || p.ends_with("\\bravesoftware")
         || p.contains("\\google\\chrome")
         || p.contains("\\chromium\\")
+        || p.ends_with("\\chromium")
 }
 
 /// جذر منتجنا المتوقع تحت LocalAppData لقناة.
