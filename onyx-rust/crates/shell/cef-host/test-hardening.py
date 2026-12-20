@@ -3,8 +3,8 @@
 
 يتحقق: favicon حقيقي PNG وICO-PNG يُجلب ويُخزن 0600 في
 مجلد البيانات ويُعاد من المخزن بلا جلب، خاصة لا تكتب في
-بروفايل العادية، حافتا تبويب نشط بلون kChromeHover
-الفعلي #55482c في اللقطة (بكسلات دقيقة)، تعليق يحترم
+بروفايل العادية، ملء تبويب نشط بلون التولبار الدقيق
+#463a20 بقوس علوي في اللقطة (بكسلات دقيقة)، تعليق يحترم
 نموذجًا غير محفوظ مقاسًا من العارض.
 لا جهاز عبد الله، لا مفاتيح/أموال، لا ادعاء توأم.
 """
@@ -150,22 +150,27 @@ def count_pixels(path, pred, y_max=60, y_min=0):
     return n
 
 
-def exact_color_columns(path, rgb, y_max=36):
-    """أعمدة لون دقيق في الشريط: [(x, count, y_min, y_max)]."""
+def exact_color_bbox(path, rgb, y_min=0, y_max=36):
+    """(count, x0, x1, y0, y1, row_widths) للون دقيق."""
     if not os.path.exists(path):
-        return []
+        return (0, 0, -1, 0, -1, {})
     raw = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", path, "-f", "rawvideo",
          "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
     w = 1280
-    cols = {}
-    for y in range(min(y_max, len(raw) // (w * 3))):
+    pts = []
+    rows = {}
+    for y in range(y_min, min(y_max, len(raw) // (w * 3))):
         row = raw[y * w * 3:(y + 1) * w * 3]
-        for x in range(w):
-            if tuple(row[x * 3:x * 3 + 3]) == rgb:
-                cols.setdefault(x, []).append(y)
-    return [(x, len(ys), min(ys), max(ys))
-            for x, ys in sorted(cols.items())]
+        xs = [x for x in range(w)
+              if tuple(row[x * 3:x * 3 + 3]) == rgb]
+        if xs:
+            rows[y] = (min(xs), max(xs), len(xs))
+            pts.extend((x, y) for x in xs)
+    if not pts:
+        return (0, 0, -1, 0, -1, rows)
+    return (len(pts), min(x for x, _ in pts), max(x for x, _ in pts),
+            min(y for _, y in pts), max(y for _, y in pts), rows)
 
 
 def main():
@@ -190,7 +195,7 @@ def main():
         with open(os.path.join(PROFILE, "profile.txt"), "w") as f:
             f.write("version=1\nlanguage=ar\n")
 
-        # 1) favicon PNG حقيقي + حافتا نشط kChromeHover في اللقطة.
+        # 1) favicon PNG حقيقي + ملء نشط مميز في اللقطة.
         GETS.clear()
         out = run_host(display, ["--url=http://127.0.0.1:%d/red" % PORT],
                        hold=14, shot="01-favicon-pill-ar.png")
@@ -207,34 +212,42 @@ def main():
                 check("favicon stored bytes are png",
                       f.read(8) == b"\x89PNG\r\n\x1a\n")
         shot = os.path.join(SHOTS, "01-favicon-pill-ar.png")
-        # CLOSE-05/TEAM20: حافة النشط ليست شريطًا أصفر
-        # ساطعًا بعد الآن؛ الهوية الحالية (بنود 32-33)
-        # عمودان جانبيان 1x24 بلون kChromeHover الدقيق
-        # #55482c في stage7_host.cc (مقاس فعليًا على
-        # بصمة VIS2: عمودان، كلٌّ 24 بكسلًا متصلة في
-        # نفس الصفوف، مجموع 48). الفحص أضيق من القديم:
-        # لون دقيق + بنية العمودين + غياب الأصفر الساطع
-        # المتقادم من الشريط كله، لا مدى واسع لأي أصفر.
-        edge_cols = exact_color_columns(shot, (0x55, 0x48, 0x2C), y_max=36)
-        bright_yellow = count_pixels(
-            shot, lambda r, g, b: r > 200 and g > 150 and b < 90, y_max=36)
+        # VIS2R-01/04: النشط ممتلئ فعلًا بلون التولبار
+        # الدقيق #463a20 (TAB_ACTIVE_BG) مميزًا عن شريط
+        # غير النشط #261f0c، بجناحين وقوس علوي مرسوم
+        # (عرض الصف العلوي أضيق من الأوسط بـ>=10)، لا
+        # عدّاد تسامح يعدّ لون ثيم كل التبويبات ولا
+        # حافة صفراء/‏kChromeHover متقادمة. مقاس على
+        # بناء TEAM21-23: ملء ~5010 بكسل y5-35، صندوق
+        # عرض 184، قمة 162 مقابل وسط 184.
+        fill = exact_color_bbox(shot, (0x46, 0x3A, 0x20),
+                                y_min=5, y_max=36)
+        theme_plate = count_pixels(
+            shot, lambda r, g, b: (r, g, b) == (0x34, 0x2A, 0x16),
+            y_min=5, y_max=36)
+        top_w = fill[5].get(fill[3], (0, 0, 0))[1] - \
+            fill[5].get(fill[3], (0, 0, 0))[0] + 1
+        mid_w = fill[2] - fill[1] + 1
         dark = count_pixels(shot, lambda r, g, b: r < 60 and g < 60 and b < 60,
                             y_max=30)
-        red = count_pixels(shot, lambda r, g, b: r > 200 and g < 80 and b < 80)
-        check("active tab kChromeHover edge bars exact #55482c "
-              "2x(1x24) in strip",
-              len(edge_cols) == 2
-              and all(n == 24 and y1 - y0 == 23
-                      for _, n, y0, y1 in edge_cols)
-              and edge_cols[0][2:] == edge_cols[1][2:]
-              and edge_cols[1][0] - edge_cols[0][0] > 100
-              and bright_yellow == 0,
-              "cols=%s bright_yellow=%d" % (edge_cols, bright_yellow))
+        red_box = exact_color_bbox(shot, (255, 0, 0), y_max=42)
+        check("active tab exact toolbar fill #463a20 with "
+              "drawn top arc, no theme plate",
+              fill[0] > 4000 and mid_w >= 170
+              and top_w <= mid_w - 10 and theme_plate == 0,
+              "fill=%s top_w=%d mid_w=%d theme_plate=%d"
+              % (fill[:5], top_w, mid_w, theme_plate))
         # أزرار CEF النصية بيضاء قسرًا؛ التباين المقاس هو
         # نص/أيقونات داكنة كثيرة عليها لا باهتة (CLOSE-02).
         check("tab strip dark text contrast (CLOSE-02)", dark > 800,
               "dark=%d" % dark)
-        check("favicon red pixels in strip", red > 20, "red=%d" % red)
+        # VIS2R-02: صندوق favicon ‏16×16 بنسبة 1:1 لا
+        # شريط 8×16؛ العدد الدقيق 256.
+        check("favicon red 16x16 box in strip",
+              red_box[0] == 256
+              and red_box[2] - red_box[1] + 1 == 16
+              and red_box[4] - red_box[3] + 1 == 16,
+              "red_box=%s" % (red_box[:5],))
 
         # 2) إعادة تشغيل: من المخزن بلا جلب شبكي جديد.
         GETS.clear()
@@ -248,9 +261,14 @@ def main():
         out = run_host(display, ["--url=http://127.0.0.1:%d/blue" % PORT],
                        hold=12, shot="02-favicon-ico-ar.png")
         check("favicon ico extracted and set", "FAVICON_SET" in out)
-        blue = count_pixels(os.path.join(SHOTS, "02-favicon-ico-ar.png"),
-                            lambda r, g, b: b > 200 and r < 80 and g < 80)
-        check("favicon blue pixels in strip", blue > 20, "blue=%d" % blue)
+        blue_box = exact_color_bbox(
+            os.path.join(SHOTS, "02-favicon-ico-ar.png"),
+            (0, 0, 255), y_max=42)
+        check("favicon blue 16x16 box in strip",
+              blue_box[0] == 256
+              and blue_box[2] - blue_box[1] + 1 == 16
+              and blue_box[4] - blue_box[3] + 1 == 16,
+              "blue_box=%s" % (blue_box[:5],))
 
         # 4) خاصة: favicon لا يكتب في بروفايل العادية.
         before = sorted(glob.glob(os.path.join(PROFILE, "favicons", "*")))

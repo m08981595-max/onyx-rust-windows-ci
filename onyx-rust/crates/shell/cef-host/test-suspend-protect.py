@@ -30,6 +30,7 @@ RUN = os.path.expanduser("~/.cache/cef-spike-work/run")
 BIN = os.environ.get("ONYX_BIN", os.path.join(RUN, "onyx-stage7"))
 PROFILE = "/tmp/onyx-suspend-protect-%d" % os.getpid()
 BEACONS = []
+GETS = []
 RESULTS = []
 
 
@@ -93,7 +94,8 @@ PAGES = {
                    "for(var i=0;i<30;i++){var o=document"
                    ".createElement('object');o.data='/plain?o='+i;"
                    "o.width=10;o.height=10;"
-                   "document.body.appendChild(o)}</script>"),
+                   "document.body.appendChild(o)}"
+                   "fetch('/beacon?objects30-appended')</script>"),
     "/editable": ("<title>Editable</title>"
                   "<div contenteditable=true id=e></div>"
                   "<script>var e=document.getElementById('e');"
@@ -149,6 +151,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._send("<!doctype html>" + PAGES["/posted"], "text/html")
 
     def do_GET(self):
+        GETS.append(self.path)
         path = self.path.split("?")[0]
         if path == "/beacon":
             BEACONS.append(self.path.split("?", 1)[1])
@@ -332,12 +335,32 @@ def main():
         write_session(base, [("/objects30", "Objects30"),
                              ("/plain", "Plain"),
                              ("/plain?i=2", "Plain2")])
-        out = run_host(display, ["--suspend-idle-seconds=60"], hold=18)
+        # S900BR-05: مهلة إتمام أطول (45ث لا 18) بنفس
+        # العتبة حرفيًا، وتمييز صريح في التفصيل بين
+        # «الصفحة/الأجسام لم تُكمل التحميل» (قرارات
+        # قليلة وtimeouts قليلة) و«timeout غالب»
+        # (قرارات مكتملة أغلبها timeout) حتى لا يُقرأ
+        # تذبذب التحميل انحسار مالك ولا العكس.
+        BEACONS.clear()
+        GETS.clear()
+        out = run_host(display, ["--suspend-idle-seconds=60"], hold=45)
         owners = out.count("OBJECT_FETCH_OWNER")
         timeouts = out.count("OBJECT_FETCH_TIMEOUT")
+        decisions = owners + timeouts
+        object_gets = len({g for g in GETS if g.startswith("/plain?o=")})
+        appended = "objects30-appended" in BEACONS
+        if owners >= 20 and timeouts <= 10:
+            verdict = "owner-majority"
+        elif timeouts > owners and decisions >= 20:
+            verdict = "timeout-majority"
+        else:
+            verdict = "page-not-fully-loaded"
         check("object owner decision majority (REGR-02)",
               owners >= 20 and timeouts <= 10,
-              "owners=%d timeouts=%d" % (owners, timeouts))
+              "owners=%d timeouts=%d decisions=%d object_gets=%d "
+              "appended=%s verdict=%s loadavg=%s"
+              % (owners, timeouts, decisions, object_gets,
+                 appended, verdict, os.getloadavg()))
     finally:
         xvfb.terminate()
         server.shutdown()

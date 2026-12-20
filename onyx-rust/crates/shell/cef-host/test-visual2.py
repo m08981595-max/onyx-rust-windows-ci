@@ -51,8 +51,15 @@ def make_assets():
     webp_lossless = io.BytesIO()
     Image.new("RGBA", (32, 32), (0, 200, 220, 255)).save(
         webp_lossless, "WEBP", lossless=True)
+    # VIS2R-09: SVG حي أغنى من rect وحده: تدرج + دائرة
+    # + مسار، وكلها داخل صندوق favicon ‏16×16.
     svg = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-           b'<rect width="32" height="32" fill="#00c853"/></svg>')
+           b'<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+           b'<stop offset="0" stop-color="#00c853"/>'
+           b'<stop offset="1" stop-color="#00c853"/></linearGradient></defs>'
+           b'<rect width="32" height="32" fill="url(#g)"/>'
+           b'<circle cx="16" cy="16" r="7" fill="#ffffff"/>'
+           b'<path d="M4 28 L16 20 L28 28 Z" fill="#00c853"/></svg>')
     return gif.getvalue(), webp.getvalue(), webp_lossless.getvalue(), svg
 
 
@@ -134,7 +141,14 @@ class Launch:
                 break
             time.sleep(3)
         size = os.path.getsize(path) if os.path.exists(path) else 0
-        check("shot %s 1280x800" % name, size > 10000, "bytes=%d" % size)
+        dims = None
+        if size:
+            from PIL import Image
+            with Image.open(path) as shot_im:
+                dims = shot_im.size
+        check("shot %s 1280x800" % name,
+              size > 10000 and dims == (W, H),
+              "bytes=%d dims=%s" % (size, dims))
         return path
 
     def stop(self):
@@ -200,6 +214,17 @@ def count_color(im, pred, box):
     return n
 
 
+def color_bbox(im, pred, box):
+    x0, y0, x1, y1 = box
+    pts = [(x, y) for y in range(y0, min(y1, im.height))
+           for x in range(x0, min(x1, im.width))
+           if pred(im.getpixel((x, y)))]
+    if not pts:
+        return (0, 0, -1, 0, -1)
+    return (len(pts), min(x for x, _ in pts), max(x for x, _ in pts),
+            min(y for _, y in pts), max(y for _, y in pts))
+
+
 def fixture(profile):
     shutil.rmtree(profile, ignore_errors=True)
     os.makedirs(profile)
@@ -253,35 +278,50 @@ def main():
         check("tabops window+group", ok, app.buf[-300:])
         path = app.shot("01-tabs-group-ar.png")
         im = pixels(path)
-        # شريط تبويبات داكن (لا فاتح ضد أدوات داكنة) في أعلى 41
-        strip = [im.getpixel((x, 20)) for x in range(60, 1220, 7)]
+        # شريط داكن عبر صفوف متعددة لا صف عينة واحد
+        # (VIS2R-06).
+        strip = [im.getpixel((x, y)) for y in (8, 20, 32)
+                 for x in range(60, 1220, 7)]
         light = sum(1 for r, g, b in strip if r + g + b > 560)
         check("tab strip dark, not light vs dark toolbar",
               light / len(strip) < 0.08,
               "light=%.3f" % (light / len(strip)))
-        # حبة نشط ممتلئة: لون الحبة kPill #2d2711 المميز
-        # عن الشريط kStrip #261f0c (TEAM20 غيّر الحبة من
-        # لون التولبار #463a20 إلى kPill أثناء الجولة).
-        active_fill = count_color(
-            im, lambda c: abs(c[0] - 0x2d) < 8 and abs(c[1] - 0x27) < 8
-            and abs(c[2] - 0x11) < 8, (0, 4, W, 40))
-        check("active tab pill filled (kPill colour in strip)",
-              active_fill > 1500, "px=%d" % active_fill)
-        # رقاقة مجموعة ممتلئة: لون أول مجموعة رمادي #5f6368
-        # (أو لون لوحة آخر) بمساحة رقاقة كاملة لا قطعة 28px.
-        chip = count_color(
-            im, lambda c: abs(c[0] - 0x5f) < 16 and abs(c[1] - 0x63) < 16
-            and abs(c[2] - 0x68) < 16, (0, 0, W, 44))
+        # VIS2R-01: ملء النشط لون تولبار دقيق #463a20
+        # (TAB_ACTIVE_BG بجناحين) لا kPill ولا عدّاد
+        # تسامح يعدّ kButtonBg كل التبويبات. fixture
+        # tabops نشطه ضيق، فالعدد بمئات لا آلاف حبة
+        # كاملة (تلك في test-hardening بصندوق وقوس).
+        active_fill = color_bbox(
+            im, lambda c: c == (0x46, 0x3A, 0x20), (0, 5, W, 36))
         if EXPECT == "after":
-            check("group chip filled with group colour", chip > 900,
-                  "grey_px=%d" % chip)
+            check("active tab exact toolbar fill #463a20 in strip",
+                  active_fill[0] > 500
+                  and active_fill[2] - active_fill[1] + 1 >= 30,
+                  "fill=%s" % (active_fill,))
         else:
-            note("group chip grey px (before)", chip)
+            note("active exact toolbar fill before", active_fill)
+        # VIS2R-03: رقاقة ممتلئة بلونها الدقيق #5f6368
+        # خلف النص أيضًا، وبلا لوح ثيم kButtonBg داخل
+        # صندوقها (النص Pango على لون الرقاقة).
+        chip = color_bbox(
+            im, lambda c: c == (0x5F, 0x63, 0x68), (0, 0, W, 44))
+        plate = count_color(
+            im, lambda c: c == (0x34, 0x2A, 0x16),
+            (chip[1], 0, chip[2] + 1, 44)) if chip[0] else -1
+        if EXPECT == "after":
+            check("group chip exact colour behind text, no theme plate",
+                  chip[0] > 4000 and plate == 0
+                  and chip[2] - chip[1] + 1 >= 140,
+                  "chip=%s plate=%d" % (chip, plate))
+        else:
+            note("group chip exact px/plate before", (chip, plate))
         # سحب تبويب بماوس حقيقي RTL يمينًا إلى يسارًا
         mouse.drag(1120, 20, 620, 20)
         ok = app.wait_for(["TAB_DRAG_PRESS", "TAB_DRAG_START",
-                           "TAB_DRAG_DROP"], timeout=20)
-        check("mouse tab drag reorder (XTest)", ok, app.buf[-400:])
+                           "TAB_DRAG_DROP", "TAB_MOVED from=0 to=3"],
+                          timeout=20)
+        check("mouse tab drag reorder (XTest) TAB_MOVED 0->3",
+              ok, app.buf[-400:])
         app.shot("02-tabs-after-drag-ar.png", settle=2.0)
         logs.append(app.stop())
 
@@ -302,13 +342,18 @@ def main():
             app.wait_for(["FAVICON_SET"], timeout=20)
             path = app.shot("03-favicons-%s-ar.png" % name, settle=3.0)
             im = pixels(path)
-            px = count_color(im, pred, (0, 0, W, 44))
+            fbox = color_bbox(im, pred, (0, 0, W, 44))
             if EXPECT == "after":
-                check("%s favicon rendered in tab strip" % name,
-                      ok and px > 40,
-                      "px=%d gets=%s" % (px, GETS[-4:]))
+                # VIS2R-02: صندوق 16×16 بنسبة 1:1 لا
+                # شريط 8×16؛ SVG فيه دائرة بيضاء فعدد
+                # الأخضر أقل من 256 وصندوقه كامل.
+                check("%s favicon 16x16 box in tab strip" % name,
+                      ok and fbox[0] > 120
+                      and fbox[2] - fbox[1] + 1 == 16
+                      and fbox[4] - fbox[3] + 1 == 16,
+                      "box=%s gets=%s" % (fbox, GETS[-4:]))
             else:
-                note("%s favicon px before" % name, px)
+                note("%s favicon box before" % name, fbox)
             logs.append(app.stop())
 
         # 3) قائمة + Shields + إعدادات + NTP

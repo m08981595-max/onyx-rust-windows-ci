@@ -2,8 +2,9 @@
 """إثبات مرحلة 7 بتشغيل فعلي وتأكيدات PASS/FAIL.
 
 Speedreader استخراج من صفحة حقيقية، Playlist كشف وسائط،
-أخبار RSS من مصدر محلي يختاره المستخدم (اكتشاف+جلب عبر
-CefURLRequest)، ترجمة وLeo على خدمة محلية يضبطها
+أخبار ملغاة نهائيًا (SPEC بند 40: اكتشاف/تأكيد/جلب RSS
+مرفوضة معلنًا بلا كتابة ولا جلب ولو loopback)، ترجمة
+وLeo على خدمة محلية يضبطها
 المستخدم (خادم اختبار على 127.0.0.1، لا خدمة Brave)،
 رفض مغلق لأسرار Sync/Leo عبر GET (REVSEC-01؛ نجاح
 قناة POST/الجسم تغطيه اختبارات وحدة pages_stage7،
@@ -298,26 +299,41 @@ def main():
               "PLAYLIST_CONFIRMED" in out and "clip.webm" in playlist
               and "tone.mp3" in playlist, out[-300:])
 
-        # 4) أخبار: اكتشاف ثم جلب RSS
+        # 4) أخبار ملغاة (SPEC بند 40، S900BR-01):
+        # الاكتشاف/التأكيد/الجلب مرفوضة معلنًا، بلا
+        # كتابة في pending/feeds/items وبلا أي جلب
+        # /feed.xml ولو من loopback — لا قدرة ملغاة
+        # يُطالب بها الاختبار بعد الآن.
+        GETS.clear()
         _, out = run("http://127.0.0.1:%d/article" % PORT,
                      None, hold=12,
                      extra=["--extract-after=4|news-discover|news"])
-        check("news feed discovered pending confirmation",
-              "NEWS_DISCOVERED pending=1" in out
-              and "feed.xml" in read("news-pending.txt")
-              and "feed.xml" not in read("news-feeds.txt"), out[-300:])
+        check("news cancelled clause40: discover rejected, "
+              "nothing stored or fetched",
+              "LOCAL_ONLY_CANCELLED kind=news-discover" in out
+              and "NEWS_DISCOVERED" not in out
+              and "feed.xml" not in read("news-pending.txt")
+              and "feed.xml" not in read("news-feeds.txt")
+              and GETS.count("/feed.xml") == 0,
+              "gets=%s tail=%s" % (GETS, out[-300:]))
         _, out = run("onyx://news?action=confirm-discovered", None, hold=9)
-        check("news feed confirmed added",
-              "NEWS_CONFIRMED added=1" in out
-              and "feed.xml" in read("news-feeds.txt"), out[-300:])
+        check("news cancelled clause40: confirm rejected, no feed added",
+              "LOCAL_ONLY_CANCELLED page=news "
+              "action=confirm-discovered" in out
+              and "NEWS_CONFIRMED" not in out
+              and "feed.xml" not in read("news-feeds.txt"), out[-300:])
         feed = urllib.parse.quote(
             "http://127.0.0.1:%d/feed.xml" % PORT, safe="")
         _, out = run("onyx://news?action=refresh&feed=" + feed,
                      "04-news.png", hold=12)
         items = read("news-items.txt")
-        check("news RSS fetched via Chromium network",
-              "NEWS_FETCHED" in out and "added=2" in out
-              and "خبر أول" in items and "خبر ثانٍ" in items, out[-300:])
+        check("news cancelled clause40: refresh rejected, "
+              "zero RSS fetch/items",
+              "LOCAL_ONLY_CANCELLED page=news action=refresh" in out
+              and "NEWS_FETCHED" not in out
+              and GETS.count("/feed.xml") == 0
+              and "خبر أول" not in items and "خبر ثانٍ" not in items,
+              "gets=%s tail=%s" % (GETS, out[-300:]))
 
         # 5) ترجمة: استخراج نص الصفحة ثم خدمة المستخدم
         _, out = run("http://127.0.0.1:%d/article" % PORT,
@@ -451,9 +467,12 @@ def main():
                      + urllib.parse.quote("https://private.example/feed.xml",
                                           safe=""),
                      None, hold=9, extra=["--private"])
-        check("private news add does not touch normal profile",
-              read("news-feeds.txt") == feeds_before
-              and "private.example" not in read("news-feeds.txt"))
+        check("private news add cancelled clause40, "
+              "does not touch normal profile",
+              "LOCAL_ONLY_CANCELLED page=news action=add-feed" in out
+              and read("news-feeds.txt") == feeds_before
+              and "private.example" not in read("news-feeds.txt"),
+              out[-300:])
         _, out = run("onyx://sync?action=export&confirm=1&path="
                      + urllib.parse.quote(os.path.join(FIX, "priv.txt"),
                                           safe="")

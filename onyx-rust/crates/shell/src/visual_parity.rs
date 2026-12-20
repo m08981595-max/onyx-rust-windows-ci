@@ -1424,7 +1424,7 @@ mod tests {
         assert!(a.filled_active && a.radius == 12);
         // TEAM18: نشط بلون تولبار الصورة مندمجًا فيه
         // بنص كريمي، وغير نشط يذوب في شريط الصورة.
-        assert_eq!(a.bg, crate::theme::TOOLBAR_BG);
+        assert_eq!(a.bg, crate::theme::TAB_ACTIVE_BG);
         assert_eq!(a.text, crate::theme::TAB_ACTIVE_TEXT);
         assert_eq!(tab_pill_style(false, false).bg, crate::theme::TAB_STRIP_BG);
         assert_ne!(
@@ -1434,7 +1434,7 @@ mod tests {
         assert!(!tab_pill_style(false, true).filled_active);
         // TEAM18: حد النشط بلون التولبار (لا إطار
         // ذهبي)، وفاصل لغير النشطة غير الممرورة فقط.
-        assert_eq!(a.border, Some(crate::theme::TOOLBAR_BG));
+        assert_eq!(a.border, Some(crate::theme::TAB_ACTIVE_BG));
         assert!(!a.separator_visible);
         assert_eq!(tab_pill_style(false, false).border, None);
         assert!(tab_pill_style(false, false).separator_visible);

@@ -789,19 +789,31 @@ def main():
                   % (tl_active, tl_all, summ.get("max_beacon_gap_s")))
             # SOAKR-02: فجوة التبويب النشط نفسه بحد صريح؛
             # في soak8 فجوته 497ث وبقي فحص الكل أخضر.
-            # REGR-01: أول نبضة نشطة وحمل البدء/النهاية في
-            # التفصيل دائمًا؛ عتبة العدد حساسة لحمل مشترك
-            # ذروته >~5× الأنوية (أول نبضة 114.6ث عند حمل
-            # 25.9 على 4 أنوية، وإعادة نفس الثنائي 4.7ث) —
-            # حد معلن في CORE-SOAK900B لا تخفيف عتبة هنا.
+            # REGR-01/S900BR-04: حد حمل تشغيلي صريح لا
+            # عتبة مثبتة الرقم: loadavg البدء (1د) فوق
+            # 5× الأنوية = تجويع حمل محتمل، والحكم عندها
+            # «إعادة إلزامية قبل أي اعتماد» لا أخضر/أحمر
+            # منتج؛ ودون الحد تطبق العتبات كما هي بلا
+            # تخفيف. الدليل: أول نبضة 114.6ث عند 25.9
+            # (6.5/نواة)، و35.7ث في خام 900، مقابل 3.0ث
+            # عند 9.15 (2.3/نواة) و1.1ث عند 7.5
+            # (1.9/نواة) — الحد الفاصل بين 2.3 و6.5 غير
+            # محسم، و5× حارس إعادة لا قياس فيزيائي.
+            cores = os.cpu_count() or 1
+            load_start = (summ.get("loadavg_start") or [0])[0]
+            load_class = ("load-starved-rerun-required"
+                          if load_start > 5 * cores
+                          else "within-load-limit")
             check("main active tab pulse gap bounded",
                   tl_active[0] >= max(3, MAIN_SECONDS // 15)
                   and (tl_active[3] or 999) < 75,
                   "active=%s first_active_pulse_s=%s "
-                  "loadavg_start=%s loadavg_end=%s"
+                  "loadavg_start=%s loadavg_end=%s cores=%d "
+                  "load_per_core=%.2f load_class=%s"
                   % (tl_active, tl_active[1],
                      summ.get("loadavg_start"),
-                     summ.get("loadavg_end")))
+                     summ.get("loadavg_end"), cores,
+                     load_start / cores, load_class))
             check("main nav rapid cycling", beacon_count(
                 "/pulse?tag=nav", t_start) > MAIN_SECONDS // 8,
                 "nav=%d" % beacon_count("/pulse?tag=nav", t_start, t_end))

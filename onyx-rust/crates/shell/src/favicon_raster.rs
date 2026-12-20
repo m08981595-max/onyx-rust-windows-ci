@@ -2014,6 +2014,42 @@ mod tests {
         assert_eq!(png_pixel(&png, 0, 1), [0, 255, 0, 255]);
         assert!(gif_to_png(b"GIF89a truncated").is_none());
         assert!(gif_to_png(b"not gif at all......").is_none());
+        // VIS2R-07: متشابك 8×8 صفوف حمراء/زرقاء متناوبة
+        // (PIL interlace) — ترتيب الصفوف يجب أن يُفك لا
+        // أن يظهر مخلوطًا.
+        let interlaced = hex_bytes(
+            "47494638376108000800810000ff00000000ff0000000000002c00000000080008000008190001081c283080c183060912448850e14086071d1684182020003b",
+        );
+        let png = gif_to_png(&interlaced).unwrap();
+        assert_eq!(png_pixel(&png, 0, 0), [255, 0, 0, 255]);
+        assert_eq!(png_pixel(&png, 0, 1), [0, 0, 255, 255]);
+        assert_eq!(png_pixel(&png, 7, 6), [255, 0, 0, 255]);
+        assert_eq!(png_pixel(&png, 7, 7), [0, 0, 255, 255]);
+        // لوحة محلية بلا لوحة عامة (نفس فهارس العينة
+        // الأولى، LCT ماجنتا/أزرق).
+        let local_pal = hex_bytes(
+            "474946383761040004007000002c000000000400040080ff00ff0000ff080c000104103870a04082070302003b",
+        );
+        let png = gif_to_png(&local_pal).unwrap();
+        assert_eq!(png_pixel(&png, 0, 0), [255, 0, 255, 255]);
+        assert_eq!(png_pixel(&png, 1, 0), [0, 0, 255, 255]);
+        // متحرك إطاران: الأول وحده (أخضر) لا الثاني.
+        let animated = hex_bytes(
+            "4749463839610400040081000000ff0000000000000000000021ff0b4e45545343415045322e30030100000021f904000a0000002c00000000040004000008090001081c48b02080800021f904010a0001002c000000000400040081ff000000000000000000000008090001081c48b0208080003b",
+        );
+        let png = gif_to_png(&animated).unwrap();
+        assert_eq!(png_pixel(&png, 0, 0), [0, 255, 0, 255]);
+        assert_eq!(png_pixel(&png, 3, 3), [0, 255, 0, 255]);
+        // إطار جزئي 2×2 عند (1,1) على شاشة 4×4: مكانه
+        // أخضر وما حوله شفاف معلن لا خلفية مخترعة.
+        let partial = hex_bytes(
+            "4749463837610400040081000000ff000000000000000000002c0100010002000200000806000108041010003b",
+        );
+        let png = gif_to_png(&partial).unwrap();
+        assert_eq!(png_pixel(&png, 1, 1), [0, 255, 0, 255]);
+        assert_eq!(png_pixel(&png, 2, 2), [0, 255, 0, 255]);
+        assert_eq!(png_pixel(&png, 0, 0)[3], 0);
+        assert_eq!(png_pixel(&png, 3, 3)[3], 0);
     }
 
     #[test]
