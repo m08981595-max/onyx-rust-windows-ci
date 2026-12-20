@@ -24,7 +24,8 @@ param(
     [int]$WaitSeconds = 30,
     [int]$SettleSeconds = 5,
     [int]$TopCropHeight = 170,
-    [string]$BrowserArgs = ''
+    [string]$BrowserArgs = '',
+    [switch]$AllowSmallWindow
 )
 $ErrorActionPreference = 'Stop'
 
@@ -88,7 +89,7 @@ try {
     }
     $width = $rect.Right - $rect.Left
     $height = $rect.Bottom - $rect.Top
-    if ($width -lt 400 -or $height -lt 300) {
+    if (-not $AllowSmallWindow -and ($width -lt 400 -or $height -lt 300)) {
         throw "main window degenerate: ${width}x${height} at ($($rect.Left),$($rect.Top))"
     }
 
@@ -109,7 +110,7 @@ try {
         }
         $width = $rect.Right - $rect.Left
         $height = $rect.Bottom - $rect.Top
-        if ($width -lt 400 -or $height -lt 300) {
+        if (-not $AllowSmallWindow -and ($width -lt 400 -or $height -lt 300)) {
             throw "main window degenerate: ${width}x${height} at ($($rect.Left),$($rect.Top))"
         }
         $full = New-Object System.Drawing.Bitmap($width, $height)
@@ -144,7 +145,7 @@ try {
             (($goldish / $sampled) -gt 0.003) -and
             ((Get-Item -LiteralPath $topPath).Length -ge 2048)
         Write-Host "capture attempt: colours=$($colours.Count) goldish=$goldish/$sampled topPng=$((Get-Item -LiteralPath $topPath).Length) painted=$painted"
-        if ($painted -or (Get-Date) -ge $paintDeadline) { break }
+        if ($AllowSmallWindow -or $painted -or (Get-Date) -ge $paintDeadline) { break }
         if ($proc.HasExited) { throw "installed browser exited during capture (code $($proc.ExitCode))" }
         Start-Sleep -Seconds 3
     }
