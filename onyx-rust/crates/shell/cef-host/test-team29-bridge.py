@@ -115,7 +115,7 @@ TB_Y = 141
 OMNIBOX = (700, TB_Y)
 TAB_Y = 55
 TAB0, TAB1, TAB2 = 1109, 812, 532          # RTL: 0 يمينًا
-TAB2_CLOSE = (427, TAB_Y)                  # × التبويب الأيسر
+TAB2_CLOSE = (432, TAB_Y)  # هدف × 32px بعد TEAM29                  # × التبويب الأيسر
 PLUS = (267, 49)
 
 
@@ -193,6 +193,17 @@ class Session:
         time.sleep(0.09)
         self.xt.key(found[0], False)
         time.sleep(0.3)
+
+    def alt_arrow(self, right=True):
+        alt = self.xt._keycode_for(0xFFE9)
+        arrow = self.xt._keycode_for(0xFF53 if right else 0xFF51)
+        self.xt.key(alt[0], True)
+        time.sleep(0.1)
+        self.xt.key(arrow[0], True)
+        time.sleep(0.09)
+        self.xt.key(arrow[0], False)
+        self.xt.key(alt[0], False)
+        time.sleep(0.5)
 
     def alt_right(self):
         alt = self.xt._keycode_for(0xFFE9)     # Alt_L
@@ -276,7 +287,8 @@ def main():
         s.type_url(url("/b"))
         check("type B + Enter -> navigate action",
               wait_log("a=navigate", 20, m))
-        check("B loaded", wait_log("/b", 30, m) and hits("/b") >= 1)
+        check("B loaded", wait_log("LOAD_END tab=0 status=200 " + url("/b"), 30, m),
+              "hits/b=%d" % hits("/b"))
         s.expect_page("typed-b", "/b")
         s.nav_state("at-b", back_on=True, fwd_on=False)
 
@@ -284,7 +296,8 @@ def main():
         s.type_url(url("/c"))
         check("type C + Enter -> navigate action",
               wait_log("a=navigate", 20, m))
-        check("C loaded", wait_log("/c", 30, m) and hits("/c") >= 1)
+        check("C loaded", wait_log("LOAD_END tab=0 status=200 " + url("/c"), 30, m),
+              "hits/c=%d" % hits("/c"))
         s.expect_page("typed-c", "/c")
         s.nav_state("at-c", back_on=True, fwd_on=False)
 
@@ -308,6 +321,14 @@ def main():
             s.alt_right()
         s.expect_page("forward-to-b", "/b")
         s.nav_state("forward-at-b", back_on=True, fwd_on=True)
+
+        # Alt+سهم وتركيز الكروم عنده (كان ميتًا في الأساس)
+        if EXPECT_FWD:
+            s.alt_arrow(right=False)
+            s.expect_page("alt-left-to-a", "/a")
+            s.alt_arrow(right=True)
+            s.expect_page("alt-right-to-b", "/b")
+            s.nav_state("alt-at-b", back_on=True, fwd_on=True)
 
         # تحديث: طلب خادم جديد لصفحة ب
         before = hits("/b")
@@ -339,6 +360,17 @@ def main():
               ("/b" in prof) or ("BOOKMARK" in log_text(m)),
               log_text(m)[-300:])
 
+        if EXPECT_FWD:
+            path = s.shot("star-gold")
+            from PIL import Image as _Im
+            import numpy as _np
+            arr = _np.asarray(_Im.open(path).convert("RGB"), float)
+            box = arr[TB_Y-17:TB_Y+17, STAR-17:STAR+17]
+            gold = int(((box[:,:,0]>200)&(box[:,:,1]>140)&
+                        (box[:,:,2]<110)).sum())
+            check("star turns gold when bookmarked", gold > 40,
+                  "gold_px=%d" % gold)
+
         # حماية: لوحة تفتح وتغلق بالنقر نفسه
         m = log_mark()
         xt.click(SHIELDS, TB_Y)
@@ -368,10 +400,12 @@ def main():
         time.sleep(1.0)
         s.nav_state("tab1-newtab", back_on=False, fwd_on=False)
         s.type_url(url("/d"))
-        check("tab1 D loaded", wait_log("/d", 30, m) and hits("/d") >= 1)
+        check("tab1 D loaded", wait_log("LOAD_END tab=1 status=200 " + url("/d"), 30, m),
+              "hits/d=%d" % hits("/d"))
         s.expect_page("tab1-d", "/d")
         s.type_url(url("/e"))
-        check("tab1 E loaded", wait_log("/e", 30, m) and hits("/e") >= 1)
+        check("tab1 E loaded", wait_log("LOAD_END tab=1 status=200 " + url("/e"), 30, m),
+              "hits/e=%d" % hits("/e"))
         s.expect_page("tab1-e", "/e")
         xt.click(BACK, TB_Y)
         s.expect_page("tab1-back-to-d", "/d")

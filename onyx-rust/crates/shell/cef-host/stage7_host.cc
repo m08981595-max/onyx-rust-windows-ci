@@ -5406,6 +5406,9 @@ class ShellWindow : public CefWindowDelegate,
     return mode == 1 ? http_url : "";
   }
   bool HandleShortcutKey(int vk, bool ctrl, bool shift);
+  // TEAM29: رجوع/تقدم موحّد (شريحة حية أو سجل مضيف)
+  // لزرّي الكروم وAlt+سهم في المحتوى والكروم.
+  void BackForward(bool back);
   int SiteBlockedCount(const std::string& host) {
     if (private_window_) {
       auto it = private_blocked_counts_.find(host);
@@ -10060,6 +10063,18 @@ void ShellWindow::CreateTabBrowser(Tab& tab, const std::string& load_url) {
 // مستعاد بعد تعليق/إعادة تشغيل) بإعادة إنشاء العرض على
 // الإدخال الهدف واستعادة تمريره، كاستئناف معلَّق تمامًا؛
 // إدخالات POST تُتخطى فلا GET صامت لهدف POST.
+void ShellWindow::BackForward(bool back) {
+  auto browser = ActiveBrowser();
+  if (browser && (back ? browser->CanGoBack()
+                        : browser->CanGoForward())) {
+    if (back) browser->GoBack();
+    else browser->GoForward();
+  } else {
+    HostBackForward(back);
+  }
+  RefreshChrome();
+}
+
 bool ShellWindow::HostBackForward(bool back) {
   Tab* tab = ActiveTab();
   if (!tab || tab->suspended || tab->nav.index < 0) return false;
@@ -12011,23 +12026,36 @@ void ShellWindow::ChromeLoaded() {
   'input.url{background:none;border:0;outline:none;font:inherit;min-width:0}'+
   '.tabbar{-webkit-app-region:drag}'+
   '.tabbar button,.tab,.tabs-menu{-webkit-app-region:no-drag}'+
-  '.tb.back.on{opacity:1}.tb{flex:none}.omnibox{min-width:0}';
+  // TEAM29: زر تقدم بأسلوب كود عبد الله نفسه (نفس
+  // .tb.right، سهم معكوس، خافت .5 كالرجوع حتى يفعَّل).
+  // ملف عبد الله لا يُمس؛ الزر حقن جسر معلن كغيره.
+  '.tb.back.on,.tb.fwd.on{opacity:1}.tb.fwd{opacity:.5}'+
+  '.tb:disabled{cursor:default}.tb{flex:none}.omnibox{min-width:0}'+
+  // هدف نقر × أوسع (32) والأيقونة 22 كما الكود.
+  '.tab .close{width:32px;height:32px;padding:5px}';
  document.head.appendChild(st);
  var urlEl=document.querySelector('.omnibox .url');
  var input=document.createElement('input');
  input.className='url'; input.value=urlEl.textContent;
  input.spellcheck=false; input.setAttribute('aria-label','العنوان');
  urlEl.replaceWith(input);
- var editing=false;
+ var editing=false,sugT=null;
  input.addEventListener('focus',function(){editing=true;input.select();});
  input.addEventListener('blur',function(){editing=false;
+   if(sugT)clearTimeout(sugT);
    send({a:'suggest-hide'});
    if(window.__onyxUrl!=null)input.value=window.__onyxUrl;});
+ // TEAM29: اقتراحات مؤجلة 120ms؛ كانت تُرسل مع كل حرف
+ // فتُعيد بناء طبقة الاقتراحات 20 مرة لعنوان واحد.
  input.addEventListener('input',function(){
-   var r=document.querySelector('.omnibox').getBoundingClientRect();
-   send({a:'suggest',q:input.value,x:Math.round(r.x),w:Math.round(r.width)});});
+   if(sugT)clearTimeout(sugT);
+   sugT=setTimeout(function(){
+     var r=document.querySelector('.omnibox').getBoundingClientRect();
+     send({a:'suggest',q:input.value,x:Math.round(r.x),
+           w:Math.round(r.width)});},120);});
  input.addEventListener('keydown',function(e){
-   if(e.key==='Enter'){send({a:'navigate',q:input.value});input.blur();}
+   if(e.key==='Enter'){if(sugT)clearTimeout(sugT);
+     send({a:'navigate',q:input.value});input.blur();}
    else if(e.key==='Escape'){input.value=window.__onyxUrl||'';input.blur();}
    else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();
      send({a:'suggest-nav',d:e.key==='ArrowDown'?1:-1});}});
@@ -12043,6 +12071,28 @@ void ShellWindow::ChromeLoaded() {
    b.addEventListener('click',function(e){
      send({a:act,x:Math.round(e.clientX),y:Math.round(e.clientY)});});
  });
+ // TEAM29: زر تقدم بعد الرجوع مباشرة (الرجوع يبقى جنب
+ // إعادة التحميل كما طلب عبد الله) بنفس class/مقاس/وزن
+ // خط أيقونة الرجوع وسهمه معكوسًا. كود عبد الله بلا
+ // زر تقدم وAlt+Right كان ميتًا وتركيز الكروم عنده
+ // (مقاس TEAM29 خط أساس) فالزر نفسه هو الإصلاح.
+ var backBtn=document.querySelector('.tb.back');
+ var fwdBtn=document.createElement('button');
+ fwdBtn.className='tb right fwd';
+ fwdBtn.setAttribute('aria-label','تقدم');
+ fwdBtn.innerHTML='<svg class="i" viewBox="0 0 24 24">'+
+   '<path d="M3.5 12h16M13.5 5.5L20 12l-6.5 6.5"/></svg>';
+ fwdBtn.addEventListener('click',function(e){
+   send({a:'forward',x:Math.round(e.clientX),
+         y:Math.round(e.clientY)});});
+ if(backBtn)backBtn.after(fwdBtn);
+ // TEAM29: Alt+سهم داخل صفحة الكروم نفسها (تركيزها
+ // بعد نقر أي زر)؛ محتوى الصفحة يعالجه المضيف.
+ document.addEventListener('keydown',function(e){
+   if(!e.altKey)return;
+   if(e.key==='ArrowLeft'){e.preventDefault();send({a:'back'});}
+   else if(e.key==='ArrowRight'){e.preventDefault();
+     send({a:'forward'});}});
  var tabsEl=document.querySelector('.tabs');
  function wireTabs(){
    tabsEl.querySelectorAll('.tab').forEach(function(t,i){
@@ -12085,7 +12135,17 @@ void ShellWindow::ChromeLoaded() {
      if(l&&l.textContent!==t.title)l.textContent=t.title;
      cur[i].title=t.title;});
    var back=document.querySelector('.tb.back');
-   if(back)back.classList.toggle('on',!!s.canBack);
+   if(back){back.classList.toggle('on',!!s.canBack);
+     back.disabled=!s.canBack;}
+   if(fwdBtn){fwdBtn.classList.toggle('on',!!s.canForward);
+     fwdBtn.disabled=!s.canForward;}
+   // TEAM29: نجمة ذهبية ممتلئة عند الإضافة للمفضلة
+   // (كانت لا تتلون أبدًا، عيب TEAM28 المعلن).
+   var star=document.querySelector(
+     '.ob[aria-label="إضافة للمفضلة"]');
+   if(star){star.style.color=s.bookmarked?'#f5c23d':'';
+     var ssvg=star.querySelector('svg');
+     if(ssvg)ssvg.style.fill=s.bookmarked?'currentColor':'none';}
    var tag=document.querySelector('.tag');
    if(tag)tag.style.visibility=s.internal?'visible':'hidden';
  };
@@ -12145,6 +12205,7 @@ bool ShellWindow::HandleChromeQuery(CefRefPtr<CefBrowser> browser,
   } else if (action == "menu") {
     OnMenuButtonPressed(menu_btn_, CefPoint(x, y), nullptr);
   } else if (action == "back") press(back_btn_);
+  else if (action == "forward") press(forward_btn_);
   else if (action == "reload") {
     if (auto b = ActiveBrowser()) b->Reload();
   } else if (action == "home") press(home_btn_);
@@ -12212,11 +12273,34 @@ void ShellWindow::PushChromeState() {
   std::string url = tab ? DisplayUrl(*tab) : "";
   bool internal = tab && tab->url.rfind("onyx://", 0) == 0;
   auto browser = ActiveBrowser();
-  bool can_back = browser && browser->CanGoBack();
+  // TEAM29: حالة الرجوع/التقدم من شريحة المتصفح الحي
+  // ومن مرآة سجل المضيف معًا (كأزرار المضيف الأصلية
+  // في RefreshChrome)؛ شريحة المتصفح وحدها كانت تُخفت
+  // الرجوع وهدف رجوع مضيف قائم (مستعاد/معلَّق).
+  auto nav_target_exists = [&](bool back) {
+    if (!tab || tab->nav.index < 0) return false;
+    int step = back ? -1 : 1;
+    for (int k = tab->nav.index + step; k >= 0 &&
+         k < static_cast<int>(tab->nav.entries.size()); k += step)
+      if (!tab->nav.entries[k].post) return true;
+    return false;
+  };
+  bool can_back = (browser && browser->CanGoBack()) ||
+                  nav_target_exists(true);
+  bool can_forward = (browser && browser->CanGoForward()) ||
+                     nav_target_exists(false);
+  bool bookmarked = false;
+  if (tab)
+    for (auto& sc : g_profile.shortcuts)
+      bookmarked = bookmarked || sc.second == tab->url;
   std::string js = "window.__onyxState&&__onyxState({\"url\":\"" +
                    ChromeJsonEscape(url) + "\",\"internal\":" +
                    (internal ? "true" : "false") + ",\"canBack\":" +
-                   (can_back ? "true" : "false") + ",\"tabs\":[";
+                   (can_back ? "true" : "false") +
+                   ",\"canForward\":" +
+                   (can_forward ? "true" : "false") +
+                   ",\"bookmarked\":" +
+                   (bookmarked ? "true" : "false") + ",\"tabs\":[";
   for (size_t i = 0; i < tabs_.size(); ++i) {
     std::string title = tabs_[i].title;
     if (title == "New Tab" && Rtl()) title = "تبويب جديد";
@@ -12514,14 +12598,8 @@ void ShellWindow::OnButtonPressed(CefRefPtr<CefButton> button) {
     NavigateActive(kPages[id - kBtnSidebarBase]);
   } else {
     switch (id) {
-      case kBtnBack:
-        if (browser && browser->CanGoBack()) browser->GoBack();
-        else HostBackForward(true);
-        break;
-      case kBtnForward:
-        if (browser && browser->CanGoForward()) browser->GoForward();
-        else HostBackForward(false);
-        break;
+      case kBtnBack: BackForward(true); break;
+      case kBtnForward: BackForward(false); break;
       case kBtnReload: if (browser) browser->Reload(); break;
       case kBtnHome: NavigateActive("onyx://newtab"); break;
       case kBtnShields: ShowShieldsPanel(); break;
@@ -17074,6 +17152,20 @@ bool ShellClient::OnPreKeyEvent(CefRefPtr<CefBrowser>,
   bool ctrl = (event.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
   bool shift = (event.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
   bool alt = (event.modifiers & EVENTFLAG_ALT_DOWN) != 0;
+  // TEAM29: Alt+سهم رجوع/تقدم وتركيز المحتوى عندنا
+  // صراحة (لا اعتماد على افتراضي Chromium وحده، ولا
+  // يموت وتركيز الكروم عند أزراره كما قيس).
+  if (alt && !ctrl &&
+      (event.windows_key_code == 37 || event.windows_key_code == 39)) {
+    bool back = event.windows_key_code == 37;
+    CefPostTask(TID_UI, base::BindOnce(
+                            [](CefRefPtr<ShellWindow> shell, bool b) {
+                              shell->BackForward(b);
+                            },
+                            CefRefPtr<ShellWindow>(shell_), back));
+    if (is_keyboard_shortcut) *is_keyboard_shortcut = true;
+    return true;
+  }
   if (!ctrl || alt) return false;  // Ctrl+Alt يمضي للصفحة/النظام
   // إصلاح R-02: اختصاراتنا فقط تُبتلع؛ Ctrl+C/V/A/Z وغيرها
   // تمضي للصفحة (نسخ/لصق/تحديد/تراجع استعمال يومي).

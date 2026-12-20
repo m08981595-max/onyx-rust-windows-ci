@@ -3455,8 +3455,13 @@ mod tests {
         let mut rgb = [0u8; 6];
         let radius = unsafe { onyx_tab_pill_style(1, 0, rgb.as_mut_ptr()) };
         assert_eq!(radius, 12);
-        // ألوان TEAM18: خلفية تولبار داكنة ذهبية ونص عاجي.
-        assert_eq!(rgb, [70, 58, 32, 242, 232, 208]);
+        // ألوان النشط الحالية (TEAM25 فتّح القاع إلى
+        // ‏#745d32؛ القيمة الدقيقة مثبّتة في اختبار
+        // theme): هنا نتحقق أن FFI يكتب bg ثم text
+        // بترتيبهما من الثوابت نفسها لا نسخة قديمة.
+        let bg = crate::theme::TAB_ACTIVE_BG;
+        let text = crate::theme::TAB_ACTIVE_TEXT;
+        assert_eq!(rgb, [bg.0, bg.1, bg.2, text.0, text.1, text.2]);
         // سحب: نقرة لا تنقل، سحب فعلي ينقل.
         unsafe { onyx_tab_drag_press(0, 50) };
         let centers = std::ffi::CString::new("50,150,250,350").unwrap();
