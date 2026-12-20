@@ -62,6 +62,10 @@
 #ifndef S_ISREG
 #define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
 #endif
+#ifdef _MSC_VER
+// MSVC CRT: getpid is _getpid (process.h already included above).
+#define getpid _getpid
+#endif
 
 namespace onyx_win {
 

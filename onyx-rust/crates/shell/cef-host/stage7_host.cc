@@ -1736,7 +1736,7 @@ static void WritePrivateOwnerPid(const std::string& dir) {
   std::string owner =
       std::to_string(static_cast<long long>(getpid())) + " " +
       std::to_string(ProcessStartTime(getpid()));
-  ssize_t written = write(fd, owner.data(), owner.size());
+  long long written = write(fd, owner.data(), owner.size());
   (void)written;
   close(fd);
 }
@@ -1758,7 +1758,7 @@ static void CleanupPrivateLeftovers() {
       auto age = std::filesystem::file_time_type::clock::now() - mtime;
       if (in >> pid && pid > 0) {
         bool pid_alive =
-            kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+            kill(pid, 0) == 0 || errno == EPERM;
         if (in >> start && start > 0) {
           alive = pid_alive && ProcessStartTime(pid) == start;
         } else {
@@ -1789,7 +1789,7 @@ static bool WriteFile0600Atomic(const std::string& path,
   bool ok = fchmod(fd, 0600) == 0;
   size_t off = 0;
   while (ok && off < content.size()) {
-    ssize_t n = write(fd, content.data() + off, content.size() - off);
+    long long n = write(fd, content.data() + off, content.size() - off);
     if (n < 0 && errno == EINTR) continue;
     if (n <= 0) ok = false;
     else off += static_cast<size_t>(n);
@@ -1808,7 +1808,7 @@ static bool AppendFile0600(const std::string& path,
   bool ok = fchmod(fd, 0600) == 0;
   size_t off = 0;
   while (ok && off < content.size()) {
-    ssize_t n = write(fd, content.data() + off, content.size() - off);
+    long long n = write(fd, content.data() + off, content.size() - off);
     if (n < 0 && errno == EINTR) continue;
     if (n <= 0) ok = false;
     else off += static_cast<size_t>(n);
@@ -3174,7 +3174,7 @@ static std::string InternalLoadUrl(const std::string& page,
     size_t left = html.size();
     bool ok = true;
     while (left > 0) {
-      ssize_t n = write(fd, data, left);
+      long long n = write(fd, data, left);
       if (n <= 0) { ok = false; break; }
       data += n;
       left -= static_cast<size_t>(n);
@@ -15352,9 +15352,9 @@ void ShellWindow::FaviconFetched(int browser_id, const std::string& page_url,
     {
       int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
       if (fd >= 0) {
-        ssize_t written = write(fd, normalized.data(), normalized.size());
+        long long written = write(fd, normalized.data(), normalized.size());
         close(fd);
-        if (written == static_cast<ssize_t>(normalized.size())) {
+        if (written == static_cast<long long>(normalized.size())) {
           std::filesystem::rename(tmp, path, ec);
           if (i >= 0 && !tabs_[i].favicon_url.empty()) {
             // HARD-05: جانبي 0600 وبلا data URL كامل:
@@ -18605,7 +18605,7 @@ static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
   // الرجوع الأول): مسار التنفيذي الحقيقي لRust.
   {
     char self_buf[4096];
-    ssize_t len = readlink("/proc/self/exe", self_buf, sizeof(self_buf) - 1);
+    long long len = readlink("/proc/self/exe", self_buf, sizeof(self_buf) - 1);
     if (len > 0) {
       self_buf[len] = '\0';
       setenv("ONYX_SELF_PATH", self_buf, 1);
