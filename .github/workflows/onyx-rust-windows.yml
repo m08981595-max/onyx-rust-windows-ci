@@ -8,8 +8,11 @@ name: ONYX RUST Windows tests
 #   onyx-rust/win-host/   only if the Windows host lands outside crates/;
 #                         detected and tested/built separately then.
 # Proof order: tests -> release build -> installer -> PowerShell WhatIf
-# -> win-host --self-test -> artifacts -> clippy/fmt (strict, last, so a
-# lint failure never hides test/build evidence or the binaries).
+# -> real installer package + REAL per-user install/run/uninstall on
+# this runner (test-windows.ps1 -PackageSmoke -RealInstall, with
+# Brave/Chrome sentinels) -> win-host --self-test -> artifacts
+# (binaries + installer) -> clippy/fmt (strict, last, so a lint
+# failure never hides test/build evidence or the binaries).
 # Every run step records its seconds + exit code in the step summary.
 
 on:
@@ -158,9 +161,10 @@ jobs:
               $icon = "installer\windows\onyx-rust-icon.ico"
               if (-not (Test-Path $icon)) { $icon = "assets\onyx-rust-icon.ico" }
               if (-not (Test-Path $icon)) { throw "approved icon missing (installer/windows and assets)" }
-              $version = "0.1.0"
+              $version = "0.1.0.0"
               $m = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
               if ($m) { $version = $m.Matches[0].Groups[1].Value }
+              if ($version -match '^\d+\.\d+\.\d+$') { $version = "$version.0" }
               & pwsh -NoProfile -File installer\windows\install-onyx-rust.ps1 -ExePath $exe -Version $version -IconPath $icon -WhatIf
               if ($LASTEXITCODE -ne 0) { throw "install-onyx-rust.ps1 -WhatIf failed" }
               if (Test-Path "installer\windows\uninstall-onyx-rust.ps1") {
@@ -171,13 +175,34 @@ jobs:
             }
           } else { Add-SummaryNote "installer PowerShell WhatIf: skipped (install script absent)" }
 
-      - name: Installer Windows CI checks (test-windows.ps1 -PackageSmoke)
+      - name: Build real installer package (OnyxRustSetup.exe)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          if (Test-Path "installer\windows\build-windows.ps1") {
+            Invoke-Timed "build-windows.ps1 installer package" {
+              $version = "0.1.0.0"
+              $m = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
+              if ($m) { $version = $m.Matches[0].Groups[1].Value }
+              if ($version -match '^\d+\.\d+\.\d+$') { $version = "$version.0" }
+              $outDir = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer"
+              $result = & pwsh -NoProfile -File installer\windows\build-windows.ps1 -BrowserBuildDir target\release -Version $version -OutputDir $outDir -Force
+              if ($LASTEXITCODE -ne 0) { throw "build-windows.ps1 failed" }
+              $setup = Join-Path $outDir "OnyxRust-$version-stable\OnyxRustSetup.exe"
+              if (-not (Test-Path $setup)) { throw "OnyxRustSetup.exe missing after package build: $setup" }
+              & $setup --self-test
+              if ($LASTEXITCODE -ne 0) { throw "packaged OnyxRustSetup.exe --self-test failed" }
+              Add-SummaryNote "installer package: OnyxRustSetup.exe $version ($((Get-Item $setup).Length) bytes, sha256 $((Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()))"
+            }
+          } else { Add-SummaryNote "installer build-windows.ps1: ABSENT" }
+
+      - name: Installer REAL install/run/uninstall on runner (test-windows.ps1)
         run: |
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           if (Test-Path "installer\windows\test-windows.ps1") {
-            Invoke-Timed "installer test-windows.ps1 -PackageSmoke" {
-              & pwsh -NoProfile -File installer\windows\test-windows.ps1 -PackageSmoke -BrowserBuildDir target\release
-              if ($LASTEXITCODE -ne 0) { throw "test-windows.ps1 -PackageSmoke failed" }
+            Invoke-Timed "installer test-windows.ps1 -PackageSmoke -RealInstall" {
+              & pwsh -NoProfile -File installer\windows\test-windows.ps1 -PackageSmoke -RealInstall -BrowserBuildDir target\release
+              if ($LASTEXITCODE -ne 0) { throw "test-windows.ps1 -PackageSmoke -RealInstall failed" }
+              Add-SummaryNote "installer real install: per-user install + shortcuts/icon/registry + browser --version + win-host --self-test + clean uninstall (data preserved, Brave/Chrome sentinels untouched) + delete-profile uninstall: PASSED on runner"
             }
           } else { Add-SummaryNote "installer test-windows.ps1: ABSENT" }
 
@@ -232,6 +257,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Upload installer artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onyx-rust-installer-${{ github.sha }}
+          path: artifact-staging-installer
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Clippy (strict, -D warnings)
         run: |
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
@@ -272,4 +306,11 @@ jobs:
             }
           } else {
             "- binaries artifact: NONE (build did not produce release exe files)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          $installerStage = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer"
+          $setupFile = Get-ChildItem $installerStage -Recurse -Filter OnyxRustSetup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($setupFile) {
+            "- installer artifact: onyx-rust-installer-${{ github.sha }} (OnyxRustSetup.exe $($setupFile.Length) bytes, sha256 $((Get-FileHash $setupFile.FullName -Algorithm SHA256).Hash.ToLower()))" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            "- installer artifact: NONE (package build did not produce OnyxRustSetup.exe)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
