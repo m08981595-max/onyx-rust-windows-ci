@@ -284,8 +284,8 @@ constexpr int kSidebarButton = 32;
 // تبويبات ~298؛ بلا مقياس صار التبويب الوحيد ~800 والشريط
 // ربع نافذة 800 (لقطة جهاز عبد الله). 72% يحفظ الهوية
 // والنسب: ارتفاع 137، تبويب أقصاه 320 قبل المقياس=230 فعليًا.
-constexpr int kChromeUiHeight = 137;  // round(190 * 0.72)
-constexpr int kChromeTabStripHeight = 66;  // round(92 * 0.72)
+constexpr int kChromeUiHeight = 80;  // Brave: tab strip 40 + toolbar 40
+constexpr int kChromeTabStripHeight = 40;  // Brave layout constant
 constexpr int kSidebarIcon = 20;
 constexpr int kToolbarIcon = 20;
 constexpr int kTabIcon = design::kTabIcon;
@@ -5481,23 +5481,7 @@ class ShellWindow : public CefWindowDelegate,
     // is already accounted by CEF Views), clamped so small
     // windows are not inflated and large ones not empty.
     // 1280x800 -> 0.72 (Abdullah approved), range 0.55..0.85.
-    {
-      double f = std::min(bounds.width / 1280.0, bounds.height / 800.0);
-      double scale = std::clamp(0.72 * f, 0.55, 0.85);
-      int milli = static_cast<int>(scale * 1000 + 0.5);
-      if (milli != chrome_scale_milli_ && chrome_delegate_) {
-        chrome_scale_milli_ = milli;
-        SetChromeHeight(static_cast<int>(190 * scale + 0.5));
-        Log("CHROME_SCALE", "scale=" + std::to_string(milli) +
-                                " height=" +
-                                std::to_string(
-                                    static_cast<int>(190 * scale + 0.5)) +
-                                " window=" +
-                                std::to_string(bounds.width) + "x" +
-                                std::to_string(bounds.height));
-        PushChromeState();
-      }
-    }
+    if (chrome_delegate_) SetChromeHeight(layout::kChromeUiHeight);
     // HARD-02: حد 1080 نافذ عبر عرض مفضل لحاوية العنوان.
     if (!omnibox_delegate_) return;
     // TEAM11/TEAM19: حجز أزرار 300 (كان 400 Brave فحبة
@@ -6112,7 +6096,7 @@ class ShellWindow : public CefWindowDelegate,
   CefRefPtr<CefBrowserView> chrome_view_;
   CefRefPtr<CefPanel> chrome_panel_;
   SizedPanelDelegate* chrome_delegate_ = nullptr;
-  int chrome_scale_milli_ = 720;  // responsive chrome scale x1000
+  int chrome_scale_milli_ = 1000;  // Brave: fixed DIP size, DPI only
   bool dl_panel_open_ = false;
   CefRefPtr<DownloadsPopup> dl_popup_;
   int dl_popup_browser_id_ = 0;
@@ -12580,7 +12564,7 @@ void ShellWindow::ChromeLoaded() {
  if(window.__onyxChrome)return; window.__onyxChrome=1;
  var send=function(o){if(window.cefQuery)cefQuery({request:JSON.stringify(o),onSuccess:function(){},onFailure:function(){}});};
  var st=document.createElement('style');
- st.textContent='html{zoom:.72}html,body{overflow:hidden}'+
+ st.textContent='html{zoom:1}html,body{overflow:hidden}'+
   '.browser{width:100%;max-width:none;margin:0!important}'+
   '.tabbar,.toolbar{direction:ltr}'+
   '.tabs{justify-content:flex-start}'+
@@ -12621,7 +12605,19 @@ void ShellWindow::ChromeLoaded() {
   '.browser:not(.classic) .omnibox{background:#0a0a09;box-shadow:inset 0 0 0 1px rgba(199,178,128,.4),0 4px 18px rgba(0,0,0,.45)}'+
   '.browser:not(.classic) .tag{background:#151312;box-shadow:inset 0 0 0 1px rgba(199,178,128,.4)}'+
   '.browser:not(.classic) .tabs-menu{background:#151312;border-color:rgba(199,178,128,.35)}'+
-  '.browser:not(.classic) .tb .badge{background:#1c1a19;color:#c7b280}';
+  '.browser{max-width:none;background:#dee1e6;color:#202124;font-family:Roboto,Arial,sans-serif}'+
+  '.tabbar{height:40px;padding:0 0 0 8px;background:#dee1e6}.tabbar::before{display:none}'+
+  '.wc{flex:0 0 138px;padding:0}.wc button{width:46px;height:40px;color:#5f6368;margin:0!important}.wc button svg{width:16px;height:16px}'+
+  '.tabs{height:40px;gap:4px;margin:0}.tab{height:36px;align-self:flex-end;padding:0 12px;border-radius:8px 8px 0 0;font-size:13px;color:#3c4043;background:transparent;flex:0 1 240px!important;max-width:240px}'+
+  '.tab.active{background:#fff;color:#202124;box-shadow:none;text-shadow:none}.tab .ico{width:16px;height:16px;color:#5f6368;filter:none}.tab .label{text-align:start;transform:none!important}.tab .close{width:20px;height:20px;padding:2px}'+
+  '.tabs-menu{width:28px;height:28px;border:0;background:transparent;color:#5f6368}.tabs-menu svg{width:16px;height:16px}'+
+  '.toolbar{height:40px;padding:0 8px;background:#fff;box-shadow:inset 0 -1px 0 #dadce0}'+
+  '.tb{width:32px;height:32px;color:#5f6368;border-radius:50%}.tb:hover{background:#f1f3f4}.tb svg{width:20px;height:20px}.tb .badge{display:none}'+
+  '.tb.profile,.tb[aria-label="القارئ"],.tb[aria-label="الإضافات"],.tag{display:none!important}'+
+  '.omnibox{height:34px;margin:0 8px;padding:0 12px;border-radius:17px;background:#f1f3f4;box-shadow:none;max-width:none}'+
+  '.omnibox .ob{width:28px;height:28px;color:#5f6368}.omnibox .ob svg{width:18px;height:18px}.omnibox .url{font-size:14px;color:#202124;margin-left:8px}'+
+  '.browser.ltr .tabbar{flex-direction:row;padding:0 0 0 8px}.browser.ltr .wc{flex-direction:row;padding:0}.browser.ltr .tabs{margin:0}.browser.ltr .toolbar{flex-direction:row}'+
+  '.browser:not(.ltr) .tabbar{flex-direction:row-reverse;padding:0 8px 0 0}.browser:not(.ltr) .toolbar{flex-direction:row-reverse}';
  document.head.appendChild(st);
  var urlEl=document.querySelector('.omnibox .url');
  var input=document.createElement('input');
@@ -12728,7 +12724,7 @@ void ShellWindow::ChromeLoaded() {
    var br=document.querySelector('.browser');
    br.classList.toggle('ltr',ltr);
    br.classList.toggle('classic',s.theme==='classic');
-   if(s.scale){document.documentElement.style.zoom=s.scale/1000;}
+   document.documentElement.style.zoom=1;
    if(!editing)input.value=s.url;
    // VIS2FR-01/02: إعادة بناء عند تغير البنية/المجموعة/
    // favicon؛ الرقاقة والأيقونة الحقيقية في الكروم الظاهر.
@@ -13677,14 +13673,15 @@ void ShellWindow::ShowDarkMenu(CefRefPtr<CefMenuModel> model,
   // الصورة 1344×756 — يسارًا في RTL بهامش 10 وتحت
   // الكروم (41+49) بهامش 12 فتبدأ عند y=102، ومرآتها
   // يمينًا في LTR. قوائم التبويب تبقى عند شريطها.
-  menu_anchor_x_ = align_right ? g_opt.width - 324 - 10 : 10;
+  CefRect wb = window_ ? window_->GetBounds() : CefRect(0,0,g_opt.width,g_opt.height);
+  int menu_w = Rtl() ? 501 : 390;
+  menu_anchor_x_ = align_right ? wb.width - menu_w - 8 : 8;
   // تحت كروم الويب المقاس (137) لقائمة التطبيق،
   // وتحت شريط التبويبات المقاس (66) لقائمة التبويبات فوق
   // التولبار كما الأصل.
-  menu_anchor_y_ = kind == "app" ? layout::kChromeUiHeight + 12
-                                 : layout::kChromeTabStripHeight + 6;
+  menu_anchor_y_ = kind == "app" ? layout::kChromeUiHeight : layout::kChromeTabStripHeight;
   menu_avail_h_ =
-      std::max(200, g_opt.height - menu_anchor_y_ - 11);
+      std::max(200, wb.height - menu_anchor_y_ - 8);
   RenderDarkMenu(menu_root_, "");
 }
 
@@ -13748,19 +13745,19 @@ void ShellWindow::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
   // زوايا 12، سطح بني داكن شبه شفاف تظهر الخلفية
   // خلفه، حد دافئ خافت، نص كريمي واختصار/أيقونة
   // كريمي خافت — لا خط ذهبي علوي ولا لوح أسود ملتصق.
-  const int kWidth = 324;
-  const int kRadius = 12;
+  const int kWidth = Rtl() ? 501 : 390;
+  const int kRadius = 8;
   // TEAM18-MENU حكم بصري: ألفا 242 لا 224 حتى لا
   // تنفذ شرائح NTP من صف خروج، وسطح أفتح قليلًا
   // نحو وسيط الصورة (35,32,27) فوق خلفية داكنة.
-  const cef_color_t kMenuBg = CefColorSetARGB(238, 34, 29, 23);  // TEAM19 زجاج أدفأ فوق الصورة
+  const cef_color_t kMenuBg = CefColorSetARGB(255, 255, 255, 255);  // TEAM19 زجاج أدفأ فوق الصورة
   const cef_color_t kClear = CefColorSetARGB(0, 0, 0, 0);
-  const cef_color_t kMenuText = CefColorSetARGB(255, 242, 234, 216);
-  const cef_color_t kMenuMuted = CefColorSetARGB(255, 175, 162, 132);
-  const cef_color_t kMenuIcon = CefColorSetARGB(255, 216, 205, 178);
+  const cef_color_t kMenuText = CefColorSetARGB(255, 32, 33, 36);
+  const cef_color_t kMenuMuted = CefColorSetARGB(255, 95, 99, 104);
+  const cef_color_t kMenuIcon = CefColorSetARGB(255, 95, 99, 104);
   const cef_color_t kMenuDisabled = CefColorSetARGB(255, 120, 110, 92);
-  const cef_color_t kMenuSep = CefColorSetARGB(255, 70, 58, 40);
-  const cef_color_t kMenuBorder = CefColorSetARGB(255, 92, 76, 52);
+  const cef_color_t kMenuSep = CefColorSetARGB(255, 218, 220, 224);
+  const cef_color_t kMenuBorder = CefColorSetARGB(255, 218, 220, 224);
   int rows = 0, seps = 0;
   for (auto& e : entries) (e.separator ? seps : rows)++;
   if (!title.empty()) rows++;  // صف رجوع

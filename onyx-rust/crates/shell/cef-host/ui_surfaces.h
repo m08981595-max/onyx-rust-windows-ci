@@ -315,33 +315,33 @@ static std::string SettingsHtml() {
       // إعدادات بشكل Brave/Chromium: تنقّل جانبي بأيقونات 20
       // (settings_menu.ts) وبطاقات أقسام ومفاتيح تبديل، بهويتنا.
       "*{box-sizing:border-box}"
-      "body{background:radial-gradient(820px 560px at 92% 0%,rgba(190,140,60,.14),transparent 60%),"
-      "radial-gradient(760px 620px at 0% 108%,rgba(160,116,52,.12),transparent 60%),#11100c;"
-      "color:#f3efe6;font-family:'Noto Sans Arabic','Segoe UI',sans-serif;margin:0}"
-      "a{color:#f3efe6}.layout{display:flex;max-width:1064px;margin:0 auto;align-items:flex-start;gap:32px}"
+      "body{background:#fff;"
+      ""
+      "color:#202124;font-family:'Noto Sans Arabic','Segoe UI',sans-serif;margin:0}"
+      "a{color:#202124}.layout{display:flex;max-width:980px;margin:0 auto;align-items:flex-start;gap:32px}"
       // Brave/Chromium settings: nav 256 + content 680 (ours declared where upstream)
-      "nav{width:256px;flex:0 0 256px;padding:26px 6px;position:sticky;"
+      "nav{width:266px;flex:0 0 266px;padding:26px 6px;position:sticky;"
       "top:0;height:100vh;overflow-y:auto;scrollbar-width:none}"
       "nav::-webkit-scrollbar{display:none}"
       "body{scrollbar-width:thin;scrollbar-color:#5d5c58 transparent}"
       "nav a{display:flex;align-items:center;gap:12px;padding:9px 16px;min-height:40px;"
-      "border-radius:10px;text-decoration:none;color:#e9e2d2;font-size:15px;"
+      "border-radius:10px;text-decoration:none;color:#3c4043;font-size:14px;"
       "white-space:nowrap}"
       "nav a:hover{background:rgba(255,220,170,.07)}"
-      "nav a.active{background:rgba(199,178,128,.16);color:#c7b280;font-weight:650}"
+      "nav a.active{background:#e8f0fe;color:#1a73e8;font-weight:650}"
       "nav a.active svg{color:#c7b280}"
       "nav a:focus-visible,.choice:focus-visible,.toggle:focus-visible{outline:2px solid #c7b280;outline-offset:2px}"
       "nav a svg{flex:0 0 auto;color:#cfc4ab}"
       "nav a:hover svg{color:#c7b280}"
       "nav .sep{border-top:1px solid rgba(199,178,128,.28);margin:12px 16px}"
-      "main{flex:1;min-width:0;max-width:680px;padding:26px 8px 60px}"
+      "main{flex:1;min-width:0;max-width:682px;padding:26px 8px 60px}"
       "h1{font-size:24px;font-weight:700;color:#f5efe2;margin:0 0 18px}"
       "h1 .gold{color:#c7b280;font-size:13px;vertical-align:2px}"
       "h2{scroll-margin-top:18px;font-size:16px;font-weight:650;color:#f5efe2;margin:26px 0 12px;display:flex;align-items:center;gap:10px}"
       "h2:after{content:'';flex:1;height:1px;background:linear-gradient(to left,rgba(199,178,128,.45),transparent)}"
       ".row{display:flex;justify-content:space-between;align-items:center;gap:16px;"
-      "padding:8px 18px;background:rgba(21,19,18,.94);border:1px solid #3a372c;"
-      "border-bottom:1px solid #35342f;font-size:14px;min-height:52px;line-height:1.45;"
+      "padding:8px 18px;background:#fff;border:1px solid #dadce0;"
+      "border-bottom:1px solid #e8eaed;font-size:14px;min-height:52px;line-height:1.45;"
       "box-shadow:inset 0 1px 0 rgba(255,220,170,.05)}"
       ".row>div:first-child{min-width:0;overflow-wrap:anywhere}"
       ".row>div:last-child{flex:0 1 auto;min-width:0}"
@@ -359,11 +359,11 @@ static std::string SettingsHtml() {
       ".choice{text-decoration:none;border:1px solid #454239;border-radius:999px;"
       "padding:6px 14px;white-space:nowrap;font-size:13px;display:inline-block;background:rgba(21,19,18,.9)}"
       ".choice:hover{border-color:#c7b280}"
-      ".choice.sel{background:#c7b280;color:#000;border-color:#c7b280;font-weight:700}"
+      ".choice.sel{background:#1a73e8;color:#fff;border-color:#1a73e8;font-weight:700}"
       ".searchwrap{position:relative}"
       ".searchwrap svg{position:absolute;inset-inline-start:16px;top:50%;transform:translateY(-50%);color:#a8a8a8;pointer-events:none}"
       "#q{width:100%;height:38px;border-radius:999px;border:1px solid #3e3d38;"
-      "background:rgba(24,23,18,.9);color:#f3efe6;padding:0 46px;font-size:14px;outline:none;font-family:inherit}"
+      "background:#f1f3f4;color:#202124;padding:0 46px;font-size:14px;outline:none;font-family:inherit}"
       "#q:focus{border-color:#c7b280;box-shadow:0 0 0 3px rgba(199,178,128,.15)}"
       ".badge{background:#c7b280;color:#1a1405;border-radius:5px;padding:1px 8px;font-weight:750}"
       ".big{font-size:24px;font-weight:800;color:#c7b280}"
@@ -376,7 +376,7 @@ static std::string SettingsHtml() {
       ".choices{justify-content:flex-start}}"
       "</style></head><body><div class=layout><nav>"
       "<div class=brandline dir=ltr style='font-weight:700;font-size:15px;letter-spacing:2.5px;padding:2px 16px 20px;text-align:start'>"
-      "ONYX <span class=badge>RUST</span> <span style='color:#c7b280;font-size:12px'>◆</span></div>";
+      "Settings</div>";
   struct Sec { const char* id; const char* ar; const char* en; };
   static const Sec kSecs[] = {
       {"appearance", "المظهر", "Appearance"}, {"search", "محرك البحث", "Search"},
@@ -423,7 +423,7 @@ static std::string SettingsHtml() {
        L("المزامنة", "Sync") + "</a>"
        "<a href=\"onyx://accessibility\">" + nav_icon("accessibility") +
        L("إمكانية الوصول", "Accessibility") + "</a>";
-  h += "</nav><main><h1><span class=gold>◆</span> " + L("الإعدادات", "Settings") + "</h1>"
+  h += "</nav><main><h1>" + L("الإعدادات", "Settings") + "</h1>"
        "<div class=searchwrap><svg width=18 height=18 viewBox='0 0 24 24' fill=none "
        "stroke=currentColor stroke-width=2><path d='M10.5 4.3a6.2 6.2 0 1 0 .001 0'/>"
        "<path d='M15.2 15.2 20 20'/></svg>"
@@ -588,6 +588,9 @@ static std::string SettingsHtml() {
   row(L("الاعتمادية والذاكرة", "Reliability & memory"), "",
       "<a class=choice href=\"onyx://reliability\">" + L("فتح", "Open") + "</a>");
   h += "<h2 id=sec-languages>" + L("اللغات", "Languages") + "</h2>";
+  row(L("اللغات المفضلة", "Preferred languages"), L("ترتيب لغات المحتوى", "Content language order"), ChoiceLinks("language", {{"ar", "العربية"}, {"en", "English"}}, g_profile.lang));
+  row(L("التدقيق الإملائي", "Spell check"), "", ToggleLink("spellcheck", true));
+  row(L("Brave Translate", "Brave Translate"), L("عرض ترجمة الصفحات", "Offer to translate pages"), ToggleLink("translate_offer", true));
   row(L("لغة الواجهة", "Interface language"),
       L("العربية باتجاه RTL", "Arabic is RTL"),
       ChoiceLinks("language", {{"ar", "العربية"}, {"en", "English"}}, g_profile.lang));
