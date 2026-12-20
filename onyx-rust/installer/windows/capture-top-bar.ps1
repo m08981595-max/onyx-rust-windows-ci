@@ -23,7 +23,7 @@ param(
     [Parameter(Mandatory = $true)][string]$OutputDir,
     [int]$WaitSeconds = 30,
     [int]$SettleSeconds = 5,
-    [int]$TopCropHeight = 170,
+    [int]$TopCropHeight = 84,
     [string]$BrowserArgs = '',
     [switch]$AllowSmallWindow
 )
