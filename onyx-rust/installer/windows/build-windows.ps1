@@ -1,26 +1,21 @@
-# ONYX RUST - Windows installer package build (CI / Windows gate).
+# ONYX RUST - build the real single-file per-user installer (TEAM29).
 #
-# Builds the installer binary (setup.exe, currently plan-only dry-run:
-# --execute is refused in src/main.rs) with cargo and packages it with a
-# REAL, caller-supplied browser binary (onyx-rust.exe), the approved
-# icon, and the install/uninstall scripts into a staging folder + zip
-# with a SHA-256 payload-manifest.json.
+# Builds the installer binary with cargo (approved icon + version info
+# + asInvoker manifest embedded by build.rs), stages the payload
+# (onyx-rust.exe + approved icon + onyx-rust-win-host.exe if present),
+# and packs it into ONE file OnyxRustSetup.exe via the installer's own
+# --make-installer mode (hash-verified overlay; see src/lib.rs).
+# Output: staging folder + zip + payload-manifest.json + SHA256SUMS.txt.
 #
 # Hard refusals (explicit failure, nothing produced):
-#   - no onyx-rust.exe in -BrowserBuildDir, empty file, or not a PE
-#     image (missing MZ header): no real browser binary, no package.
+#   - no onyx-rust.exe in -BrowserBuildDir, empty, or not a PE (no MZ).
 #   - version is not four numeric components.
-#   - approved icon missing or its SHA-256 differs from the pinned hash.
+#   - approved icon missing or SHA-256 differs from the pinned hash.
+#   - built OnyxRustSetup.exe fails its own --self-test / --inspect.
 #
-# -WhatIf validates every input and prints the plan without building
-# or writing anything, so CI can check the script safely.
-#
-# This script never installs anything, never touches Brave, never
-# publishes, and does not sign: the package is a test artifact until
-# the browser is complete/proven/reviewed and delivery is approved
-# (SPEC-AR.md clauses 24-26). Version-resource/icon embedding into
-# setup.exe (version.rc.template / onyx-rust-setup.manifest) is not
-# wired yet; the icon ships beside the binaries.
+# -WhatIf validates inputs and prints the plan, writing nothing.
+# This script never installs, never touches Brave/Chrome, never
+# publishes, and does not sign (signed=false in the manifest).
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $true)][string]$BrowserBuildDir,
@@ -54,23 +49,19 @@ if ($Version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
 }
 $browserExe = Join-Path $BrowserBuildDir 'onyx-rust.exe'
 if (-not (Test-Path -LiteralPath $browserExe -PathType Leaf)) {
-    throw "REFUSED: browser executable not found: $browserExe (no real browser binary, no installer package)"
+    throw "REFUSED: browser executable not found: $browserExe (no real browser binary, no installer)"
 }
 Assert-PeFile $browserExe 'browser executable'
+$winHostExe = Join-Path $BrowserBuildDir 'onyx-rust-win-host.exe'
+$hasWinHost = Test-Path -LiteralPath $winHostExe -PathType Leaf
+if ($hasWinHost) { Assert-PeFile $winHostExe 'win-host executable' }
 
 $installerDir = Split-Path -Parent $PSScriptRoot
 if (-not (Test-Path -LiteralPath (Join-Path $installerDir 'Cargo.toml') -PathType Leaf)) {
     throw "REFUSED: installer Cargo.toml not found next to windows/: $installerDir"
 }
-foreach ($script in @('install-onyx-rust.ps1', 'uninstall-onyx-rust.ps1')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $script) -PathType Leaf)) {
-        throw "REFUSED: required script missing: $script"
-    }
-}
 
-# Approved icon: hash-pinned, shipped as-is, never modified. The copy in
-# windows/ makes the installer dir self-contained for CI; the assets/
-# copy (when the full repo is present) must match the same hash.
+# Approved icon: hash-pinned, shipped as-is, never modified.
 $expectedIconHash = '83d438a861c0f85a8c638c5a458a82a6a285f0ecd94d81e0a277e165166a2751'
 $icon = Join-Path $PSScriptRoot 'onyx-rust-icon.ico'
 if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) {
@@ -91,13 +82,14 @@ if (Test-Path -LiteralPath $assetsIcon -PathType Leaf) {
 $packageName = "OnyxRust-$Version-$Channel"
 $staging = Join-Path $OutputDir $packageName
 $zipPath = "$staging.zip"
+$setupName = 'OnyxRustSetup.exe'
 
-if (-not $PSCmdlet.ShouldProcess($staging, "Build setup.exe and package ONYX RUST $Version ($Channel)")) {
-    Write-Host "WhatIf: inputs valid (browser exe, version, icon hash). Would build setup.exe with cargo and package to $staging and $zipPath. Nothing written."
+if (-not $PSCmdlet.ShouldProcess($staging, "Build $setupName (per-user installer) for ONYX RUST $Version ($Channel)")) {
+    Write-Host "WhatIf: inputs valid (browser exe, version, icon hash, win-host present=$hasWinHost). Would build the installer with cargo and pack $setupName into $staging and $zipPath. Nothing written."
     return
 }
 
-# ---- Build the installer binary. ----
+# ---- Build the installer binary (icon/version/manifest embedded). ----
 $cargo = Get-Command cargo -ErrorAction SilentlyContinue
 if (-not $cargo) {
     throw 'REFUSED: cargo not found on PATH; install Rust (stable, MSVC toolchain) on the runner first.'
@@ -108,19 +100,17 @@ if ($LASTEXITCODE -ne 0) {
 }
 $targetDir = $env:CARGO_TARGET_DIR
 if (-not $targetDir) { $targetDir = Join-Path $installerDir 'target' }
-$builtSetup = Join-Path $targetDir 'release\onyx-rust-installer.exe'
-if (-not (Test-Path -LiteralPath $builtSetup -PathType Leaf)) {
-    throw "REFUSED: cargo succeeded but installer binary not found: $builtSetup"
+$builtInstaller = Join-Path $targetDir 'release\onyx-rust-installer.exe'
+if (-not (Test-Path -LiteralPath $builtInstaller -PathType Leaf)) {
+    throw "REFUSED: cargo succeeded but installer binary not found: $builtInstaller"
 }
-Assert-PeFile $builtSetup 'built installer binary'
+Assert-PeFile $builtInstaller 'built installer binary'
 
-# ---- Stage the package. ----
+# ---- Stage output (guarded overwrite of our own folder only). ----
 if ((Test-Path -LiteralPath $staging) -or (Test-Path -LiteralPath $zipPath)) {
     if (-not $Force) {
         throw "REFUSED: output already exists (use -Force to overwrite): $staging"
     }
-    # Guard the recursive delete: only our own named staging folder
-    # directly under the requested output directory.
     $outputFull = [System.IO.Path]::GetFullPath($OutputDir)
     $stagingFull = [System.IO.Path]::GetFullPath($staging)
     if ((Split-Path -Parent $stagingFull) -ne $outputFull -or
@@ -131,16 +121,27 @@ if ((Test-Path -LiteralPath $staging) -or (Test-Path -LiteralPath $zipPath)) {
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 }
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
+$payloadDir = Join-Path $staging 'payload'
+New-Item -ItemType Directory -Force -Path $payloadDir | Out-Null
+Copy-Item -LiteralPath $browserExe -Destination (Join-Path $payloadDir 'onyx-rust.exe')
+Copy-Item -LiteralPath $icon -Destination (Join-Path $payloadDir 'onyx-rust-icon.ico')
+if ($hasWinHost) {
+    Copy-Item -LiteralPath $winHostExe -Destination (Join-Path $payloadDir 'onyx-rust-win-host.exe')
+}
 
-Copy-Item -LiteralPath $browserExe -Destination (Join-Path $staging 'onyx-rust.exe')
-Copy-Item -LiteralPath $builtSetup -Destination (Join-Path $staging 'setup.exe')
-Copy-Item -LiteralPath $icon -Destination (Join-Path $staging 'onyx-rust-icon.ico')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-onyx-rust.ps1') -Destination $staging
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'uninstall-onyx-rust.ps1') -Destination $staging
+# ---- Pack the single-file installer and prove it. ----
+$setupPath = Join-Path $staging $setupName
+& $builtInstaller --make-installer $payloadDir $setupPath --version $Version --channel $Channel
+if ($LASTEXITCODE -ne 0) { throw "--make-installer failed with exit code $LASTEXITCODE" }
+& $setupPath --self-test
+if ($LASTEXITCODE -ne 0) { throw "built $setupName failed --self-test" }
+& $setupPath --inspect | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "built $setupName failed --inspect" }
+Remove-Item -LiteralPath $payloadDir -Recurse -Force
 
+# ---- Manifest + hashes + zip. ----
 $files = @()
-foreach ($name in @('onyx-rust.exe', 'setup.exe', 'onyx-rust-icon.ico',
-                    'install-onyx-rust.ps1', 'uninstall-onyx-rust.ps1')) {
+foreach ($name in @($setupName)) {
     $path = Join-Path $staging $name
     $files += [ordered]@{
         name   = $name
@@ -149,34 +150,43 @@ foreach ($name in @('onyx-rust.exe', 'setup.exe', 'onyx-rust-icon.ico',
     }
 }
 $manifest = [ordered]@{
-    product       = 'ONYX RUST'
-    version       = $Version
-    channel       = $Channel
-    createdUtc    = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    signed        = $false
-    setupExeMode  = 'plan-only-dry-run (--execute refused until the Windows gate)'
-    deliveryGate  = 'Test package only. No install/publish/delivery until the browser is complete, proven and reviewed (SPEC clauses 24-26).'
-    icon          = [ordered]@{ path = 'onyx-rust-icon.ico'; sha256 = $iconHash }
-    files         = $files
-    manifestNote  = 'payload-manifest.json itself is not listed in files.'
+    product      = 'ONYX RUST'
+    version      = $Version
+    channel      = $Channel
+    createdUtc   = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    signed       = $false
+    scope        = 'per-user (no admin/UAC; system-level not implemented)'
+    setupExeMode = 'real single-file installer, embedded hash-verified payload'
+    payloadFiles = @('onyx-rust.exe', 'onyx-rust-icon.ico') + $(if ($hasWinHost) { @('onyx-rust-win-host.exe') } else { @() })
+    icon         = [ordered]@{ path = 'onyx-rust-icon.ico (embedded in payload and setup resources)'; sha256 = $iconHash }
+    files        = $files
+    manifestNote = 'payload-manifest.json and SHA256SUMS.txt are not listed in files.'
 }
 $manifestJson = $manifest | ConvertTo-Json -Depth 5
 [System.IO.File]::WriteAllText(
     (Join-Path $staging 'payload-manifest.json'),
     $manifestJson,
     (New-Object System.Text.UTF8Encoding($false)))
+$sums = foreach ($entry in $files) { "$($entry.sha256)  $($entry.name)  $($entry.size) bytes" }
+[System.IO.File]::WriteAllText(
+    (Join-Path $staging 'SHA256SUMS.txt'),
+    ($sums -join "`n") + "`n",
+    (New-Object System.Text.UTF8Encoding($false)))
 
 Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zipPath
 $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower()
 
-Write-Host 'ONYX RUST test package built (not signed, not installed, not published):'
-Write-Host "  staging : $staging"
-Write-Host "  zip     : $zipPath"
+Write-Host 'ONYX RUST per-user installer built (not signed, not installed, not published):'
+Write-Host "  setup  : $setupPath"
+Write-Host "  staging: $staging"
+Write-Host "  zip    : $zipPath"
 Write-Host "  zip sha256: $zipHash"
 [pscustomobject]@{
     StagingDir = $staging
+    SetupPath  = $setupPath
     ZipPath    = $zipPath
     ZipSha256  = $zipHash
     Version    = $Version
     Channel    = $Channel
+    HasWinHost = $hasWinHost
 }

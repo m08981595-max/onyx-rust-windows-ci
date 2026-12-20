@@ -1,37 +1,43 @@
-# ONYX RUST installer - Windows CI checks (safe: installs nothing).
+# ONYX RUST installer - Windows CI checks (TEAM29).
 #
-# Run on a Windows runner (pwsh or Windows PowerShell 5.1), from anywhere:
 #   pwsh -NoProfile -File installer/windows/test-windows.ps1
 #   pwsh -NoProfile -File installer/windows/test-windows.ps1 -PackageSmoke
+#   pwsh -NoProfile -File installer/windows/test-windows.ps1 -PackageSmoke -RealInstall -BrowserBuildDir target\release
 #
-# Default checks, none of which install or modify the machine:
-#   1. Parse every .ps1 in this folder (syntax only).
-#   2. cargo test for the pure-logic installer crate (-j 2 --offline).
-#   3. cargo build --release; setup binary prints the dry-run plan,
-#      refuses --execute (exit 2), refuses unknown args (exit 2).
-#   4. build-windows.ps1 refuses an empty/missing browser binary and a
-#      bad version, explicitly, producing nothing.
-#   5. build-windows.ps1 -WhatIf with a real PE present validates and
-#      writes nothing. The PE used here is the just-built installer
-#      binary copied as onyx-rust.exe PLACEHOLDER for WhatIf/parse
-#      checks only - it is not the browser and proves nothing about it.
-#   6. install-onyx-rust.ps1 -WhatIf and uninstall-onyx-rust.ps1 -WhatIf
-#      leave %LOCALAPPDATA%\ONYXRust exactly as found.
+# Default checks install nothing:
+#   1. Parse every .ps1 in this folder.
+#   2. cargo test + release build of the installer crate.
+#   3. Plain binary: --dry-run prints the plan; --execute/--self-test
+#      refuse explicitly (no payload embedded); unknown/system-level
+#      args refused.
+#   4. build-windows.ps1 refuses missing/fake browser binary and bad
+#      version; -WhatIf validates and writes nothing.
+#   5. install/uninstall script -WhatIf changes nothing.
 #
-# -PackageSmoke additionally runs build-windows.ps1 for real into a
-# temp folder with the placeholder PE, verifying the staging folder,
-# zip, and payload-manifest.json hashes. That proves packaging logic
-# only; the result is NOT a browser installer and must not be shipped.
-# Pass -BrowserBuildDir <dir containing a real onyx-rust.exe> to run
-# the WhatIf/package steps against the real browser binary instead.
+# -PackageSmoke additionally builds the real single-file installer
+# OnyxRustSetup.exe into a temp folder and verifies staging/zip/
+# manifest/hashes, --self-test/--inspect, embedded icon and version
+# info. Without -BrowserBuildDir the built installer binary itself is
+# the placeholder PE for onyx-rust.exe: packaging mechanics only, NOT
+# a browser, and the output says so.
+#
+# -RealInstall additionally installs for real on this machine
+# (per-user, --silent), verifies files/shortcuts/icon/registry, runs
+# the installed browser --version and win-host --self-test (real
+# browser only), then uninstalls and verifies clean removal, user
+# data preservation, and that Brave/Chrome sentinel paths are
+# untouched; finally reinstalls and uninstalls with --delete-profile.
+# Refuses to run if ONYX RUST is already installed here.
 [CmdletBinding()]
 param(
     [switch]$PackageSmoke,
+    [switch]$RealInstall,
     [string]$BrowserBuildDir
 )
 $ErrorActionPreference = 'Stop'
 $installerDir = Split-Path -Parent $PSScriptRoot
 $script:failures = 0
+$testVersion = '0.1.0.0'
 
 function Step([string]$Name, [scriptblock]$Body) {
     Write-Host "== $Name"
@@ -55,11 +61,26 @@ function Invoke-ExpectThrow([scriptblock]$Body, [string]$Pattern, [string]$What)
     }
     Assert $threw "$What should have thrown but succeeded"
 }
+function Invoke-Native([string]$Exe, [string[]]$Arguments) {
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out = & $Exe @Arguments 2>&1 | Out-String
+        return [pscustomobject]@{ Output = $out; ExitCode = $LASTEXITCODE }
+    } finally { $ErrorActionPreference = $prev }
+}
+function Wait-Gone([string]$Path, [int]$Seconds) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ((Test-Path -LiteralPath $Path) -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+    }
+    return -not (Test-Path -LiteralPath $Path)
+}
 
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("onyx-installer-ci-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
-$onyxRoot = Join-Path $env:LOCALAPPDATA 'ONYXRust'
+$onyxRoot = Join-Path $env:LOCALAPPDATA 'ONYX\ONYX-RUST'
 $onyxRootExistedBefore = Test-Path -LiteralPath $onyxRoot
+$script:realInstallDone = $false
 
 try {
     Step 'parse all PowerShell scripts' {
@@ -77,7 +98,7 @@ try {
     }
     $manifestPath = Join-Path $installerDir 'Cargo.toml'
 
-    Step 'cargo test (pure logic, offline)' {
+    Step 'cargo test (installer crate, offline)' {
         & cargo test -j 2 --offline --manifest-path $manifestPath
         Assert ($LASTEXITCODE -eq 0) "cargo test exit code $LASTEXITCODE"
     }
@@ -93,44 +114,43 @@ try {
     }
     $setupExe = $script:setupExe
 
-    Step 'setup binary: dry-run plan, --execute refused, unknown arg refused' {
+    Step 'plain binary: dry-run ok, execute/self-test/system-level refused' {
         Assert ($null -ne $setupExe) 'setup binary not built (previous step failed)'
-        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try {
-            $out = & $setupExe 2>&1 | Out-String; $code = $LASTEXITCODE
-            Assert ($code -eq 0) "dry-run exit code $code"
-            Assert ($out -match 'dry-run, nothing installed') 'dry-run banner missing'
-            $out = & $setupExe --execute 2>&1 | Out-String; $code = $LASTEXITCODE
-            Assert ($code -eq 2) "--execute exit code $code, expected 2"
-            Assert ($out -match 'REFUSED') '--execute refusal message missing'
-            $out = & $setupExe --bogus 2>&1 | Out-String; $code = $LASTEXITCODE
-            Assert ($code -eq 2) "unknown-arg exit code $code, expected 2"
-        } finally { $ErrorActionPreference = $prev }
+        $r = Invoke-Native $setupExe @('--dry-run')
+        Assert ($r.ExitCode -eq 0) "--dry-run exit code $($r.ExitCode)"
+        Assert ($r.Output -match 'per-user') 'dry-run plan must state per-user'
+        $r = Invoke-Native $setupExe @('--execute')
+        Assert ($r.ExitCode -eq 2) "--execute without payload exit code $($r.ExitCode), expected 2"
+        Assert ($r.Output -match 'no payload embedded') '--execute refusal must name the missing payload'
+        $r = Invoke-Native $setupExe @('--self-test')
+        Assert ($r.ExitCode -eq 2) "--self-test without payload exit code $($r.ExitCode), expected 2"
+        Assert ($r.Output -match 'SELF-TEST FAIL') '--self-test failure must be explicit'
+        $r = Invoke-Native $setupExe @('--system-level', '--silent')
+        Assert ($r.ExitCode -eq 2) "--system-level exit code $($r.ExitCode), expected 2"
+        $r = Invoke-Native $setupExe @('--bogus')
+        Assert ($r.ExitCode -eq 2) "unknown-arg exit code $($r.ExitCode), expected 2"
     }
 
     $buildScript = Join-Path $PSScriptRoot 'build-windows.ps1'
-    Step 'build-windows refuses missing browser binary and bad version' {
+    Step 'build-windows refuses missing/fake browser binary and bad version' {
         $emptyDir = Join-Path $tempRoot 'empty-browser'
         New-Item -ItemType Directory -Force -Path $emptyDir | Out-Null
         $outDir = Join-Path $tempRoot 'out-refused'
         Invoke-ExpectThrow {
-            & $buildScript -BrowserBuildDir $emptyDir -Version '0.1.0.0' -OutputDir $outDir
+            & $buildScript -BrowserBuildDir $emptyDir -Version $testVersion -OutputDir $outDir
         } 'REFUSED: browser executable not found' 'build without browser binary'
         Assert (-not (Test-Path -LiteralPath $outDir)) 'refused build still created output'
         Invoke-ExpectThrow {
             & $buildScript -BrowserBuildDir $emptyDir -Version '1.2' -OutputDir $outDir
         } 'REFUSED: Version' 'build with bad version'
-        # A text file renamed .exe is not a real binary.
         $fakeDir = Join-Path $tempRoot 'fake-browser'
         New-Item -ItemType Directory -Force -Path $fakeDir | Out-Null
         Set-Content -LiteralPath (Join-Path $fakeDir 'onyx-rust.exe') -Value 'not a pe'
         Invoke-ExpectThrow {
-            & $buildScript -BrowserBuildDir $fakeDir -Version '0.1.0.0' -OutputDir $outDir
+            & $buildScript -BrowserBuildDir $fakeDir -Version $testVersion -OutputDir $outDir
         } 'not a Windows PE' 'build with fake browser binary'
     }
 
-    # Browser dir for WhatIf/package steps: real one if supplied, else
-    # the built installer binary as a clearly-labelled placeholder PE.
     $browserDir = $BrowserBuildDir
     $usingPlaceholder = $false
     if (-not $browserDir) {
@@ -139,25 +159,25 @@ try {
         New-Item -ItemType Directory -Force -Path $browserDir | Out-Null
         Copy-Item -LiteralPath $setupExe -Destination (Join-Path $browserDir 'onyx-rust.exe')
         $usingPlaceholder = $true
-        Write-Host 'NOTE: using built installer binary as placeholder PE for WhatIf/package checks only (not the browser).'
+        Write-Host 'NOTE: using built installer binary as placeholder PE (packaging/install mechanics only, not the browser).'
     }
     $browserExe = Join-Path $browserDir 'onyx-rust.exe'
 
     Step 'build-windows -WhatIf validates and writes nothing' {
         $outDir = Join-Path $tempRoot 'out-whatif'
-        & $buildScript -BrowserBuildDir $browserDir -Version '0.1.0.0' -OutputDir $outDir -WhatIf | Out-Null
+        & $buildScript -BrowserBuildDir $browserDir -Version $testVersion -OutputDir $outDir -WhatIf | Out-Null
         Assert (-not (Test-Path -LiteralPath $outDir)) 'WhatIf build created output'
     }
 
-    Step 'install/uninstall -WhatIf change nothing' {
+    Step 'install/uninstall scripts -WhatIf change nothing' {
         & (Join-Path $PSScriptRoot 'install-onyx-rust.ps1') `
-            -ExePath $browserExe -Version '0.1.0.0' -WhatIf | Out-Null
+            -ExePath $browserExe -Version $testVersion -WhatIf | Out-Null
         & (Join-Path $PSScriptRoot 'uninstall-onyx-rust.ps1') -WhatIf | Out-Null
         Assert ((Test-Path -LiteralPath $onyxRoot) -eq $onyxRootExistedBefore) `
-            'WhatIf install/uninstall changed %LOCALAPPDATA%\ONYXRust existence'
+            'WhatIf install/uninstall changed ONYX RUST root existence'
         Invoke-ExpectThrow {
             & (Join-Path $PSScriptRoot 'install-onyx-rust.ps1') `
-                -ExePath (Join-Path $tempRoot 'nope.exe') -Version '0.1.0.0' -WhatIf
+                -ExePath (Join-Path $tempRoot 'nope.exe') -Version $testVersion -WhatIf
         } '.' 'install -WhatIf with missing exe'
         Invoke-ExpectThrow {
             & (Join-Path $PSScriptRoot 'install-onyx-rust.ps1') `
@@ -165,28 +185,200 @@ try {
         } '.' 'install -WhatIf with traversal version'
     }
 
-    if ($PackageSmoke) {
-        Step 'package smoke: staging + zip + manifest hashes' {
+    $builtSetup = $null
+    if ($PackageSmoke -or $RealInstall) {
+        Step 'package: single-file OnyxRustSetup.exe + zip + manifest + icon' {
             if ($usingPlaceholder) {
-                Write-Host 'WARNING: placeholder PE package - proves packaging logic only, NOT a browser installer. Do not ship.'
+                Write-Host 'WARNING: placeholder PE package - proves packaging only, NOT a browser installer. Do not ship.'
             }
             $outDir = Join-Path $tempRoot 'out-package'
-            $result = & $buildScript -BrowserBuildDir $browserDir -Version '0.1.0.0' -OutputDir $outDir
-            $staging = Join-Path $outDir 'OnyxRust-0.1.0.0-stable'
-            Assert (Test-Path -LiteralPath (Join-Path $staging 'setup.exe') -PathType Leaf) 'staging setup.exe missing'
-            Assert (Test-Path -LiteralPath (Join-Path $staging 'onyx-rust.exe') -PathType Leaf) 'staging browser exe missing'
+            $result = & $buildScript -BrowserBuildDir $browserDir -Version $testVersion -OutputDir $outDir
+            $staging = Join-Path $outDir "OnyxRust-$testVersion-stable"
+            $script:builtSetup = Join-Path $staging 'OnyxRustSetup.exe'
+            Assert (Test-Path -LiteralPath $script:builtSetup -PathType Leaf) 'staging OnyxRustSetup.exe missing'
             Assert (Test-Path -LiteralPath "$staging.zip" -PathType Leaf) 'package zip missing'
             $manifest = Get-Content -LiteralPath (Join-Path $staging 'payload-manifest.json') -Raw | ConvertFrom-Json
-            Assert ($manifest.version -eq '0.1.0.0') 'manifest version mismatch'
+            Assert ($manifest.version -eq $testVersion) 'manifest version mismatch'
             Assert ($manifest.signed -eq $false) 'manifest must state signed=false'
+            Assert ($manifest.scope -match 'per-user') 'manifest must state per-user scope'
             foreach ($entry in $manifest.files) {
                 $actual = (Get-FileHash -LiteralPath (Join-Path $staging $entry.name) -Algorithm SHA256).Hash.ToLower()
                 Assert ($actual -eq $entry.sha256) "manifest hash mismatch for $($entry.name)"
             }
             Assert ($result.ZipSha256 -match '^[0-9a-f]{64}$') 'zip sha256 not reported'
+            $r = Invoke-Native $script:builtSetup @('--self-test')
+            Assert ($r.ExitCode -eq 0) "OnyxRustSetup --self-test exit $($r.ExitCode): $($r.Output)"
+            Assert ($r.Output -match 'SELF-TEST PASS') 'self-test PASS line missing'
+            $r = Invoke-Native $script:builtSetup @('--inspect')
+            Assert ($r.ExitCode -eq 0) "OnyxRustSetup --inspect exit $($r.ExitCode)"
+            Assert ($r.Output -match 'onyx-rust\.exe') 'inspect must list the browser exe'
+            # Embedded approved icon + version info in the setup file.
+            Add-Type -AssemblyName System.Drawing
+            $assoc = [System.Drawing.Icon]::ExtractAssociatedIcon($script:builtSetup)
+            Assert ($null -ne $assoc) 'OnyxRustSetup.exe has no embedded icon'
+            $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($script:builtSetup)
+            Assert ($vi.ProductName -eq 'ONYX RUST') "version info ProductName is '$($vi.ProductName)'"
+            Write-Host "  setup icon $($assoc.Width)x$($assoc.Height), ProductName=$($vi.ProductName), FileVersion=$($vi.FileVersion)"
+        }
+        $builtSetup = $script:builtSetup
+    }
+
+    if ($RealInstall) {
+        Step 'real install + run + clean uninstall (per-user, sentinels)' {
+            Assert ($null -ne $builtSetup) 'package step did not produce OnyxRustSetup.exe'
+            $appDir = Join-Path $onyxRoot 'Application'
+            Assert (-not (Test-Path -LiteralPath $appDir)) `
+                "ONYX RUST already installed at $appDir; refusing to clobber it in a test"
+
+            # Foreign-browser sentinels: create only if absent, never
+            # write into a real Brave/Chrome profile.
+            $sentinels = @()
+            foreach ($rel in @('BraveSoftware\Brave-Browser\Application', 'Google\Chrome\Application')) {
+                $dir = Join-Path $env:LOCALAPPDATA $rel
+                $created = $false
+                $file = Join-Path $dir 'onyx-installer-sentinel.txt'
+                if (-not (Test-Path -LiteralPath $dir)) {
+                    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                    Set-Content -LiteralPath $file -Value 'do not touch'
+                    $created = $true
+                }
+                $sentinels += [pscustomobject]@{ Dir = $dir; File = $file; Created = $created }
+            }
+            # Pre-existing user data must survive install + uninstall.
+            $userData = Join-Path $onyxRoot 'User Data'
+            New-Item -ItemType Directory -Force -Path $userData | Out-Null
+            $dataSentinel = Join-Path $userData 'onyx-installer-sentinel.txt'
+            Set-Content -LiteralPath $dataSentinel -Value 'keep me'
+
+            try {
+                $r = Invoke-Native $builtSetup @('--silent')
+                Assert ($r.ExitCode -eq 0) "install exit $($r.ExitCode): $($r.Output)"
+                $script:realInstallDone = $true
+                Write-Host $r.Output
+
+                $installedExe = Join-Path $appDir 'onyx-rust.exe'
+                Assert (Test-Path -LiteralPath $installedExe -PathType Leaf) 'installed onyx-rust.exe missing'
+                $srcHash = (Get-FileHash -LiteralPath $browserExe -Algorithm SHA256).Hash
+                $dstHash = (Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash
+                Assert ($srcHash -eq $dstHash) 'installed browser exe differs from payload'
+                $installedIcon = Join-Path $appDir 'onyx-rust-icon.ico'
+                Assert ((Get-FileHash -LiteralPath $installedIcon -Algorithm SHA256).Hash.ToLower() -eq `
+                    '83d438a861c0f85a8c638c5a458a82a6a285f0ecd94d81e0a277e165166a2751') 'installed icon is not the approved icon'
+                $installedSetup = Join-Path $appDir "$testVersion\setup.exe"
+                Assert (Test-Path -LiteralPath $installedSetup -PathType Leaf) 'installed setup.exe missing'
+                Assert (Test-Path -LiteralPath (Join-Path $appDir "$testVersion\payload-manifest.json")) 'installed payload-manifest.json missing'
+                Assert (Test-Path -LiteralPath $dataSentinel) 'installer touched pre-existing User Data'
+
+                # Shortcuts: exist, target the installed exe, approved icon.
+                $desktop = [Environment]::GetFolderPath('Desktop')
+                $links = @(
+                    (Join-Path $desktop 'ONYX RUST.lnk'),
+                    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ONYX RUST.lnk'))
+                $shell = New-Object -ComObject WScript.Shell
+                foreach ($linkPath in $links) {
+                    Assert (Test-Path -LiteralPath $linkPath -PathType Leaf) "shortcut missing: $linkPath"
+                    $lnk = $shell.CreateShortcut($linkPath)
+                    Assert ($lnk.TargetPath -eq $installedExe) "shortcut target '$($lnk.TargetPath)' != '$installedExe'"
+                    Assert ($lnk.IconLocation -like "$installedIcon*") "shortcut icon '$($lnk.IconLocation)' is not the approved icon"
+                }
+
+                # Registry uninstall entry.
+                $unKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ONYX RUST'
+                Assert (Test-Path $unKey) 'uninstall registry entry missing'
+                $props = Get-ItemProperty $unKey
+                Assert ($props.DisplayName -eq 'ONYX RUST') 'DisplayName mismatch'
+                Assert ($props.DisplayVersion -eq $testVersion) 'DisplayVersion mismatch'
+                Assert ($props.UninstallString -like "*$installedSetup*--uninstall*") 'UninstallString mismatch'
+                Assert ($props.QuietUninstallString -like '*--silent*') 'QuietUninstallString mismatch'
+
+                if (-not $usingPlaceholder) {
+                    $r = Invoke-Native $installedExe @('--version')
+                    Assert ($r.ExitCode -eq 0) "installed browser --version exit $($r.ExitCode): $($r.Output)"
+                    Assert ($r.Output -match 'ONYX RUST') "installed browser --version output: $($r.Output)"
+                    Write-Host "  installed browser: $($r.Output.Trim())"
+                    # GUI launch attempt: recorded, not gated (headless
+                    # runner GPU/display can legitimately refuse).
+                    $proc = Start-Process -FilePath $installedExe -PassThru
+                    Start-Sleep -Seconds 5
+                    if (-not $proc.HasExited) {
+                        Write-Host '  GUI launch: process alive after 5s, killing its tree'
+                        & taskkill /PID $proc.Id /T /F | Out-Null
+                        Start-Sleep -Seconds 2
+                    } else {
+                        Write-Host "  GUI launch: exited early with code $($proc.ExitCode) (recorded, not gated)"
+                    }
+                } else {
+                    Write-Host '  NOTE: placeholder browser, --version/GUI launch skipped (not the browser).'
+                }
+
+                $installedWinHost = Join-Path $appDir 'onyx-rust-win-host.exe'
+                if (Test-Path -LiteralPath $installedWinHost -PathType Leaf) {
+                    $r = Invoke-Native $installedWinHost @('--self-test')
+                    Write-Host $r.Output
+                    Assert ($r.ExitCode -eq 0) "installed win-host --self-test exit $($r.ExitCode)"
+                } else {
+                    Write-Host '  NOTE: win-host not in payload, installed self-test skipped.'
+                }
+
+                # No installed-browser process may lock files now.
+                Get-Process -Name 'onyx-rust' -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Path -eq $installedExe } |
+                    ForEach-Object { & taskkill /PID $_.Id /T /F | Out-Null }
+                Start-Sleep -Seconds 1
+
+                # Uninstall preserving user data.
+                $r = Invoke-Native $installedSetup @('--uninstall', '--silent')
+                Assert ($r.ExitCode -eq 0) "uninstall exit $($r.ExitCode): $($r.Output)"
+                Assert (Wait-Gone $appDir 60) 'Application still present 60s after uninstall'
+                foreach ($linkPath in $links) {
+                    Assert (-not (Test-Path -LiteralPath $linkPath)) "shortcut survived uninstall: $linkPath"
+                }
+                Assert (-not (Test-Path $unKey)) 'registry entry survived uninstall'
+                Assert (Test-Path -LiteralPath $dataSentinel) 'uninstall deleted preserved User Data'
+                foreach ($s in $sentinels) {
+                    Assert (Test-Path -LiteralPath $s.Dir) "foreign browser dir vanished: $($s.Dir)"
+                    if ($s.Created) {
+                        Assert ((Get-Content -LiteralPath $s.File -Raw) -match 'do not touch') "foreign sentinel modified: $($s.File)"
+                    }
+                }
+
+                # Reinstall, then uninstall deleting the profile.
+                $r = Invoke-Native $builtSetup @('--silent')
+                Assert ($r.ExitCode -eq 0) "reinstall exit $($r.ExitCode): $($r.Output)"
+                Assert (Test-Path -LiteralPath $installedExe) 'reinstall did not restore the browser exe'
+                $r = Invoke-Native $installedSetup @('--uninstall', '--silent', '--delete-profile')
+                Assert ($r.ExitCode -eq 0) "delete-profile uninstall exit $($r.ExitCode): $($r.Output)"
+                Assert (Wait-Gone $onyxRoot 60) 'ONYX RUST root still present 60s after --delete-profile uninstall'
+                $script:realInstallDone = $false
+                foreach ($s in $sentinels) {
+                    Assert (Test-Path -LiteralPath $s.Dir) "foreign browser dir vanished: $($s.Dir)"
+                }
+            } finally {
+                foreach ($s in $sentinels) {
+                    if ($s.Created -and (Test-Path -LiteralPath $s.File)) {
+                        Remove-Item -LiteralPath $s.File -Force -ErrorAction SilentlyContinue
+                        # Remove only the empty dirs we created, leaf-up.
+                        $d = $s.Dir
+                        while ($d -and $d.StartsWith($env:LOCALAPPDATA) -and
+                               -not (Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue)) {
+                            Remove-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue
+                            $d = Split-Path -Parent $d
+                        }
+                    }
+                }
+            }
         }
     }
 } finally {
+    if ($script:realInstallDone) {
+        # Best-effort cleanup so a failed test does not leave an install.
+        $installedSetup = Join-Path $onyxRoot "Application\$testVersion\setup.exe"
+        if (Test-Path -LiteralPath $installedSetup) {
+            Write-Host 'cleanup: uninstalling the test install (--delete-profile)'
+            & $installedSetup --uninstall --silent --delete-profile | Out-Host
+            [void](Wait-Gone $onyxRoot 60)
+        }
+    }
     if (Test-Path -LiteralPath $tempRoot) {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -196,5 +388,5 @@ if ($script:failures -gt 0) {
     Write-Host "FAILED: $script:failures step(s) failed."
     exit 1
 }
-Write-Host 'ALL CHECKS PASSED (nothing was installed).'
+Write-Host 'ALL CHECKS PASSED.'
 exit 0
