@@ -10,6 +10,15 @@
 //!   و`payload-manifest.json` ببصمات الحزمة.
 //! - اختصارا سطح مكتب وقائمة ابدأ بالأيقونة المعتمدة.
 //! - مدخل إلغاء تثبيت HKCU بهويتنا.
+//! - `Application\version.txt` و`Application\update-state.json`
+//!   (فيه `previous_version`)، وقبل الكتابة فوق تثبيت سابق نسخة
+//!   rollback في `Application\rollback\<previous_version>\`
+//!   (hardlinks حيث أمكن؛ الكتابة الجديدة ذرية temp+rename حتى لا
+//!   تفسدها). أي فشل أثناء التثبيت يستعيد الملفات السابقة ويرجع
+//!   بخطأ واضح. `--wait-for-onyx-exit` ينتظر خروج عمليات
+//!   `onyx-rust.exe` حتى 60 ثانية قبل الكتابة، و
+//!   `--launch-after-update` يفتح المتصفح بعد النجاح حتى مع
+//!   `--silent` (مسار التحديث الذاتي الذي يطلقه المضيف).
 //!
 //! ما لا يُنشأ ولا يُدّعى: تثبيت نظامي/UAC، مهام تحديث، خدمات،
 //! تسجيل متصفح افتراضي، DRM، نقل/استيراد بيانات من Brave/Chrome.
@@ -123,6 +132,101 @@ extern "system" {
     ) -> i32;
     fn RegDeleteKeyW(key: Hkey, sub_key: *const u16) -> i32;
     fn RegCloseKey(key: Hkey) -> i32;
+}
+
+// ---- تعداد العمليات لانتظار خروج المتصفح (--wait-for-onyx-exit) ----
+
+const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> *mut c_void;
+    fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+}
+
+/// هل توجد عملية متصفح `onyx-rust.exe` جارية (غير عمليتنا)؟
+/// الاسم وحده يكفي هنا: أي نسخة جارية تقفل ملفات Application
+/// التي سنستبدلها، من أي مسار كانت.
+fn onyx_browser_running() -> Result<bool, String> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot as isize == -1 {
+        return Err("CreateToolhelp32Snapshot failed".to_string());
+    }
+    let own_pid = std::process::id();
+    let mut entry = ProcessEntry32W {
+        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0; 260],
+    };
+    let mut running = false;
+    let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) };
+    while ok != 0 {
+        let len = entry
+            .sz_exe_file
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.sz_exe_file.len());
+        let name = String::from_utf16_lossy(&entry.sz_exe_file[..len]);
+        if entry.th32_process_id != own_pid && name.eq_ignore_ascii_case(BROWSER_EXE) {
+            running = true;
+            break;
+        }
+        ok = unsafe { Process32NextW(snapshot, &mut entry) };
+    }
+    unsafe { CloseHandle(snapshot) };
+    Ok(running)
+}
+
+/// `--wait-for-onyx-exit`: انتظار خروج المتصفح قبل أي كتابة.
+/// انتهاء المهلة والمتصفح ما زال يعمل = خطأ واضح قبل لمس أي
+/// ملف، لا كتابة فوق ملفات مقفلة ولا قتل قسري لعملية المستخدم.
+fn wait_for_onyx_exit() -> Result<(), String> {
+    let mut last_error: Option<String> = None;
+    let cleared = wait_until(
+        || match onyx_browser_running() {
+            Ok(running) => running,
+            Err(e) => {
+                last_error = Some(e);
+                true
+            }
+        },
+        std::time::Duration::from_secs(WAIT_FOR_ONYX_EXIT_SECS),
+        std::time::Duration::from_millis(250),
+    );
+    if cleared {
+        Ok(())
+    } else if let Some(e) = last_error {
+        Err(format!(
+            "could not check for running {BROWSER_EXE} processes: {e}; nothing was written"
+        ))
+    } else {
+        Err(format!(
+            "{BROWSER_EXE} is still running after {WAIT_FOR_ONYX_EXIT_SECS}s (--wait-for-onyx-exit); nothing was written, close ONYX RUST and retry"
+        ))
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -459,38 +563,95 @@ pub fn install(payload: &Payload, self_bytes: &[u8], args: &SetupArgs) -> Result
         &payload.version,
     );
     let app_dir = PathBuf::from(&paths.application_dir);
+
+    // التحديث الذاتي: المضيف يطلقنا ثم يخرج؛ لا كتابة فوق ملفات
+    // متصفح ما زال يعمل (مقفلة من ويندوز). الفشل هنا قبل أي كتابة.
+    if args.wait_for_onyx_exit {
+        wait_for_onyx_exit()?;
+    }
+
+    // نسخة rollback من التثبيت الحالي قبل الكتابة فوق Application.
+    // فشل اللقطة يوقف التثبيت والملفات الحالية سليمة كما هي.
+    let snapshot = snapshot_application(&app_dir)?;
+
+    match install_inner(payload, self_bytes, args, &roots, &paths, &snapshot) {
+        Ok(message) => Ok(message),
+        Err(e) => {
+            // أي فشل أثناء التثبيت: استعد الملفات السابقة. User
+            // Data خارج Application ولا تُلمس في أي من الحالتين.
+            let previous = snapshot
+                .previous_version
+                .clone()
+                .unwrap_or_else(|| "none (first install)".to_string());
+            match restore_application_snapshot(&app_dir, &snapshot) {
+                Ok(()) => Err(format!(
+                    "install of {} failed: {e}; rolled back Application to previous version {previous}; User Data untouched",
+                    payload.version
+                )),
+                Err(restore_error) => Err(format!(
+                    "install of {} failed: {e}; ROLLBACK ALSO FAILED: {restore_error}; rollback copy kept under {}\\{ROLLBACK_DIR}; User Data untouched",
+                    payload.version, paths.application_dir
+                )),
+            }
+        }
+    }
+}
+
+fn install_inner(
+    payload: &Payload,
+    self_bytes: &[u8],
+    args: &SetupArgs,
+    roots: &WindowsRoots,
+    paths: &InstallPaths,
+    snapshot: &ApplicationSnapshot,
+) -> Result<String, String> {
+    let app_dir = PathBuf::from(&paths.application_dir);
     let version_dir = PathBuf::from(&paths.version_dir);
     std::fs::create_dir_all(&version_dir)
         .map_err(|e| format!("create {}: {e}", version_dir.display()))?;
 
     // ملفات الحزمة في Application (مسارات نسبية آمنة متحقق
-    // منها في الفك؛ locales/ وغيرها تُنشأ مجلداتها).
+    // منها في الفك؛ locales/ وغيرها تُنشأ مجلداتها). الكتابة ذرية
+    // temp+rename حتى لا تفسد hardlinks نسخة rollback.
     for (name, data) in &payload.files {
         let dest = app_dir.join(name.replace('/', "\\"));
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create {}: {e}", parent.display()))?;
-        }
-        std::fs::write(&dest, data).map_err(|e| {
-            format!(
-                "write {} failed ({e}); close ONYX RUST if it is running and retry",
-                dest.display()
-            )
-        })?;
+        write_file_atomic(&dest, data)?;
     }
     // نسخة المثبّت نفسه لخدمة إلغاء التثبيت، إلا إن كنا نشغّلها هي.
     let current = std::env::current_exe().unwrap_or_default();
     if current != Path::new(&paths.setup_exe) {
-        std::fs::write(&paths.setup_exe, self_bytes)
-            .map_err(|e| format!("write {}: {e}", paths.setup_exe))?;
+        write_file_atomic(Path::new(&paths.setup_exe), self_bytes)?;
     }
-    std::fs::write(
-        version_dir.join("payload-manifest.json"),
-        manifest_json(payload),
-    )
-    .map_err(|e| format!("write payload-manifest.json: {e}"))?;
+    write_file_atomic(
+        &version_dir.join("payload-manifest.json"),
+        manifest_json(payload).as_bytes(),
+    )?;
 
-    // تنظيف مجلدات إصدارات قديمة (أسماء إصدار رقمية فقط، داخل جذنا).
+    // الإصدار الحالي وحالة التحديث: يقرأهما المضيف لمقارنة
+    // manifest التحديث ومعرفة previous_version ومجلد rollback.
+    write_file_atomic(
+        &app_dir.join(VERSION_FILE),
+        format!("{}\n", payload.version).as_bytes(),
+    )?;
+    let updated_unix_seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    write_file_atomic(
+        &app_dir.join(UPDATE_STATE_FILE),
+        update_state_json(
+            &payload.version,
+            snapshot.previous_version.as_deref(),
+            payload.channel,
+            snapshot.rollback_relative_dir().as_deref(),
+            updated_unix_seconds,
+        )
+        .as_bytes(),
+    )?;
+
+    // تنظيف مجلدات إصدارات قديمة (أسماء إصدار رقمية فقط، داخل
+    // جذنا؛ مجلد rollback غير رقمي فلا يمسه التنظيف، ونسخته من
+    // مجلد الإصدار القديم تبقى للاستعادة).
     if let Ok(entries) = std::fs::read_dir(&app_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -524,15 +685,24 @@ pub fn install(payload: &Payload, self_bytes: &[u8], args: &SetupArgs) -> Result
     )?;
 
     let mut launched = false;
-    if !args.silent && !args.do_not_launch_browser {
+    if should_launch_browser(args) {
         std::process::Command::new(&paths.browser_exe)
             .current_dir(&paths.application_dir)
             .spawn()
             .map_err(|e| format!("installed, but launching {} failed: {e}", paths.browser_exe))?;
         launched = true;
     }
+    let previous = snapshot
+        .previous_version
+        .clone()
+        .unwrap_or_else(|| "none (first install)".to_string());
+    let rollback = snapshot
+        .rollback_dir
+        .as_ref()
+        .map(|d| d.display().to_string())
+        .unwrap_or_else(|| "none".to_string());
     Ok(format!(
-        "installed {PRODUCT_NAME} {} ({}) per-user\n  exe: {}\n  setup: {}\n  desktop: {}\n  start: {}\n  launched: {launched}",
+        "installed {PRODUCT_NAME} {} ({}) per-user\n  exe: {}\n  setup: {}\n  desktop: {}\n  start: {}\n  previous_version: {previous}\n  rollback: {rollback}\n  launched: {launched}",
         payload.version,
         payload.channel.as_str(),
         paths.browser_exe,

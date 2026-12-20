@@ -2,8 +2,8 @@
 #
 # Launches the INSTALLED browser (default path on C only), waits for
 # its main window, brings it to the foreground, captures the full
-# window plus a top-strip crop (chrome height is 190px in
-# stage7_host.cc; crop 220px to include its lower edge), writes a
+# window plus a top-strip crop (scaled chrome height is 137px in
+# stage7_host.cc; crop 170px to include its lower edge), writes a
 # JSON report with pixel statistics, then kills the process tree.
 #
 # Fails (exit 1) when: exe missing or not under the confirmed default
@@ -23,7 +23,7 @@ param(
     [Parameter(Mandatory = $true)][string]$OutputDir,
     [int]$WaitSeconds = 30,
     [int]$SettleSeconds = 5,
-    [int]$TopCropHeight = 220,
+    [int]$TopCropHeight = 170,
     [string]$BrowserArgs = ''
 )
 $ErrorActionPreference = 'Stop'

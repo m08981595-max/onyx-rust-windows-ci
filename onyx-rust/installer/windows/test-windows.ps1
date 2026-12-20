@@ -22,7 +22,12 @@
 # a browser, and the output says so.
 #
 # -RealInstall additionally installs for real on this machine
-# (per-user, --silent), verifies files/shortcuts/icon/registry, runs
+# (per-user, --silent), verifies files/shortcuts/icon/registry,
+# Application\version.txt + update-state.json (previous_version
+# null on first install), a same-version reinstall over the live
+# install with --wait-for-onyx-exit (rollback copy of the previous
+# install under Application\rollback\<version>, User Data marker
+# intact), runs
 # the installed browser --version and win-host --self-test (real
 # browser only), then uninstalls and verifies clean removal, user
 # data preservation, and that Brave/Chrome sentinel paths are
@@ -140,6 +145,8 @@ try {
         Assert ($r.ExitCode -eq 2) "--system-level exit code $($r.ExitCode), expected 2"
         $r = Invoke-Native $setupExe @('--bogus')
         Assert ($r.ExitCode -eq 2) "unknown-arg exit code $($r.ExitCode), expected 2"
+        $r = Invoke-Native $setupExe @('--dry-run', '--silent', '--wait-for-onyx-exit', '--launch-after-update')
+        Assert ($r.ExitCode -eq 0) "self-update flags must parse (--dry-run exit $($r.ExitCode)): $($r.Output)"
     }
 
     $buildScript = Join-Path $PSScriptRoot 'build-windows.ps1'
@@ -313,6 +320,16 @@ try {
                 Assert (Test-Path -LiteralPath $installedSetup -PathType Leaf) 'installed setup.exe missing'
                 Assert (Test-Path -LiteralPath (Join-Path $appDir "$testVersion\payload-manifest.json")) 'installed payload-manifest.json missing'
                 Assert (Test-Path -LiteralPath $dataSentinel) 'installer touched pre-existing User Data'
+                # Self-update state: version.txt + update-state.json.
+                # First install over no Application: no previous
+                # version and no rollback copy.
+                $versionTxt = (Get-Content -LiteralPath (Join-Path $appDir 'version.txt') -Raw).Trim()
+                Assert ($versionTxt -eq $testVersion) "Application\version.txt is '$versionTxt', expected '$testVersion'"
+                $updateState = Get-Content -LiteralPath (Join-Path $appDir 'update-state.json') -Raw | ConvertFrom-Json
+                Assert ($updateState.version -eq $testVersion) 'update-state.json version mismatch'
+                Assert ($null -eq $updateState.previous_version) 'first install must record previous_version=null'
+                Assert ($null -eq $updateState.rollback_dir) 'first install must record rollback_dir=null'
+                Assert (-not (Test-Path -LiteralPath (Join-Path $appDir 'rollback'))) 'first install must not create a rollback copy'
 
                 # Shortcuts: exist, target the installed exe, approved icon.
                 $desktop = [Environment]::GetFolderPath('Desktop')
@@ -372,6 +389,25 @@ try {
                     ForEach-Object { & taskkill /PID $_.Id /T /F | Out-Null }
                 Start-Sleep -Seconds 1
 
+                # Reinstall over the live install (the self-update
+                # shape, same version): --wait-for-onyx-exit must
+                # pass with no browser running, a rollback copy of
+                # the previous install must appear, update-state
+                # must record previous_version, User Data intact.
+                $r = Invoke-Native $builtSetup @('--silent', '--wait-for-onyx-exit')
+                Assert ($r.ExitCode -eq 0) "reinstall-over-existing exit $($r.ExitCode): $($r.Output)"
+                Write-Host $r.Output
+                $versionTxt = (Get-Content -LiteralPath (Join-Path $appDir 'version.txt') -Raw).Trim()
+                Assert ($versionTxt -eq $testVersion) "version.txt after reinstall is '$versionTxt'"
+                $updateState = Get-Content -LiteralPath (Join-Path $appDir 'update-state.json') -Raw | ConvertFrom-Json
+                Assert ($updateState.previous_version -eq $testVersion) "update-state previous_version is '$($updateState.previous_version)', expected '$testVersion'"
+                Assert ($updateState.rollback_dir -eq "rollback/$testVersion") "update-state rollback_dir is '$($updateState.rollback_dir)'"
+                $rollbackExe = Join-Path $appDir "rollback\$testVersion\onyx-rust.exe"
+                Assert (Test-Path -LiteralPath $rollbackExe -PathType Leaf) 'rollback copy of previous browser exe missing'
+                Assert ((Get-FileHash -LiteralPath $rollbackExe -Algorithm SHA256).Hash -eq $srcHash) 'rollback browser exe differs from the previous install'
+                Assert (Test-Path -LiteralPath (Join-Path $appDir 'rollback\rollback-manifest.json')) 'rollback-manifest.json missing'
+                Assert (Test-Path -LiteralPath $dataSentinel) 'reinstall-over-existing touched User Data'
+
                 # Uninstall preserving user data.
                 $r = Invoke-Native $installedSetup @('--uninstall', '--silent')
                 Assert ($r.ExitCode -eq 0) "uninstall exit $($r.ExitCode): $($r.Output)"
@@ -392,6 +428,10 @@ try {
                 $r = Invoke-Native $builtSetup @('--silent')
                 Assert ($r.ExitCode -eq 0) "reinstall exit $($r.ExitCode): $($r.Output)"
                 Assert (Test-Path -LiteralPath $installedExe) 'reinstall did not restore the browser exe'
+                $versionTxt = (Get-Content -LiteralPath (Join-Path $appDir 'version.txt') -Raw).Trim()
+                Assert ($versionTxt -eq $testVersion) "version.txt after reinstall-after-uninstall is '$versionTxt'"
+                $updateState = Get-Content -LiteralPath (Join-Path $appDir 'update-state.json') -Raw | ConvertFrom-Json
+                Assert ($null -eq $updateState.previous_version) 'reinstall after uninstall is a first install: previous_version must be null'
                 $r = Invoke-Native $installedSetup @('--uninstall', '--silent', '--delete-profile')
                 Assert ($r.ExitCode -eq 0) "delete-profile uninstall exit $($r.ExitCode): $($r.Output)"
                 Assert (Wait-Gone $onyxRoot 60) 'ONYX RUST root still present 60s after --delete-profile uninstall'

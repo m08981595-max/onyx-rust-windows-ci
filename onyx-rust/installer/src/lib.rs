@@ -578,6 +578,15 @@ pub struct SetupArgs {
     pub verbose_logging: bool,
     pub check_for_update: bool,
     pub previous_version: Option<String>,
+    /// تحديث ذاتي: انتظر خروج كل عمليات `onyx-rust.exe` (حتى 60
+    /// ثانية) قبل أي كتابة فوق `Application`، حتى لا تكون ملفات
+    /// المتصفح الجاري مقفلة أثناء الاستبدال. المضيف يمررها حين
+    /// يطلق المثبّت المنزّل ثم يخرج هو نفسه.
+    pub wait_for_onyx_exit: bool,
+    /// تحديث ذاتي: شغّل المتصفح بعد نجاح التثبيت حتى مع
+    /// `--silent` (المستخدم كان يتصفح قبل التحديث). لا يتجاوز
+    /// `--do-not-launch-browser` الصريح.
+    pub launch_after_update: bool,
 }
 
 pub fn parse_args<I, S>(args: I) -> Result<SetupArgs, String>
@@ -603,6 +612,8 @@ where
             "--from-temp" => out.from_temp = true,
             "--verbose-logging" => out.verbose_logging = true,
             "--check-for-update" => out.check_for_update = true,
+            "--wait-for-onyx-exit" => out.wait_for_onyx_exit = true,
+            "--launch-after-update" => out.launch_after_update = true,
             _ => {
                 if let Some(v) = arg.strip_prefix("--previous-version=") {
                     if v.is_empty() {
@@ -1089,5 +1100,419 @@ pub fn exe_len_without_overlay(file: &[u8]) -> usize {
         offset
     } else {
         file.len()
+    }
+}
+
+// =====================================================================
+// التحديث الذاتي من جهة المثبّت: نسخة rollback قبل الكتابة فوق
+// Application، واستعادتها عند أي فشل، وملفا version.txt و
+// update-state.json اللذان يقرأهما المضيف/CI لمعرفة الإصدار الحالي
+// والسابق. هذا الجزء نظام ملفات فقط (بلا Win32) فيُختبر على أي
+// نظام بمجلدات مؤقتة؛ انتظار خروج عمليات المتصفح نفسه في
+// windows_exec.rs لأنه تعداد عمليات ويندوز.
+// =====================================================================
+
+/// `Application\version.txt`: سطر واحد هو إصدار الحزمة المثبتة
+/// حاليًا بصيغة أربعة أجزاء. المضيف يقارنه بإصدار manifest
+/// التحديث، وCI ينتظر تغيّره دليلًا على اكتمال التحديث الفعلي.
+pub const VERSION_FILE: &str = "version.txt";
+/// `Application\update-state.json`: حالة آخر تثبيت/تحديث، وفيها
+/// `previous_version` ومجلد rollback إن وُجد.
+pub const UPDATE_STATE_FILE: &str = "update-state.json";
+/// `Application\rollback\<previous_version>\`: مرآة ملفات
+/// Application كما كانت قبل الكتابة فوقها (hardlinks حيث أمكن).
+/// اسم غير رقمي عمدًا حتى لا يمسحه تنظيف مجلدات الإصدارات القديمة.
+pub const ROLLBACK_DIR: &str = "rollback";
+/// مهلة `--wait-for-onyx-exit` القصوى بالثواني.
+pub const WAIT_FOR_ONYX_EXIT_SECS: u64 = 60;
+
+/// هل يُفتح المتصفح بعد نجاح التثبيت؟ السلوك القديم محفوظ:
+/// `--silent` أو `--do-not-launch-browser` يمنعان الفتح، و
+/// `--launch-after-update` وحده يتجاوز الصمت (تحديث أثناء التصفح)
+/// ولا يتجاوز منع الفتح الصريح.
+pub fn should_launch_browser(args: &SetupArgs) -> bool {
+    !args.do_not_launch_browser && (!args.silent || args.launch_after_update)
+}
+
+/// مقارنة إصدارين بأربعة أجزاء رقمية جزءًا جزءًا (لا مقارنة نصية:
+/// `0.1.10.0` أحدث من `0.1.9.0`). المدخل غير الصالح يُعامل
+/// كأصغر من أي إصدار صالح حتى لا يبدو أحدث أبدًا.
+pub fn compare_version4(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parts(v: &str) -> Option<[u64; 4]> {
+        if validate_version4(v).is_err() {
+            return None;
+        }
+        let mut out = [0u64; 4];
+        for (i, p) in v.split('.').enumerate() {
+            out[i] = p.parse().ok()?;
+        }
+        Some(out)
+    }
+    match (parts(a), parts(b)) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+/// الإصدار المثبت حاليًا في `Application`: من `version.txt` إن
+/// وُجد وصالح، وإلا من أكبر مجلد إصدار رقمي موجود (تثبيتات ما
+/// قبل version.txt عندها `Application\<version>\setup.exe` فقط).
+/// `None` = لا تثبيت سابق معروف (تثبيت أول).
+pub fn read_installed_version(application_dir: &std::path::Path) -> Option<String> {
+    if let Ok(text) = std::fs::read_to_string(application_dir.join(VERSION_FILE)) {
+        let version = text.trim();
+        if validate_version4(version).is_ok() {
+            return Some(version.to_string());
+        }
+    }
+    let mut best: Option<String> = None;
+    if let Ok(entries) = std::fs::read_dir(application_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if entry.path().is_dir()
+                && validate_version4(&name).is_ok()
+                && best
+                    .as_deref()
+                    .is_none_or(|b| compare_version4(&name, b) == std::cmp::Ordering::Greater)
+            {
+                best = Some(name);
+            }
+        }
+    }
+    best
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// محتوى `update-state.json`. `previous_version` و`rollback_dir`
+/// يكونان `null` في التثبيت الأول (لا سابق ولا نسخة استعادة).
+pub fn update_state_json(
+    version: &str,
+    previous_version: Option<&str>,
+    channel: Channel,
+    rollback_dir: Option<&str>,
+    updated_unix_seconds: u64,
+) -> String {
+    let previous = match previous_version {
+        Some(v) => format!("\"{}\"", json_escape(v)),
+        None => "null".to_string(),
+    };
+    let rollback = match rollback_dir {
+        Some(d) => format!("\"{}\"", json_escape(d)),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"product\":\"{PRODUCT_NAME}\",\"version\":\"{}\",\"previous_version\":{previous},\"channel\":\"{}\",\"rollback_dir\":{rollback},\"status\":\"installed\",\"updated_unix_seconds\":{updated_unix_seconds}}}\n",
+        json_escape(version),
+        channel.as_str()
+    )
+}
+
+/// انتظار حتى يرجع `still_running` بـfalse أو تنتهي المهلة.
+/// يفحص فورًا أولًا (لا نوم إن كان المتصفح خرج أصلًا).
+/// `true` = خرج كل شيء قبل المهلة.
+pub fn wait_until<F: FnMut() -> bool>(
+    mut still_running: F,
+    timeout: std::time::Duration,
+    interval: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if !still_running() {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep(interval.min(deadline - now));
+    }
+}
+
+/// كتابة ملف ذريًا: ملف مؤقت في المجلد نفسه ثم rename فوق الوجهة.
+/// هذا ما يحمي hardlinks نسخة rollback: الاستبدال يغيّر مدخل
+/// المجلد لا محتوى الملف القديم، فتبقى النسخة السابقة سليمة.
+/// الكتابة المباشرة فوق الوجهة كانت ستفسد hardlink rollback.
+pub fn write_file_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let temp_name = format!(
+        ".{file_name}.onyx-tmp-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let temp = match parent {
+        Some(parent) => parent.join(&temp_name),
+        None => std::path::PathBuf::from(&temp_name),
+    };
+    let written = (|| -> Result<(), String> {
+        let mut file =
+            std::fs::File::create(&temp).map_err(|e| format!("create {}: {e}", temp.display()))?;
+        file.write_all(data)
+            .map_err(|e| format!("write {}: {e}", temp.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("sync {}: {e}", temp.display()))?;
+        drop(file);
+        std::fs::rename(&temp, path).map_err(|e| {
+            format!(
+                "replace {} failed ({e}); close ONYX RUST if it is running and retry",
+                path.display()
+            )
+        })
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
+}
+
+/// حارس: لقطة/استعادة rollback تعمل على مجلد `Application` وحده،
+/// أبدًا على `User Data` أو أي مجلد آخر مهما مرّر المستدعي.
+fn assert_application_dir(path: &std::path::Path) -> Result<(), String> {
+    let name_ok = path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Application"));
+    let touches_user_data = path.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("User Data")
+    });
+    if name_ok && !touches_user_data {
+        Ok(())
+    } else {
+        Err(format!(
+            "refusing rollback snapshot/restore outside the Application dir: {}",
+            path.display()
+        ))
+    }
+}
+
+fn is_temp_file_name(name: &str) -> bool {
+    name.contains(".onyx-tmp-")
+}
+
+/// كل ملفات `dir` بمسارات نسبية مرتبة، باستثناء مجلد rollback
+/// العلوي (حتى لا تلتقط اللقطة نفسها) وبقايا ملفات مؤقتة.
+fn collect_application_files(
+    application_dir: &std::path::Path,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    fn walk(
+        dir: &std::path::Path,
+        base: &std::path::Path,
+        top: bool,
+        out: &mut Vec<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("read {}: {e}", dir.display()))?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if top && name.eq_ignore_ascii_case(ROLLBACK_DIR) {
+                continue;
+            }
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("stat {}: {e}", path.display()))?;
+            if kind.is_dir() {
+                walk(&path, base, false, out)?;
+            } else if !is_temp_file_name(&name) {
+                let rel = path
+                    .strip_prefix(base)
+                    .map_err(|_| format!("file outside Application: {}", path.display()))?
+                    .to_path_buf();
+                out.push(rel);
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    if application_dir.is_dir() {
+        walk(application_dir, application_dir, true, &mut files)?;
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// لقطة Application قبل الكتابة فوقها. `files` مسارات نسبية
+/// لمجلد Application؛ `rollback_dir` مجلد المرآة المطلق إن وُجد
+/// تثبيت سابق فعليًا (ملفات موجودة)، وإلا `None` لتثبيت أول.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplicationSnapshot {
+    pub previous_version: Option<String>,
+    pub rollback_dir: Option<std::path::PathBuf>,
+    pub files: Vec<std::path::PathBuf>,
+}
+
+impl ApplicationSnapshot {
+    /// مسار مجلد rollback نسبيًا لـApplication كما يُكتب في
+    /// update-state.json، أو `None` لتثبيت أول.
+    pub fn rollback_relative_dir(&self) -> Option<String> {
+        self.rollback_dir.as_ref().map(|_| {
+            format!(
+                "{ROLLBACK_DIR}/{}",
+                self.previous_version.as_deref().unwrap_or("previous")
+            )
+        })
+    }
+}
+
+/// حفظ نسخة rollback من التثبيت الحالي قبل أي كتابة فوق
+/// Application: hardlink لكل ملف (فوري ولا يضاعف القرص، والكتابة
+/// الجديدة ذرية بـtemp+rename فلا تفسده)، ونسخ فعلي عند فشل
+/// hardlink. أي فشل هنا يوقف التثبيت قبل لمس الملفات الحالية.
+/// `User Data` خارج Application أصلًا ولا تُلمس أبدًا.
+pub fn snapshot_application(
+    application_dir: &std::path::Path,
+) -> Result<ApplicationSnapshot, String> {
+    assert_application_dir(application_dir)?;
+    let files = collect_application_files(application_dir)?;
+    if files.is_empty() {
+        return Ok(ApplicationSnapshot {
+            previous_version: None,
+            rollback_dir: None,
+            files,
+        });
+    }
+    let previous_version = read_installed_version(application_dir);
+    let rollback_root = application_dir.join(ROLLBACK_DIR);
+    // نسخة rollback الأقدم تُستبدل: الاستعادة الممكنة دائمًا هي
+    // للإصدار الذي كان يعمل قبل هذا التثبيت مباشرة.
+    if rollback_root.exists() {
+        std::fs::remove_dir_all(&rollback_root)
+            .map_err(|e| format!("remove old {}: {e}", rollback_root.display()))?;
+    }
+    let rollback_dir = rollback_root.join(previous_version.as_deref().unwrap_or("previous"));
+    let snapshot = (|| -> Result<(), String> {
+        for rel in &files {
+            let src = application_dir.join(rel);
+            let dst = rollback_dir.join(rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
+            }
+            if std::fs::hard_link(&src, &dst).is_err() {
+                std::fs::copy(&src, &dst).map_err(|e| {
+                    format!(
+                        "rollback snapshot of {} failed ({e}); nothing was overwritten",
+                        src.display()
+                    )
+                })?;
+            }
+        }
+        let listed: Vec<String> = files
+            .iter()
+            .map(|rel| {
+                format!(
+                    "\"{}\"",
+                    json_escape(&rel.to_string_lossy().replace('\\', "/"))
+                )
+            })
+            .collect();
+        let previous = match &previous_version {
+            Some(v) => format!("\"{}\"", json_escape(v)),
+            None => "null".to_string(),
+        };
+        write_file_atomic(
+            &rollback_root.join("rollback-manifest.json"),
+            format!(
+                "{{\"previous_version\":{previous},\"files\":[{}]}}\n",
+                listed.join(",")
+            )
+            .as_bytes(),
+        )
+    })();
+    if let Err(e) = snapshot {
+        // لا rollback نصف مكتوب يُدّعى: امسحه واترك الحالي سليمًا.
+        let _ = std::fs::remove_dir_all(&rollback_root);
+        return Err(e);
+    }
+    Ok(ApplicationSnapshot {
+        previous_version,
+        rollback_dir: Some(rollback_dir),
+        files,
+    })
+}
+
+/// استعادة Application من لقطة rollback بعد فشل تثبيت: حذف كل ما
+/// في Application عدا مجلد rollback نفسه (فيزول ما أضافه التثبيت
+/// الفاشل)، ثم إعادة ملفات اللقطة hardlink أو نسخًا. لتثبيت أول
+/// فاشل (لقطة فارغة) هذا يزيل بقايا التثبيت النصف مكتمل فقط.
+/// يكمل الاستعادة رغم أخطاء ملفات مفردة ويجمعها في خطأ واحد.
+pub fn restore_application_snapshot(
+    application_dir: &std::path::Path,
+    snapshot: &ApplicationSnapshot,
+) -> Result<(), String> {
+    assert_application_dir(application_dir)?;
+    let mut errors: Vec<String> = Vec::new();
+    std::fs::create_dir_all(application_dir)
+        .map_err(|e| format!("create {}: {e}", application_dir.display()))?;
+    match std::fs::read_dir(application_dir) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.eq_ignore_ascii_case(ROLLBACK_DIR) {
+                    continue;
+                }
+                let path = entry.path();
+                let removed = if path.is_dir() && !path.is_symlink() {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                };
+                if let Err(e) = removed {
+                    errors.push(format!("remove {}: {e}", path.display()));
+                }
+            }
+        }
+        Err(e) => errors.push(format!("read {}: {e}", application_dir.display())),
+    }
+    if let Some(rollback_dir) = &snapshot.rollback_dir {
+        for rel in &snapshot.files {
+            let src = rollback_dir.join(rel);
+            let dst = application_dir.join(rel);
+            if let Some(parent) = dst.parent() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    errors.push(format!("create {}: {e}", parent.display()));
+                    continue;
+                }
+            }
+            if std::fs::hard_link(&src, &dst).is_err() {
+                if let Err(e) = std::fs::copy(&src, &dst) {
+                    errors.push(format!("restore {}: {e}", dst.display()));
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "rollback restore incomplete: {}",
+            errors.join("; ")
+        ))
     }
 }

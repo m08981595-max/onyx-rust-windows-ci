@@ -4,6 +4,11 @@
 //! - بلا وسائط (أو `--silent`/`--execute`): تثبيت لكل مستخدم من
 //!   الحزمة المضمّنة في هذا الملف نفسه (overlay ببصمات SHA-256).
 //!   بلا حزمة مضمّنة: عرض الخطة فقط ورفض صريح لأي تنفيذ.
+//! - تحديث ذاتي يطلقه المضيف بعد تنزيل هذا المثبّت من GitHub
+//!   Releases والتحقق من بصمته: `--silent --wait-for-onyx-exit
+//!   --launch-after-update` — انتظار خروج المتصفح، نسخة rollback
+//!   للإصدار السابق قبل الكتابة، `version.txt`/`update-state.json`،
+//!   استعادة السابق عند أي فشل، ثم إعادة فتح المتصفح.
 //! - `--uninstall [--delete-profile]`: إلغاء نظيف يمسح ONYX RUST
 //!   فقط ويحفظ بيانات المستخدم افتراضيًا.
 //! - `--dry-run`: عرض الخطة دون كتابة.
@@ -42,17 +47,25 @@ fn print_plan(parsed: &SetupArgs) {
             r"C:\Users\<user>\AppData\Roaming\Microsoft\Windows\Start Menu\Programs".to_string(),
         taskbar_pinned: String::new(),
     };
+    // إصدار الخطة من إصدار الكريت نفسه (يُرفع مع إصدار مساحة
+    // العمل) لا رقم ثابت يقدُم صامتًا.
+    let plan_version = format!("{}.0", env!("CARGO_PKG_VERSION"));
     let plan = plan_install(
         &roots,
         InstallerVariant::StandaloneOffline,
         Elevation::Denied,
         Channel::Stable,
-        "0.1.0.0",
+        &plan_version,
         parsed.do_not_launch_browser,
     )
     .expect("prefers scope decision cannot fail");
     // التنفيذ الحقيقي لكل مستخدم فقط، مهما قالت خطة التوأم عن النظامي.
-    let paths = InstallPaths::new(&roots, InstallScope::PerUser, Channel::Stable, "0.1.0.0");
+    let paths = InstallPaths::new(
+        &roots,
+        InstallScope::PerUser,
+        Channel::Stable,
+        &plan_version,
+    );
     println!("{PRODUCT_NAME} installer (per-user, single file, embedded payload)");
     println!("variant : {}", plan.variant.file_name());
     println!("scope   : PerUser (no admin/UAC; system-level not implemented)");
@@ -70,7 +83,7 @@ fn print_plan(parsed: &SetupArgs) {
     );
     println!("steps   : {:?}", real_execution_steps());
     println!(
-        "not done: no download, no update tasks, no default-browser registration, no services/DRM"
+        "not done: installer downloads nothing itself (browser host fetches/verifies updates), no scheduled update tasks, no default-browser registration, no services/DRM"
     );
     if parsed.uninstall {
         println!("uninstall: {:?}", plan_uninstall(parsed.delete_profile));
@@ -278,6 +291,7 @@ fn main() -> ExitCode {
         Some("--help" | "-h") => {
             print_plan(&SetupArgs::default());
             println!("usage: OnyxRustSetup.exe [--silent] [--do-not-launch-browser]");
+            println!("       OnyxRustSetup.exe --silent --wait-for-onyx-exit --launch-after-update  (self-update, launched by the browser host)");
             println!("       setup.exe --uninstall [--delete-profile] [--silent]");
             println!("       OnyxRustSetup.exe --inspect | --self-test | --dry-run");
             return ExitCode::SUCCESS;
@@ -289,7 +303,7 @@ fn main() -> ExitCode {
         Err(e) => return fail(&e),
     };
     if parsed.check_for_update {
-        return fail("no update service exists yet; --check-for-update is not implemented");
+        return fail("--check-for-update is handled by the browser host, not the installer");
     }
     if parsed.system_level {
         return fail(
