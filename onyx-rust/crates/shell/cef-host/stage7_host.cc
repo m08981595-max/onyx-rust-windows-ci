@@ -18252,9 +18252,15 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
   void OnBeforeCommandLineProcessing(
       const CefString& process_type,
       CefRefPtr<CefCommandLine> command_line) override {
-    // بيئة فحص بلا GPU حقيقي: رسم برمجي كما في تجربة المحرك.
+#ifndef _WIN32
+    // بيئة فحص Linux/Xvfb بلا GPU حقيقي: رسم برمجي كما في
+    // تجربة المحرك. على Windows هذا يقتل الرسم (نافذة سوداء
+    // على GitHub runner 50583167602: لا مكتبات ANGLE في توزيعة
+    // CEF minimal) ويفرض برمجيات على جهاز حقيقي؛ الافتراضي
+    // D3D11/WARP هناك هو الصحيح.
     command_line->AppendSwitchWithValue("use-angle", "swiftshader");
     command_line->AppendSwitch("disable-dev-shm-usage");
+#endif
     command_line->AppendSwitch("no-first-run");
     // TEAM12 PDF: لا disable-extensions — عارض PDF
     // مكوّن امتداد في Chromium وتعطيل الإضافات يقتله.
@@ -18601,6 +18607,28 @@ static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
 #endif
 ) {
   g_t0 = std::chrono::steady_clock::now();
+  // --version قبل CefExecuteProcess/CefInitialize: Chromium نفسه
+  // يبتلع المفتاح في CefInitialize فيطبع نسخته ويفشل التهيئة
+  // (مثبت على GitHub Windows 50583167602). على Windows قد لا
+  // يصل __argv كاملًا عبر bootstrap فنتحقق من سطر الأوامر أيضًا.
+  {
+    bool want_version = false;
+    for (int i = 1; i < argc; ++i)
+      if (argv[i] && std::string(argv[i]) == "--version")
+        want_version = true;
+#ifdef _WIN32
+    if (!want_version) {
+      std::string cmd = GetCommandLineA() ? GetCommandLineA() : "";
+      want_version = cmd.find(" --version") != std::string::npos ||
+                     cmd.find("\t--version") != std::string::npos;
+    }
+#endif
+    if (want_version) {
+      std::printf("ONYX RUST stage7 CEF host (CEF 158 / Chromium 158)\n");
+      std::fflush(stdout);
+      return 0;
+    }
+  }
   // أرشفة الحزمة الحالية قبل أول تحديث (إغلاق فجوة
   // الرجوع الأول): مسار التنفيذي الحقيقي لRust.
   {
