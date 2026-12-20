@@ -18607,6 +18607,35 @@ static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
 #endif
 ) {
   g_t0 = std::chrono::steady_clock::now();
+#ifdef _WIN32
+  // bootstrap.exe يحمّل DLL: __argv في DLL لا يحمل وسائط سطر
+  // الأوامر (مثبت على جهاز عبد الله: --url/--no-restore ضاعت
+  // و--version ابتلعها Chromium). نعيد بناء argv من
+  // GetCommandLineW نفسه عندما لا يحمل __argv وسائط.
+  static std::vector<std::string> win_arg_storage;
+  static std::vector<char*> win_argv;
+  if (argc <= 1) {
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (wargv && wargc > 1) {
+      win_arg_storage.clear();
+      win_argv.clear();
+      for (int i = 0; i < wargc; ++i) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0,
+                                    nullptr, nullptr);
+        std::string s(n > 0 ? n - 1 : 0, '\0');
+        if (n > 1)
+          WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, s.data(), n,
+                              nullptr, nullptr);
+        win_arg_storage.push_back(std::move(s));
+      }
+      for (auto& s : win_arg_storage) win_argv.push_back(s.data());
+      argc = wargc;
+      argv = win_argv.data();
+    }
+    if (wargv) LocalFree(wargv);
+  }
+#endif
   // --version قبل CefExecuteProcess/CefInitialize: Chromium نفسه
   // يبتلع المفتاح في CefInitialize فيطبع نسخته ويفشل التهيئة
   // (مثبت على GitHub Windows 50583167602). على Windows قد لا
