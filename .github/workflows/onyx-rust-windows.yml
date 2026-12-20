@@ -18,7 +18,15 @@ name: ONYX RUST Windows tests
 # Brave/Chrome sentinels) -> explicit install + top-bar screenshot
 # + uninstall of the packaged setup -> win-host --self-test ->
 # artifacts (binaries + installer + screenshot) -> clippy/fmt
-# (strict, last). Evidence steps after the package gate run with
+# (strict, last). Version is derived once from Cargo.toml
+# [workspace.package] version + ".0" (ONYX_VERSION env), never a
+# hardcoded literal. workflow_dispatch inputs: publish_release=true
+# publishes GitHub Release v<version> (OnyxRustSetup.exe +
+# update-manifest.json) after all proof steps pass;
+# update_test_from=<previous_version> then runs the real
+# self-update test (install previous release, --apply-update-now,
+# version.txt must reach current, marker/rollback/UPDATE_* log,
+# then bad-hash manifest rejection). Evidence steps after the package gate run with
 # if: always() so a red gate still produces install/screenshot
 # proof; the job stays red until the UI is really in the package.
 # Every run step records its seconds + exit code in the step summary.
@@ -29,6 +37,15 @@ on:
       - "onyx-rust/**"
       - ".github/workflows/onyx-rust-windows.yml"
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish GitHub Release v<version> (OnyxRustSetup.exe + update-manifest.json) after all proof steps pass"
+        type: boolean
+        default: false
+      update_test_from:
+        description: "Previous version (X.Y.Z.W) for the real self-update test; empty = skip. Needs the current release published as latest (publish_release=true in the same run, or already published)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -39,6 +56,10 @@ concurrency:
 
 jobs:
   windows:
+    # contents: write only so the gated publish_release step can
+    # create the GitHub Release; no other step writes to the repo.
+    permissions:
+      contents: write
     runs-on: windows-latest
     timeout-minutes: 120
     defaults:
@@ -89,6 +110,32 @@ jobs:
             else { Add-SummaryNote "win-host: ABSENT (self-test will be skipped, not faked)" }
             if (Test-Path "installer\Cargo.toml") { Add-SummaryNote "installer crate: present (standalone)" }
             else { Add-SummaryNote "installer crate: ABSENT" }
+          }
+
+      - name: Derive version from Cargo.toml [workspace.package]
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "derive version" {
+            $inWorkspacePackage = $false
+            $version3 = $null
+            foreach ($line in Get-Content Cargo.toml) {
+              if ($line -match '^\s*\[([^\]]+)\]') {
+                $inWorkspacePackage = ($Matches[1].Trim() -eq 'workspace.package')
+                continue
+              }
+              if ($inWorkspacePackage -and $line -match '^\s*version\s*=\s*"([^"]+)"') {
+                $version3 = $Matches[1]
+                break
+              }
+            }
+            if (-not $version3) { throw "Cargo.toml [workspace.package] version not found; refusing to fall back to a hardcoded version" }
+            if ($version3 -notmatch '^\d+\.\d+\.\d+$') { throw "Cargo.toml [workspace.package] version must be X.Y.Z, got: $version3" }
+            $version = "$version3.0"
+            "ONYX_VERSION3=$version3" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "ONYX_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            $env:ONYX_VERSION3 = $version3
+            $env:ONYX_VERSION = $version
+            Add-SummaryNote "version: $version (Cargo.toml [workspace.package] $version3 + .0)"
           }
 
       - name: Cache cargo registry
@@ -196,10 +243,8 @@ jobs:
               $icon = "installer\windows\onyx-rust-icon.ico"
               if (-not (Test-Path $icon)) { $icon = "assets\onyx-rust-icon.ico" }
               if (-not (Test-Path $icon)) { throw "approved icon missing (installer/windows and assets)" }
-              $version = "0.1.0.0"
-              $m = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
-              if ($m) { $version = $m.Matches[0].Groups[1].Value }
-              if ($version -match '^\d+\.\d+\.\d+$') { $version = "$version.0" }
+              $version = $env:ONYX_VERSION
+              if (-not $version) { throw "ONYX_VERSION not set (version derivation step did not run)" }
               & pwsh -NoProfile -File installer\windows\install-onyx-rust.ps1 -ExePath $exe -Version $version -IconPath $icon -WhatIf
               if ($LASTEXITCODE -ne 0) { throw "install-onyx-rust.ps1 -WhatIf failed" }
               if (Test-Path "installer\windows\uninstall-onyx-rust.ps1") {
@@ -215,10 +260,8 @@ jobs:
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           if (Test-Path "installer\windows\build-windows.ps1") {
             Invoke-Timed "build-windows.ps1 installer package" {
-              $version = "0.1.0.0"
-              $m = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
-              if ($m) { $version = $m.Matches[0].Groups[1].Value }
-              if ($version -match '^\d+\.\d+\.\d+$') { $version = "$version.0" }
+              $version = $env:ONYX_VERSION
+              if (-not $version) { throw "ONYX_VERSION not set (version derivation step did not run)" }
               $outDir = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer"
               # Waiver ONLY so install/screenshot evidence is produced
               # while the UI is missing; the package gate step below
@@ -242,10 +285,8 @@ jobs:
         run: |
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           Invoke-Timed "chrome UI package gate" {
-            $version = "0.1.0.0"
-            $m = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
-            if ($m) { $version = $m.Matches[0].Groups[1].Value }
-            if ($version -match '^\d+\.\d+\.\d+$') { $version = "$version.0" }
+            $version = $env:ONYX_VERSION
+            if (-not $version) { throw "ONYX_VERSION not set (version derivation step did not run)" }
             $setup = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\OnyxRust-$version-stable\OnyxRustSetup.exe"
             $installedExe = Join-Path $env:LOCALAPPDATA 'ONYX\ONYX-RUST\Application\onyx-rust.exe'
             $gateOut = python ci/check_chrome_ui_gate.py --source crates/shell/cef-host/chrome_ui_html.h --host crates/shell/cef-host/stage7_host.cc --binary cef-payload/onyx-rust.dll --package $setup --require-c-path $installedExe 2>&1 | Out-String
@@ -278,10 +319,8 @@ jobs:
         run: |
           . "$env:RUNNER_TEMP\onyx-ci.ps1"
           Invoke-Timed "packaged install/screenshot/uninstall" {
-            $version = "0.1.0.0"
-            $m = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
-            if ($m) { $version = $m.Matches[0].Groups[1].Value }
-            if ($version -match '^\d+\.\d+\.\d+$') { $version = "$version.0" }
+            $version = $env:ONYX_VERSION
+            if (-not $version) { throw "ONYX_VERSION not set (version derivation step did not run)" }
             $setup = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\OnyxRust-$version-stable\OnyxRustSetup.exe"
             if (-not (Test-Path $setup)) { throw "packaged OnyxRustSetup.exe missing, cannot install/screenshot: $setup" }
             $onyxRoot = Join-Path $env:LOCALAPPDATA 'ONYX\ONYX-RUST'
@@ -302,6 +341,13 @@ jobs:
               & pwsh -NoProfile -File installer\windows\capture-top-bar.ps1 -ExePath $installedExe -OutputDir $shotDir
               if ($LASTEXITCODE -ne 0) { throw "top-bar screenshot failed (exit $LASTEXITCODE)" }
               Add-SummaryNote "top-bar screenshot: onyx-rust-top-bar.png + onyx-rust-window.png + top-bar-report.json in screenshot artifact"
+              $printDir = Join-Path $shotDir "print-dialog"
+              & pwsh -NoProfile -File installer\windows\capture-top-bar.ps1 -ExePath $installedExe -OutputDir $printDir -SettleSeconds 14 -BrowserArgs '--url=https://example.com/ --actions-after=8|print-system|'
+              if ($LASTEXITCODE -ne 0) { throw "Windows print dialog screenshot failed (exit $LASTEXITCODE)" }
+              $printLog = Get-Content (Join-Path $printDir 'host-stdout.log') -Raw
+              if ($printLog -notmatch 'PRINT_DIALOG opened') { throw "Windows print dialog did not open (no PRINT_DIALOG opened in host log)" }
+              if ($printLog -match 'defect-system-print') { throw "Windows printing fell into the Linux GTK/CUPS defect path" }
+              Add-SummaryNote "Windows printing: native CEF print dialog opened from installed browser, screenshot + host log in print-dialog artifact folder, no GTK/CUPS defect"
             } finally {
               $installedSetup = Join-Path $onyxRoot "Application\$version\setup.exe"
               if (Test-Path $installedSetup) {
@@ -314,6 +360,199 @@ jobs:
             if (Test-Path $onyxRoot) { throw "ONYX RUST root still present 60s after uninstall: $onyxRoot" }
             if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ONYX RUST') { throw "uninstall registry entry survived" }
             Add-SummaryNote "packaged uninstall: clean, root and registry entry gone"
+          }
+
+      # Self-update release: only on explicit workflow_dispatch
+      # publish_release=true, and only after every earlier step
+      # (tests, UI package gate, real install, screenshot) passed -
+      # no if: always(), so a red gate never publishes. Assets:
+      # OnyxRustSetup.exe + update-manifest.json {version, channel,
+      # url, sha256, size}; the browser host fetches the manifest
+      # from the latest release, verifies sha256/size, then runs
+      # the installer --silent --wait-for-onyx-exit
+      # --launch-after-update. Re-running replaces assets
+      # (--clobber) so a failed update test can be retried without
+      # a version bump; the manifest is regenerated to match.
+      - name: Publish GitHub Release (workflow_dispatch publish_release only)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "publish GitHub Release v$env:ONYX_VERSION" {
+            $version = $env:ONYX_VERSION
+            if (-not $version) { throw "ONYX_VERSION not set (version derivation step did not run)" }
+            $setup = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\OnyxRust-$version-stable\OnyxRustSetup.exe"
+            if (-not (Test-Path $setup)) { throw "packaged OnyxRustSetup.exe missing, cannot publish: $setup" }
+            $sha = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+            $size = (Get-Item $setup).Length
+            $tag = "v$version"
+            $url = "https://github.com/${{ github.repository }}/releases/download/$tag/OnyxRustSetup.exe"
+            $manifest = [ordered]@{
+              version = $version
+              channel = 'stable'
+              url     = $url
+              sha256  = $sha
+              size    = $size
+            }
+            $manifestPath = Join-Path (Split-Path -Parent $setup) 'update-manifest.json'
+            [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json) + "`n", (New-Object System.Text.UTF8Encoding($false)))
+            Get-Content $manifestPath
+            gh --version
+            if ($LASTEXITCODE -ne 0) { throw "gh CLI not available on runner" }
+            gh release view $tag --repo ${{ github.repository }} 2>$null | Out-Null
+            $exists = ($LASTEXITCODE -eq 0)
+            if ($exists) {
+              Write-Host "release $tag already exists; replacing its assets (--clobber) so the update test can be retried"
+              gh release upload $tag $setup $manifestPath --clobber --repo ${{ github.repository }}
+            } else {
+              gh release create $tag $setup $manifestPath --repo ${{ github.repository }} --target $env:GITHUB_SHA --title "ONYX RUST $version" --notes "ONYX RUST $version (stable, per-user installer, default C path). Self-update: the browser fetches update-manifest.json from the latest release, verifies the installer SHA-256/size, then applies it with rollback of the previous version. The installer is not code-signed yet."
+            }
+            if ($LASTEXITCODE -ne 0) { throw "gh release publish failed (exit $LASTEXITCODE)" }
+            $global:LASTEXITCODE = 0
+            Add-SummaryNote "GitHub Release $tag published: OnyxRustSetup.exe $size bytes sha256 $sha + update-manifest.json (url $url)"
+          }
+
+      # Real self-update test, only on workflow_dispatch with
+      # update_test_from=<previous_version>: install the previous
+      # release, plant a User Data marker, run the installed
+      # browser --apply-update-now (host fetches the latest-release
+      # manifest, so publish_release=true in the same run - or an
+      # already-published current release - is required), wait for
+      # Application\version.txt to become the current version, then
+      # verify marker/rollback/update-state/host UPDATE_* log.
+      # Then a bad-hash manifest (local file, real url+size, zero
+      # sha256, future version) must be rejected with the version
+      # unchanged. Cleans up with --delete-profile either way.
+      - name: Self-update test previous to current + bad-hash rejection (workflow_dispatch update_test_from only)
+        if: github.event_name == 'workflow_dispatch' && inputs.update_test_from != ''
+        env:
+          ONYX_UPDATE_TEST_FROM: ${{ inputs.update_test_from }}
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "self-update $env:ONYX_UPDATE_TEST_FROM -> $env:ONYX_VERSION" {
+            $version = $env:ONYX_VERSION
+            $previous = $env:ONYX_UPDATE_TEST_FROM
+            if (-not $version) { throw "ONYX_VERSION not set (version derivation step did not run)" }
+            if ($previous -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "update_test_from must be four numeric components, got: $previous" }
+            function Compare-Version4([string]$A, [string]$B) {
+              $pa = @($A.Split('.') | ForEach-Object { [long]$_ })
+              $pb = @($B.Split('.') | ForEach-Object { [long]$_ })
+              for ($i = 0; $i -lt 4; $i++) {
+                if ($pa[$i] -lt $pb[$i]) { return -1 }
+                if ($pa[$i] -gt $pb[$i]) { return 1 }
+              }
+              return 0
+            }
+            if ((Compare-Version4 $previous $version) -ge 0) { throw "update_test_from $previous is not older than current version $version" }
+            $onyxRoot = Join-Path $env:LOCALAPPDATA 'ONYX\ONYX-RUST'
+            $appDir = Join-Path $onyxRoot 'Application'
+            $installedExe = Join-Path $appDir 'onyx-rust.exe'
+            $versionTxtPath = Join-Path $appDir 'version.txt'
+            if (Test-Path $appDir) { throw "ONYX RUST already installed at $appDir; refusing to clobber it for the update test" }
+            function Stop-OnyxProcesses {
+              Get-Process -Name 'onyx-rust' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -and $_.Path.StartsWith($appDir) } |
+                ForEach-Object { Write-Host "stopping onyx-rust pid $($_.Id)"; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+              Start-Sleep -Seconds 2
+            }
+            function Get-InstalledVersion {
+              if (Test-Path $versionTxtPath) { return (Get-Content $versionTxtPath -Raw).Trim() }
+              return $null
+            }
+            $workDir = Join-Path $env:RUNNER_TEMP 'onyx-update-test'
+            New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+            try {
+              $prevSetup = Join-Path $workDir 'OnyxRustSetup-previous.exe'
+              $prevUrl = "https://github.com/${{ github.repository }}/releases/download/v$previous/OnyxRustSetup.exe"
+              Write-Host "downloading previous installer: $prevUrl"
+              Invoke-WebRequest -Uri $prevUrl -OutFile $prevSetup -UseBasicParsing
+              if ((Get-Item $prevSetup).Length -lt 2) { throw "previous installer download is empty: $prevUrl" }
+              & $prevSetup --silent
+              if ($LASTEXITCODE -ne 0) { throw "previous installer --silent failed (exit $LASTEXITCODE)" }
+              if (-not (Test-Path $installedExe)) { throw "previous version did not install $installedExe" }
+              $before = Get-InstalledVersion
+              if ($before -and $before -ne $previous) { throw "version.txt after previous install is '$before', expected '$previous'" }
+              if (-not $before) {
+                Write-Host "NOTE: previous installer wrote no version.txt (pre-self-update build); checking its version dir instead"
+                if (-not (Test-Path (Join-Path $appDir "$previous\setup.exe"))) { throw "previous version dir $previous\setup.exe missing after install" }
+              }
+              $userData = Join-Path $onyxRoot 'User Data'
+              New-Item -ItemType Directory -Force -Path $userData | Out-Null
+              $marker = Join-Path $userData 'onyx-update-test-marker.txt'
+              $markerText = 'update-marker-' + [Guid]::NewGuid().ToString('N')
+              [System.IO.File]::WriteAllText($marker, $markerText)
+
+              $hostLog = Join-Path $workDir 'host-update.log'
+              $hostErr = Join-Path $workDir 'host-update.err.log'
+              Write-Host "launching installed $previous with --apply-update-now --hold-seconds=90"
+              $proc = Start-Process -FilePath $installedExe -ArgumentList @('--apply-update-now', '--hold-seconds=90') -WorkingDirectory $appDir -RedirectStandardOutput $hostLog -RedirectStandardError $hostErr -PassThru
+              $deadline = (Get-Date).AddSeconds(600)
+              $updated = $false
+              while ((Get-Date) -lt $deadline) {
+                if ((Get-InstalledVersion) -eq $version) { $updated = $true; break }
+                Start-Sleep -Seconds 5
+              }
+              if (Test-Path $hostLog) { Write-Host '--- host update log (last 80 lines) ---'; Get-Content $hostLog | Select-Object -Last 80 | Write-Host }
+              if (Test-Path $hostErr) { Write-Host '--- host update stderr (last 40 lines) ---'; Get-Content $hostErr | Select-Object -Last 40 | Write-Host }
+              if (-not $updated) { throw "self-update did not reach $version within 600s (version.txt='$(Get-InstalledVersion)'); see host log above - is the current release published as latest?" }
+              Write-Host "version.txt reached $version"
+              Start-Sleep -Seconds 5
+              Stop-OnyxProcesses
+              if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+              if ((Get-Content $marker -Raw) -ne $markerText) { throw 'User Data marker changed or lost during self-update' }
+              $state = Get-Content (Join-Path $appDir 'update-state.json') -Raw | ConvertFrom-Json
+              if ($state.version -ne $version) { throw "update-state.json version '$($state.version)' != '$version'" }
+              if ($state.previous_version -ne $previous) { throw "update-state.json previous_version '$($state.previous_version)' != '$previous'" }
+              $rollbackExe = Join-Path $appDir "rollback\$previous\onyx-rust.exe"
+              if (-not (Test-Path $rollbackExe)) { throw "rollback copy of previous version missing: $rollbackExe" }
+              $logText = Get-Content $hostLog -Raw
+              if ($logText -notmatch 'UPDATE_') { throw 'host log has no UPDATE_* lines for the self-update' }
+              ($logText -split "`n" | Where-Object { $_ -match 'UPDATE_' }) | ForEach-Object { Write-Host "host: $_" }
+              Add-SummaryNote "self-update $previous -> $version PASSED: version.txt updated, User Data marker preserved, rollback\$previous present, update-state previous_version=$previous, host log has UPDATE_* lines"
+
+              $currentSetup = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\OnyxRust-$version-stable\OnyxRustSetup.exe"
+              if (-not (Test-Path $currentSetup)) { throw "current packaged setup missing for bad-hash manifest size: $currentSetup" }
+              $future = '{0}.0.0.0' -f ([long]$version.Split('.')[0] + 1)
+              $badManifest = [ordered]@{
+                version = $future
+                channel = 'stable'
+                url     = "https://github.com/${{ github.repository }}/releases/download/v$version/OnyxRustSetup.exe"
+                sha256  = ('0' * 64)
+                size    = (Get-Item $currentSetup).Length
+              }
+              $badManifestPath = Join-Path $workDir 'bad-hash-manifest.json'
+              [System.IO.File]::WriteAllText($badManifestPath, ($badManifest | ConvertTo-Json) + "`n", (New-Object System.Text.UTF8Encoding($false)))
+              $badManifestUrl = ([Uri]$badManifestPath).AbsoluteUri
+              Write-Host "bad-hash manifest: $badManifestUrl (version $future, real url+size, sha256 all zeros)"
+              $rejectLog = Join-Path $workDir 'host-reject.log'
+              $rejectErr = Join-Path $workDir 'host-reject.err.log'
+              $proc2 = Start-Process -FilePath $installedExe -ArgumentList @('--apply-update-now', "--update-manifest-url=$badManifestUrl", '--hold-seconds=90') -WorkingDirectory $appDir -RedirectStandardOutput $rejectLog -RedirectStandardError $rejectErr -PassThru
+              $deadline = (Get-Date).AddSeconds(300)
+              while (-not $proc2.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 5; $proc2.Refresh() }
+              if (-not $proc2.HasExited) { Write-Host 'bad-hash browser still running after 300s; stopping it and judging by log + version.txt' }
+              Stop-OnyxProcesses
+              if (Test-Path $rejectLog) { Write-Host '--- host rejection log (last 80 lines) ---'; Get-Content $rejectLog | Select-Object -Last 80 | Write-Host }
+              if ((Get-InstalledVersion) -ne $version) { throw "bad-hash update changed version.txt to '$(Get-InstalledVersion)'" }
+              if ((Get-Content $marker -Raw) -ne $markerText) { throw 'User Data marker changed during bad-hash rejection' }
+              $rejectText = Get-Content $rejectLog -Raw
+              if ($rejectText -notmatch 'UPDATE_[A-Z_]*(REJECT|HASH|SHA256|MISMATCH)') { throw 'host log has no UPDATE_* hash-rejection line for the bad-hash manifest' }
+              ($rejectText -split "`n" | Where-Object { $_ -match 'UPDATE_' }) | ForEach-Object { Write-Host "host: $_" }
+              Add-SummaryNote "bad-hash rejection PASSED: version stayed $version, User Data marker preserved, host log shows UPDATE_* hash rejection"
+            } finally {
+              Stop-OnyxProcesses
+              $installedSetup = Join-Path $appDir "$version\setup.exe"
+              if (-not (Test-Path $installedSetup)) { $installedSetup = Join-Path $appDir "$previous\setup.exe" }
+              if (Test-Path $installedSetup) {
+                Write-Host 'cleanup: uninstalling the update-test install (--delete-profile)'
+                & $installedSetup --uninstall --silent --delete-profile
+                Write-Host "cleanup uninstall exit: $LASTEXITCODE"
+                $deadline = (Get-Date).AddSeconds(60)
+                while ((Test-Path $onyxRoot) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+                if (Test-Path $onyxRoot) { Write-Host "WARNING: $onyxRoot still present after cleanup uninstall" }
+              }
+              $global:LASTEXITCODE = 0
+            }
           }
 
       - name: win-host --self-test (only if present; absence is reported)
