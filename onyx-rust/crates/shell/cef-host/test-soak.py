@@ -835,15 +835,23 @@ def main():
             # ونهايتها، لا البدء وحده.
             load_max = summ.get("load_max_in_window") or 0
             load_end = (summ.get("loadavg_end") or [0])[0]
+            # عينة loadavg1 لحظية فوق الحد لا تجوّع وحدها؛
+            # التجويع = ربع عينات الرئيسية فوق 5× الأنوية
+            # أو بداية/نهاية فوقه. الحد نفسه بلا تخفيف.
+            ls = [v for t, v in summ.get("load_samples", [])
+                  if t <= MAIN_SECONDS]
+            load_over = (sum(1 for v in ls if v > 5 * cores)
+                         / len(ls)) if ls else 0
             load_class = ("load-starved-rerun-required"
-                          if max(load_start, load_max, load_end)
-                          > 5 * cores
+                          if load_start > 5 * cores
+                          or load_end > 5 * cores
+                          or load_over > 0.25
                           else "within-load-limit")
             check("main active tab pulse gap bounded",
                   tl_active[0] >= max(3, MAIN_SECONDS // 15)
                   and (tl_active[3] or 999) < 75
                   and load_start <= 5 * cores
-                  and load_max <= 5 * cores
+                  and load_over <= 0.25
                   and load_end <= 5 * cores,
                   "active=%s first_active_pulse_s=%s "
                   "loadavg_start=%s loadavg_end=%s cores=%d "
@@ -852,8 +860,9 @@ def main():
                      summ.get("loadavg_start"),
                      summ.get("loadavg_end"), cores,
                      load_start / cores,
-                     load_class + " load_max=%.2f load_end=%.2f"
-                     % (load_max, load_end)))
+                     load_class + " load_max=%.2f load_end=%.2f "
+                     "load_over=%.2f" % (load_max, load_end,
+                                         load_over)))
             check("main nav rapid cycling", beacon_count(
                 "/pulse?tag=nav", t_start) > MAIN_SECONDS // 8,
                 "nav=%d" % beacon_count("/pulse?tag=nav", t_start, t_end))

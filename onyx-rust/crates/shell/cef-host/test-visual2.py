@@ -343,13 +343,6 @@ def main():
                   "chip=%s plate=%d" % (chip, plate))
         else:
             note("group chip exact px/plate before", (chip, plate))
-        # سحب تبويب بماوس حقيقي RTL يمينًا إلى يسارًا
-        mouse.drag(430, 40, 1050, 40)
-        ok = app.wait_for(["TAB_MOVED from=3 to=1"],
-                          timeout=20)
-        check("mouse tab drag reorder (XTest) TAB_MOVED 3->1",
-              ok, app.buf[-400:])
-        app.shot("02-tabs-after-drag-ar.png", settle=2.0)
         # S900CR-16: نقر رقاقة المجموعة بماوس XTest حقيقي
         # يطوي/يفتح المجموعة (TAB_GROUP_TOGGLED في السجل).
         if chip[0]:
@@ -362,6 +355,13 @@ def main():
             ok = False
         check("group chip click toggles group (XTest)", ok,
               app.buf[-400:])
+        # سحب تبويب بماوس حقيقي RTL يمينًا إلى يسارًا
+        mouse.drag(430, 40, 1050, 40)
+        ok = app.wait_for(["TAB_MOVED from=3 to=1"],
+                          timeout=20)
+        check("mouse tab drag reorder (XTest) TAB_MOVED 3->1",
+              ok, app.buf[-400:])
+        app.shot("02-tabs-after-drag-ar.png", settle=2.0)
         logs.append(app.stop())
 
         # 2) favicons GIF/WebP/SVG/WebP-lossless: تشغيلة
@@ -372,7 +372,8 @@ def main():
                 ("webp", lambda c: c[0] < 90 and c[1] > 150 and c[2] > 170),
                 ("svg", lambda c: c[0] < 90 and c[1] > 150 and c[2] < 130),
                 ("webpll", lambda c: c[0] < 90 and c[1] > 150 and c[2] > 170),
-                ("jpeg", lambda c: c[0] > 180 and c[1] > 140 and c[2] < 90)]):
+                ("jpeg", lambda c: c[0] > 220 and 170 < c[1] < 220
+                 and c[2] < 40)]):
             profile = BASE + "/fav" + name
             fixture(profile)
             app = Launch(display, profile,

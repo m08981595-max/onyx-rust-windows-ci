@@ -93,6 +93,15 @@ try:
              'downloads-ar-panel', seed=True, clicks=[
                  ('dl-icon', 297, 102, 'DOWNLOAD_PANEL open',
                   'downloads-ar-panel-open'),
+                 ('dl-icon-again', 297, 102, None, None),
+                 ('dl-cancel', 465, 330, 'DOWNLOAD_CONTROL cancel',
+                  'downloads-ar-cancel'),
+                 ('dl-close-x', 305, 165, 'DOWNLOAD_PANEL closed',
+                  'downloads-ar-closed-x'),
+                 ('dl-icon-reopen', 297, 102, 'DOWNLOAD_PANEL open',
+                  'downloads-ar-reopen'),
+                 ('dl-outside', 900, 500, None,
+                  'downloads-ar-outside-close'),
              ])
 finally:
     xv.terminate()

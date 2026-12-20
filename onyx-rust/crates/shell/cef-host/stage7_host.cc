@@ -5214,6 +5214,27 @@ class ChromeUiDelegate : public CefBrowserViewDelegate {
   }
   IMPLEMENT_REFCOUNTING(ChromeUiDelegate);
 };
+class DownloadsViewDelegate : public CefBrowserViewDelegate {
+ public:
+  std::function<void(int)> on_browser;
+  void OnBrowserCreated(CefRefPtr<CefBrowserView> view,
+                        CefRefPtr<CefBrowser> browser) override {
+    if (on_browser && browser) on_browser(browser->GetIdentifier());
+  }
+  cef_runtime_style_t GetBrowserRuntimeStyle() override {
+    return CEF_RUNTIME_STYLE_ALLOY;
+  }
+  CefSize GetPreferredSize(CefRefPtr<CefView>) override {
+    return CefSize(310, 270);
+  }
+  CefSize GetMinimumSize(CefRefPtr<CefView>) override {
+    return CefSize(310, 270);
+  }
+  CefSize GetMaximumSize(CefRefPtr<CefView>) override {
+    return CefSize(310, 270);
+  }
+  IMPLEMENT_REFCOUNTING(DownloadsViewDelegate);
+};
 class ChromeQueryHandler : public CefMessageRouterBrowserSide::Handler {
  public:
   std::function<bool(CefRefPtr<CefBrowser>, const std::string&)> on_query;
@@ -5321,6 +5342,62 @@ class ChromeUiClient : public CefClient,
   IMPLEMENT_REFCOUNTING(ChromeUiClient);
 };
 
+// Downloads panel: frameless overlay window floating above the
+// page under the toolbar icon (never pushes content / black band).
+class DownloadsPopup : public CefWindowDelegate {
+ public:
+  DownloadsPopup(std::string html, CefRefPtr<ChromeUiClient> client,
+                 CefRefPtr<CefRequestContext> context, CefRect bounds,
+                 std::function<void()> on_close,
+                 std::function<void(int)> on_browser)
+      : html_(std::move(html)), client_(client), context_(context),
+        bounds_(bounds),
+        on_close_(std::move(on_close)),
+        on_browser_(std::move(on_browser)) {}
+  cef_runtime_style_t GetWindowRuntimeStyle() override {
+    return CEF_RUNTIME_STYLE_ALLOY;
+  }
+  bool IsFrameless(CefRefPtr<CefWindow>) override { return true; }
+  CefRect GetInitialBounds(CefRefPtr<CefWindow>) override {
+    return bounds_;
+  }
+  void OnWindowCreated(CefRefPtr<CefWindow> window) override {
+    window_ = window;
+    window->SetTitle("التنزيلات");
+    window->SetBackgroundColor(CefColorSetARGB(255, 16, 16, 19));
+    CefBrowserSettings settings;
+    settings.background_color = CefColorSetARGB(255, 16, 16, 19);
+    auto view = CefBrowserView::CreateBrowserView(
+        client_, DataUrl(html_), settings, nullptr,
+        context_, [this]() {
+          auto* d = new DownloadsViewDelegate();
+          d->on_browser = on_browser_;
+          return d;
+        }());
+    window->SetToFillLayout();
+    window->AddChildView(view);
+    if (view->GetBrowser() && on_browser_)
+      on_browser_(view->GetBrowser()->GetIdentifier());
+    window->Show();
+  }
+  void OnWindowActivationChanged(CefRefPtr<CefWindow>, bool active) override {
+    if (!active && window_) window_->Close();
+  }
+  void OnWindowDestroyed(CefRefPtr<CefWindow>) override {
+    if (on_close_) on_close_();
+  }
+  void Close() { if (window_) window_->Close(); }
+ private:
+  std::string html_;
+  CefRefPtr<ChromeUiClient> client_;
+  CefRefPtr<CefRequestContext> context_;
+  CefRect bounds_;
+  std::function<void()> on_close_;
+  std::function<void(int)> on_browser_;
+  CefRefPtr<CefWindow> window_;
+  IMPLEMENT_REFCOUNTING(DownloadsPopup);
+};
+
 class ShellWindow : public CefWindowDelegate,
                     public CefTextfieldDelegate,
                     public CefMenuButtonDelegate,
@@ -5410,8 +5487,7 @@ class ShellWindow : public CefWindowDelegate,
       int milli = static_cast<int>(scale * 1000 + 0.5);
       if (milli != chrome_scale_milli_ && chrome_delegate_) {
         chrome_scale_milli_ = milli;
-        SetChromeHeight(static_cast<int>(190 * scale + 0.5) +
-                        (dl_panel_open_ ? 270 : 0));
+        SetChromeHeight(static_cast<int>(190 * scale + 0.5));
         Log("CHROME_SCALE", "scale=" + std::to_string(milli) +
                                 " height=" +
                                 std::to_string(
@@ -6038,6 +6114,10 @@ class ShellWindow : public CefWindowDelegate,
   SizedPanelDelegate* chrome_delegate_ = nullptr;
   int chrome_scale_milli_ = 720;  // responsive chrome scale x1000
   bool dl_panel_open_ = false;
+  CefRefPtr<DownloadsPopup> dl_popup_;
+  int dl_popup_browser_id_ = 0;
+  void ShowDownloadsPanel();
+  void HideDownloadsPanel();
   CefRefPtr<ChromeUiClient> chrome_client_;
   CefRefPtr<CefMessageRouterBrowserSide> chrome_router_;
   ChromeQueryHandler chrome_query_handler_;
@@ -12385,6 +12465,112 @@ void ShellWindow::SetChromeHeight(int height) {
   if (window_) window_->Layout();
 }
 
+
+void ShellWindow::HideDownloadsPanel() {
+  if (dl_popup_) {
+    auto popup = dl_popup_;
+    dl_popup_ = nullptr;
+    dl_popup_browser_id_ = 0;
+    dl_panel_open_ = false;
+    popup->Close();
+    Log("DOWNLOAD_PANEL", "closed");
+  }
+}
+
+void ShellWindow::ShowDownloadsPanel() {
+  if (dl_popup_) { HideDownloadsPanel(); return; }
+  bool en = !g_profile.Ar();
+  std::ifstream din(DataDir() + "/downloads.txt");
+  std::string line;
+  std::vector<std::string> rows;
+  while (std::getline(din, line))
+    if (!line.empty()) rows.push_back(line);
+  int active = 0;
+  std::string items;
+  size_t shown = 0;
+  for (size_t ri = rows.size(); ri-- > 0 && shown < 6;) {
+    std::vector<std::string> f;
+    size_t st = 0;
+    while (true) {
+      size_t t = rows[ri].find('\t', st);
+      if (t == std::string::npos) { f.push_back(rows[ri].substr(st)); break; }
+      f.push_back(rows[ri].substr(st, t - st));
+      st = t + 1;
+    }
+    if (f.size() < 7) continue;
+    ++shown;
+    long long recv = std::atoll(f[4].c_str());
+    long long total = std::atoll(f[5].c_str());
+    int pc = total > 0 ? static_cast<int>(std::min<long long>(100, recv * 100 / total)) : 0;
+    if (f[6] == "in_progress") ++active;
+    auto btn = [&](const char* op, const char* ar, const char* e) {
+      return std::string("<button data-dl=\"") + op + "\" data-id=\"" + f[0] +
+             "\">" + (en ? e : ar) + "</button>";
+    };
+    std::string btns;
+    if (f[6] == "in_progress") btns = btn("pause", "إيقاف", "Pause") + btn("cancel", "إلغاء", "Cancel");
+    else if (f[6] == "complete") btns = btn("open", "فتح", "Open") + btn("reveal", "المجلد", "Folder");
+    else btns = btn("resume", "استئناف", "Resume") + btn("cancel", "إلغاء", "Cancel");
+    items += "<div class=\"it\"><div class=\"row\"><span class=\"nm\">" +
+             ChromeJsonEscape(f[3]) + "</span><span class=\"pc\">" +
+             std::to_string(pc) + "%</span></div><div class=\"bar\"><div style=\"width:" +
+             std::to_string(pc) + "%\"></div></div><div class=\"btns\">" + btns +
+             "</div></div>";
+  }
+  if (items.empty())
+    items = std::string("<div class=\"empty\">") +
+            (en ? "No downloads yet" : "لا تنزيلات بعد") + "</div>";
+  std::string html =
+      "<!doctype html><!--ONYX_DL_PANEL--><html lang=\"" + std::string(en ? "en" : "ar") +
+      "\" dir=\"" + (en ? "ltr" : "rtl") + "\"><head><meta charset=\"utf-8\"><style>"
+      "body{margin:0;background:linear-gradient(180deg,#17171b,#101013);color:#e8ddc4;"
+      "font-family:sans-serif;font-size:14px;border:1px solid rgba(199,178,128,.45);"
+      "border-radius:14px;padding:14px 16px;box-sizing:border-box;height:100vh;overflow-y:auto}"
+      ".hd{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}"
+      ".hd b{color:#f2e1b8;font-size:15px}.act{color:#ab9876;font-size:12px}"
+      "#x{background:none;border:1px solid rgba(199,178,128,.45);color:#f2e1b8;"
+      "border-radius:8px;width:28px;height:28px;font-size:15px;cursor:pointer;line-height:1}"
+      ".it{padding:9px 0;border-top:1px solid rgba(199,178,128,.18)}"
+      ".row{display:flex;justify-content:space-between;gap:10px}"
+      ".nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pc{color:#c7b280}"
+      ".bar{height:5px;border-radius:3px;background:rgba(199,178,128,.15);margin:7px 0}"
+      ".bar div{height:5px;border-radius:3px;background:#c7b280}"
+      ".btns{display:flex;gap:7px;flex-wrap:wrap}"
+      ".btns button{background:#1c1a19;color:#f2e1b8;border:1px solid rgba(199,178,128,.45);"
+      "border-radius:8px;padding:4px 12px;font-size:13px;cursor:pointer}"
+      ".empty{color:#ab9876}</style></head><body>"
+      "<div class=\"hd\"><b>" + (en ? "Downloads" : "التنزيلات") +
+      "</b><span class=\"act\">" + std::to_string(active) + " " +
+      (en ? "active" : "نشط") +
+      "</span><button id=\"x\" title=\"" + (en ? "Close" : "إغلاق") +
+      "\">×</button></div>" + items +
+      "<script>var send=function(o){if(window.cefQuery)cefQuery({request:JSON.stringify(o),onSuccess:function(){},onFailure:function(){}});};"
+      "var until=Date.now()+6000;"
+      "setInterval(function(){if(Date.now()>until)send({a:'dl-close'});},500);"
+      "document.getElementById('x').onclick=function(){send({a:'dl-close'});};"
+      "document.querySelectorAll('button[data-dl]').forEach(function(b){"
+      "b.onclick=function(){until=Date.now()+6000;"
+      "send({a:'dl-control',op:b.getAttribute('data-dl'),i:parseInt(b.getAttribute('data-id'),10)});};});"
+      "</script></body></html>";
+  CefRect wb = window_ ? window_->GetBounds() : CefRect(0, 0, g_opt.width, g_opt.height);
+  int pw = 310, ph = 270;
+  int px = en ? wb.x + wb.width - 510 : wb.x + 274;
+  if (wb.width != 1280) {
+    px = en ? wb.x + wb.width - static_cast<int>(510.0 * wb.width / 1280)
+            : wb.x + static_cast<int>(274.0 * wb.width / 1280);
+  }
+  int py = wb.y + static_cast<int>(190 * chrome_scale_milli_ / 1000.0 + 0.5) + 6;
+  dl_popup_ = new DownloadsPopup(
+      html, chrome_client_, request_context_, CefRect(px, py, pw, ph),
+      [this]() {
+        if (dl_popup_) { dl_popup_ = nullptr; dl_popup_browser_id_ = 0; dl_panel_open_ = false; }
+      },
+      [this](int id) { dl_popup_browser_id_ = id; });
+  dl_panel_open_ = true;
+  CefWindow::CreateTopLevelWindow(dl_popup_);
+  Log("DOWNLOAD_PANEL", "open overlay");
+}
+
 void ShellWindow::ChromeLoaded() {
   if (!chrome_view_ || !chrome_view_->GetBrowser()) return;
   chrome_browser_id_ = chrome_view_->GetBrowser()->GetIdentifier();
@@ -12402,7 +12588,7 @@ void ShellWindow::ChromeLoaded() {
   '.tab .label{overflow:hidden;text-overflow:ellipsis}'+
   'input.url{background:none;border:0;outline:none;font:inherit;min-width:0}'+
   '.tabbar{-webkit-app-region:drag}'+
-  '.tabbar button,.tab,.tabs-menu{-webkit-app-region:no-drag}'+
+  '.tabbar button,.tab,.tabs-menu,.gchip{-webkit-app-region:no-drag}'+
   // TEAM29: زر تقدم بأسلوب كود عبد الله نفسه (نفس
   // .tb.right، سهم معكوس، خافت .5 كالرجوع حتى يفعَّل).
   // ملف عبد الله لا يُمس؛ الزر حقن جسر معلن كغيره.
@@ -12643,16 +12829,8 @@ void ShellWindow::ChromeLoaded() {
      var omni=document.querySelector('.omnibox');
      omni.parentNode.insertBefore(dlBtn,omni);
      dlBtn.onclick=function(e){e.stopPropagation();
-       window.__onyxDlOpen=!window.__onyxDlOpen;
-       send({a:'dl-panel',x:window.__onyxDlOpen?1:0});
-       window.__onyxDlUntil=Date.now()+6000;
-       if(window.__onyxDlRender)window.__onyxDlRender();};
-     document.addEventListener('click',function(e){
-       var panel=document.getElementById('onyx-dl-panel');
-       if(window.__onyxDlOpen&&panel&&!panel.contains(e.target)){
-         window.__onyxDlOpen=false;
-         send({a:'dl-panel',x:0});
-         if(window.__onyxDlRender)window.__onyxDlRender();}});
+       send({a:'dl-panel',x:1});
+     };
    }
    var dl=s.dl||[];
    var active=dl.filter(function(d){return d.state==='in_progress';});
@@ -12670,41 +12848,8 @@ void ShellWindow::ChromeLoaded() {
      window.__onyxDlSeen=active[0].id;
      window.__onyxDlOpen=true;
      send({a:'dl-panel',x:1});
-     window.__onyxDlUntil=Date.now()+6000;
    }
    if(!active.length)window.__onyxDlSeen=0;
-   window.__onyxDlRender=function(){
-     var panel=document.getElementById('onyx-dl-panel');
-     if(!window.__onyxDlOpen){if(panel)panel.remove();return;}
-     if(!panel){panel=document.createElement('div');
-       panel.id='onyx-dl-panel';
-       panel.style.cssText='position:fixed;top:196px;left:380px;z-index:98;width:430px;max-width:92vw;max-height:360px;overflow-y:auto;background:linear-gradient(180deg,#17171b,#101013);color:#e8ddc4;border:1px solid rgba(217,169,63,.45);border-radius:16px;padding:16px 18px;box-shadow:0 14px 40px rgba(0,0,0,.6);font-size:19px';
-       document.body.appendChild(panel);}
-     var en=s.lang==='en';
-     panel.style.left=en?'auto':'380px';panel.style.right=en?'278px':'auto';
-     var html='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b style="color:#f0d48a">'+(en?'Downloads':'التنزيلات')+'</b><span style="color:#9a8f78;font-size:16px">'+active.length+' '+(en?'active':'نشط')+'</span></div>';
-     if(!dl.length)html+='<div style="color:#9a8f78">'+(en?'No downloads yet':'لا تنزيلات بعد')+'</div>';
-     dl.forEach(function(d){
-       var pc=d.total>0?Math.min(100,Math.round(d.recv*100/d.total)):0;
-       html+='<div style="padding:10px 0;border-top:1px solid rgba(217,169,63,.18)">'+
-        '<div style="display:flex;justify-content:space-between;gap:10px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+d.name+'</span><span style="color:#c7b280">'+pc+'%</span></div>'+
-        '<div style="height:6px;border-radius:3px;background:rgba(217,169,63,.15);margin:8px 0"><div style="height:6px;border-radius:3px;background:#c7b280;width:'+pc+'%"></div></div>'+
-        '<div style="display:flex;gap:8px;flex-wrap:wrap">';
-       var btn=function(op,label){return '<button data-dl="'+op+'" data-id="'+d.id+'" style="background:#1c1a14;color:#f0d48a;border:1px solid rgba(217,169,63,.45);border-radius:9px;padding:4px 12px;font-size:17px;cursor:pointer">'+label+'</button>';};
-       if(d.state==='in_progress')html+=btn('pause',en?'Pause':'إيقاف')+btn('cancel',en?'Cancel':'إلغاء');
-       else if(d.state==='complete')html+=btn('open',en?'Open':'فتح')+btn('reveal',en?'Folder':'المجلد');
-       else html+=btn('resume',en?'Resume':'استئناف')+btn('cancel',en?'Cancel':'إلغاء');
-       html+='</div></div>';});
-     panel.innerHTML=html;
-     panel.querySelectorAll('button[data-dl]').forEach(function(b){
-       b.onclick=function(e){e.stopPropagation();
-         window.__onyxDlUntil=Date.now()+6000;
-         send({a:'dl-control',op:b.dataset.dl,i:parseInt(b.dataset.id,10)});};});
-   };
-   if(window.__onyxDlOpen&&Date.now()>window.__onyxDlUntil){
-     window.__onyxDlOpen=false;
-     send({a:'dl-panel',x:0});}
-   window.__onyxDlRender();
  };
  var _br=document.querySelector('.browser').getBoundingClientRect();
  var _tab=document.querySelector('.tab').getBoundingClientRect();
@@ -12736,10 +12881,14 @@ void ShellWindow::ChromeLoaded() {
 bool ShellWindow::HandleChromeQuery(CefRefPtr<CefBrowser> browser,
                                     const std::string& json) {
   // حارس: متصفح الكروم وحده؛ أي صفحة ويب مرفوضة.
-  if (!browser || browser->GetIdentifier() != chrome_browser_id_)
-    return false;
   std::string action;
   if (!ChromeJsonString(json, "a", &action)) return false;
+  bool from_popup = browser && dl_popup_browser_id_ != 0 &&
+                    browser->GetIdentifier() == dl_popup_browser_id_;
+  if (!browser ||
+      (browser->GetIdentifier() != chrome_browser_id_ &&
+       !(from_popup && (action == "dl-control" || action == "dl-close"))))
+    return false;
   int x = ChromeJsonInt(json, "x", 0);
   int y = ChromeJsonInt(json, "y", 0);
   int i = ChromeJsonInt(json, "i", -1);
@@ -12763,10 +12912,9 @@ bool ShellWindow::HandleChromeQuery(CefRefPtr<CefBrowser> browser,
       else window_->Maximize();
     }
   } else if (action == "dl-panel") {
-    dl_panel_open_ = x != 0;
-    int base = static_cast<int>(190 * chrome_scale_milli_ / 1000.0 + 0.5);
-    SetChromeHeight(base + (dl_panel_open_ ? 270 : 0));
-    Log("DOWNLOAD_PANEL", dl_panel_open_ ? "open" : "closed");
+    if (x != 0) ShowDownloadsPanel(); else HideDownloadsPanel();
+  } else if (action == "dl-close") {
+    HideDownloadsPanel();
   } else if (action == "dl-control") {
     std::string op;
     ChromeJsonString(json, "op", &op);
@@ -16159,6 +16307,10 @@ bool ShellWindow::DownloadControl(
       Log("DOWNLOAD_PENDING_CANCELED", std::to_string(id));
       return true;
     }
+    UpsertDownloadRecord(DataDir(), id, record_url, record_name,
+                         record_received, record_total, "canceled");
+    Log("DOWNLOAD_CONTROL", action + " id=" + std::to_string(id));
+    return true;
   }
   if (action == "open" || action == "reveal") {
     DownloadOpenReveal(id, record_name, action == "reveal");
@@ -18365,7 +18517,8 @@ class Stage1RenderHandler : public CefRenderProcessHandler {
     {
       std::string u = frame->GetURL().ToString();
       if (frame->IsMain() && u.rfind("data:text/html", 0) == 0 &&
-          u.find("Browser%20Chrome") != std::string::npos)
+          (u.find("Browser%20Chrome") != std::string::npos ||
+           u.find("ONYX_DL_PANEL") != std::string::npos))
         ChromeRouter()->OnContextCreated(browser, frame, context);
     }
     CefRefPtr<CefV8Value> global = context->GetGlobal();
