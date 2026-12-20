@@ -41,13 +41,17 @@
 #include <set>
 #include <vector>
 #include <cerrno>
-#include <dirent.h>
 #include <fcntl.h>
 #include <csignal>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include "win_compat.h"  // Windows CEF: نفس المضيف، توافق Win32 فقط
+#else
+#include <dirent.h>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <pango/pangocairo.h>  // TEAM22: تشكيل عربي لعنوان التبويب
+#endif
 #include "sandbox_gate.h"
 #include "chrome_soft_geometry.h"  // TEAM21: طرفا الحبة وجناحا النشط
 #include "ntp_background.h"  // TEAM19: خلفية NTP + زجاج السكة
@@ -222,6 +226,9 @@ int onyx_favicon_cache_fresh(long long, long long);
 #include "include/cef_urlrequest.h"
 #include "include/cef_cookie.h"
 #include "include/cef_version_info.h"
+#ifdef _WIN32
+#include "include/cef_sandbox_win.h"  // bootstrap + sandbox_info
+#endif
 #include "include/cef_v8.h"
 #include "include/views/cef_box_layout.h"
 #include "include/views/cef_browser_view.h"
@@ -1318,6 +1325,76 @@ inline CefRefPtr<CefImage> MakeTextImage(const std::string& text, int w,
       canvas.FlushCoverage();
     }
   }
+#ifdef _WIN32
+  // Windows: رسم نص GDI على DIB بنفس Canvas (تشكيل عربي من
+  // نظام Windows نفسه؛ Segoe UI كما خط واجهة عبد الله).
+  {
+    int avail = badge ? 26
+                : w - text_x0 - (glyph_kind >= 0 && align_right
+                                     ? static_cast<int>(h * 0.72f) + 10
+                                     : 2);
+    avail = std::max(8, avail);
+    int u16len = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1,
+                                     nullptr, 0);
+    std::wstring wtext(u16len > 0 ? u16len : 1, L'\0');
+    if (u16len > 0)
+      MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wtext.data(),
+                          u16len);
+    if (!wtext.empty() && wtext.back() == L'\0') wtext.pop_back();
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;  // top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits,
+                                   nullptr, 0);
+    if (dc && dib && bits) {
+      HGDIOBJ old_bmp = SelectObject(dc, dib);
+      auto* px = static_cast<uint8_t*>(bits);
+      for (int i = 0; i < w * h; ++i) {  // RGBA -> BGRA لـGDI
+        px[i * 4] = canvas.px[i * 4 + 2];
+        px[i * 4 + 1] = canvas.px[i * 4 + 1];
+        px[i * 4 + 2] = canvas.px[i * 4];
+        px[i * 4 + 3] = canvas.px[i * 4 + 3];
+      }
+      HFONT font = CreateFontW(
+          -static_cast<int>(font_px), 0, 0, 0, FW_NORMAL, FALSE, FALSE,
+          FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+          CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+          DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+      HGDIOBJ old_font = SelectObject(dc, font);
+      SetBkMode(dc, TRANSPARENT);
+      SetTextColor(dc, RGB(CefColorGetR(fg), CefColorGetG(fg),
+                           CefColorGetB(fg)));
+      RECT rect;
+      if (badge) {
+        rect = {w - 30, h / 2 + 1, w - 4, h / 2 + 22};
+      } else {
+        rect = {text_x0, 0, text_x0 + avail, h};
+      }
+      UINT fmt = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS |
+                 ((center || badge) ? DT_CENTER
+                  : align_right     ? DT_RIGHT
+                                    : DT_LEFT);
+      DrawTextW(dc, wtext.c_str(), -1, &rect, fmt);
+      GdiFlush();
+      for (int i = 0; i < w * h; ++i) {  // BGRA -> RGBA، ألفا الأصل
+        canvas.px[i * 4] = px[i * 4 + 2];
+        canvas.px[i * 4 + 1] = px[i * 4 + 1];
+        canvas.px[i * 4 + 2] = px[i * 4];
+      }
+      SelectObject(dc, old_font);
+      DeleteObject(font);
+      SelectObject(dc, old_bmp);
+    }
+    if (dib) DeleteObject(dib);
+    if (dc) DeleteDC(dc);
+  }
+#else
   cairo_surface_t* surf = cairo_image_surface_create_for_data(
       canvas.px.data(), CAIRO_FORMAT_ARGB32, w, h, w * 4);
   cairo_t* cr = cairo_create(surf);
@@ -1354,6 +1431,7 @@ inline CefRefPtr<CefImage> MakeTextImage(const std::string& text, int w,
   pango_font_description_free(desc);
   cairo_destroy(cr);
   cairo_surface_destroy(surf);
+#endif
   auto image = CefImage::CreateImage();
   image->AddBitmap(1.0f, w, h, CEF_COLOR_TYPE_RGBA_8888,
                    CEF_ALPHA_TYPE_POSTMULTIPLIED, canvas.px.data(),
@@ -1446,6 +1524,18 @@ static std::string SafeUrlForLog(const std::string& url) {
 // قبل فحصها). لا يُقبل إلا مطلقًا موجودًا مملوكًا لنا
 // 0700 وليس رابطًا؛ غير ذلك /tmp كما كان.
 static std::string PrivateTmpRoot() {
+#ifdef _WIN32
+  if (const char* env = std::getenv("ONYX_PRIVATE_TMP_ROOT");
+      env && *env) {
+    std::error_code ec;
+    std::string root = onyx_win::NormalizeSlashes(env);
+    if (std::filesystem::is_directory(root, ec) &&
+        !std::filesystem::is_symlink(root, ec))
+      return root;
+    Log("PRIVATE_TMP_ROOT_REJECTED", "invalid-root-fallback-temp");
+  }
+  return onyx_win::TempRoot();
+#else
   const char* env = std::getenv("ONYX_PRIVATE_TMP_ROOT");
   if (env && env[0] == '/') {
     struct stat st {};
@@ -1455,6 +1545,7 @@ static std::string PrivateTmpRoot() {
     Log("PRIVATE_TMP_ROOT_REJECTED", "invalid-root-fallback-tmp");
   }
   return "/tmp";
+#endif
 }
 static std::string PrivateTemplate(const char* leaf) {
   return PrivateTmpRoot() + "/" + leaf;
@@ -1471,9 +1562,15 @@ static bool MakePrivateTempDir(const std::string& tmpl_literal,
     return false;
   }
   struct stat st {};
+#ifdef _WIN32
+  // ACL مجلد %TEMP% للمستخدم يحكم؛ لا بتات 0700 على Windows.
+  bool ok = lstat(made, &st) == 0 && S_ISDIR(st.st_mode) &&
+            !std::filesystem::is_symlink(made);
+#else
   bool ok = chmod(made, 0700) == 0 && lstat(made, &st) == 0 &&
             S_ISDIR(st.st_mode) && st.st_uid == geteuid() &&
             (st.st_mode & 0777) == 0700;
+#endif
   if (!ok) {
     int e = errno;
     Log("PRIVATE_DIR_FAILED",
@@ -1487,6 +1584,7 @@ static bool MakePrivateTempDir(const std::string& tmpl_literal,
 // حذف شجرة خاصة بلا اتباع روابط أبدًا: كل خطوة openat/unlinkat
 // نسبة لمجلد مفتوح O_NOFOLLOW، والرابط يُحذف نفسه لا هدفه،
 // ولو بُدّل مجلد برابط بين الفحص والفتح يُحذف الرابط وحده.
+#ifndef _WIN32
 static bool RemoveTreeContents(int dir_fd, int depth) {
   if (depth > 64) return false;
   bool ok = true;
@@ -1543,8 +1641,30 @@ static bool RemoveTreeContents(int dir_fd, int depth) {
   }
   return false;
 }
+#endif  // !_WIN32
 static bool RemovePrivateTree(const std::string& path) {
   std::string prefix = PrivateTmpRoot() + "/onyx-private-";
+#ifdef _WIN32
+  // حذف شجرة خاصة بلا اتباع روابط: رفض رابط الجذر نفسه،
+  // وfilesystem::remove_all لا يتبع روابط المجلدات الداخلية
+  // إلى أهدافها (يحذف الرابط). البادئة كما Linux بالضبط.
+  if (path.rfind(prefix, 0) != 0 ||
+      path.find('/', prefix.size()) != std::string::npos) {
+    Log("PRIVATE_DIR_REMOVE_REJECTED", "unexpected-path");
+    return false;
+  }
+  std::error_code ec;
+  if (!std::filesystem::exists(path, ec)) return true;
+  if (std::filesystem::is_symlink(path, ec) ||
+      !std::filesystem::is_directory(path, ec)) {
+    Log("PRIVATE_DIR_REMOVE_REJECTED", "not-owned-dir");
+    return false;
+  }
+  std::filesystem::remove_all(path, ec);
+  bool ok = !ec && !std::filesystem::exists(path, ec);
+  if (!ok) Log("PRIVATE_DIR_REMOVE_FAILED", "contents-or-race");
+  return ok;
+#else
   bool known = path.rfind(prefix, 0) == 0;
   if (!known ||
       path.find('/', prefix.size()) != std::string::npos) {
@@ -1570,6 +1690,7 @@ static bool RemovePrivateTree(const std::string& path) {
   if (ok && rmdir(path.c_str()) != 0 && errno != ENOENT) ok = false;
   if (!ok) Log("PRIVATE_DIR_REMOVE_FAILED", "contents-or-race");
   return ok;
+#endif
 }
 // HARD-06/CLOSE-09: مجلدات خاصة تحمل هوية مالكها
 // (pid + زمن بدء العملية من /proc/<pid>/stat حقل 22)؛
@@ -1577,6 +1698,17 @@ static bool RemovePrivateTree(const std::string& path) {
 // وowner.pid مزروع برقم حي بلا زمن بدء مطابق لا يمنع
 // التنظيف بعد سقف عمر ساعة. بلا pid تُمحى بعد 10 دقائق.
 static long long ProcessStartTime(long long pid) {
+#ifdef _WIN32
+  HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                            static_cast<DWORD>(pid));
+  if (!proc) return -1;
+  FILETIME created{}, exited{}, kernel{}, user{};
+  bool ok = GetProcessTimes(proc, &created, &exited, &kernel, &user);
+  CloseHandle(proc);
+  if (!ok) return -1;
+  return (static_cast<long long>(created.dwHighDateTime) << 32) |
+         created.dwLowDateTime;
+#else
   std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
   std::string stat;
   if (!std::getline(in, stat)) return -1;
@@ -1594,6 +1726,7 @@ static long long ProcessStartTime(long long pid) {
   } catch (...) {
     return -1;
   }
+#endif
 }
 static void WritePrivateOwnerPid(const std::string& dir) {
   if (dir.empty()) return;
@@ -4529,7 +4662,7 @@ class ShellClient : public CefClient,
       CefRefPtr<CefMediaAccessCallback> callback) override;
   bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int,
                      const CefString& target_url, const CefString&,
-                     WindowOpenDisposition, bool, const CefPopupFeatures&,
+                     CefLifeSpanHandler::WindowOpenDisposition, bool, const CefPopupFeatures&,
                      CefWindowInfo&, CefRefPtr<CefClient>&,
                      CefBrowserSettings&,
                      CefRefPtr<CefDictionaryValue>& extra_info,
@@ -4997,8 +5130,12 @@ static void ApplyOnyxTheme(CefRefPtr<CefWindow> window) {
   window->SetThemeColor(CEF_ColorTextfieldBackgroundDisabled, color::kPill);
   window->SetThemeColor(CEF_ColorTextfieldOutline, color::kPill);
   window->SetThemeColor(CEF_ColorTextfieldOutlineDisabled, color::kPill);
+#ifndef _WIN32
+  // CEF_ColorNativeTextfieldBorderUnfocused غير معرّف في
+  // ترويسات Windows CEF؛ بقية ألوان الحقل تكفي هناك.
   window->SetThemeColor(CEF_ColorNativeTextfieldBorderUnfocused,
                         color::kPill);
+#endif
   window->SetThemeColor(CEF_ColorTextfieldFilledUnderline, color::kPill);
   window->SetThemeColor(CEF_ColorTextfieldForeground, color::kCream);
   window->SetThemeColor(CEF_ColorTextfieldForegroundPlaceholder,
@@ -11540,6 +11677,14 @@ struct X11Pointer {
     return display != nullptr;
   }
   bool Query(int* x, int* y, unsigned int* mask) {
+#ifdef _WIN32
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return false;
+    *x = pt.x;
+    *y = pt.y;
+    *mask = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 0x100u : 0u;
+    return true;
+#else
     if (!Init()) return false;
     unsigned long root = 0, child = 0;
     int rx = 0, ry = 0, wx = 0, wy = 0;
@@ -11551,6 +11696,7 @@ struct X11Pointer {
     *y = ry;
     *mask = m;
     return true;
+#endif
   }
 };
 X11Pointer& Pointer() {
@@ -15547,12 +15693,17 @@ void ShellWindow::DownloadOpenReveal(uint32_t id, const std::string& name,
     return;
   }
   std::string target = reveal ? dir.string() : path.string();
+#ifdef _WIN32
+  ShellExecuteA(nullptr, "open", target.c_str(), nullptr, nullptr,
+                SW_SHOWNORMAL);
+#else
   pid_t pid = fork();
   if (pid == 0) {
     execlp("xdg-open", "xdg-open", target.c_str(),
            static_cast<char*>(nullptr));
     _exit(127);
   }
+#endif
   Log(reveal ? "DOWNLOAD_REVEAL" : "DOWNLOAD_OPEN",
       "id=" + std::to_string(id) + " " + target);
 }
@@ -17072,7 +17223,8 @@ bool ShellClient::OnConsoleMessage(CefRefPtr<CefBrowser> browser,
 }
 bool ShellClient::OnBeforePopup(
     CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int,
-    const CefString& target_url, const CefString&, WindowOpenDisposition,
+    const CefString& target_url, const CefString&,
+    CefLifeSpanHandler::WindowOpenDisposition,
     bool, const CefPopupFeatures&, CefWindowInfo&, CefRefPtr<CefClient>&,
     CefBrowserSettings&, CefRefPtr<CefDictionaryValue>& extra_info, bool*) {
   // TEAM8-TF04: منبثقة خاصة ترث مجلد بروفايل نافذتها
@@ -17721,7 +17873,16 @@ class Stage1RenderHandler : public CefRenderProcessHandler {
       }
       dir = it->second;
     } else {
+#ifdef _WIN32
+      {
+        const char* local = std::getenv("LOCALAPPDATA");
+        dir = onyx_win::NormalizeSlashes(
+                  local ? local : "C:/Users/Default/AppData/Local") +
+              "/ONYX/ONYX-RUST/User Data";
+      }
+#else
       dir = "/tmp/onyx-rust-profile";
+#endif
       if (const char* env = std::getenv("ONYX_PROFILE_DIR"); env && *env)
         dir = env;
       else if (auto cmd = CefCommandLine::GetGlobalCommandLine();
@@ -18429,7 +18590,16 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
   IMPLEMENT_REFCOUNTING(Stage1App);
 };
 
-int main(int argc, char* argv[]) {
+// نقطة دخول المضيف الواحدة: Linux main، وعلى Windows DLL
+// يحمّلها bootstrap.exe الرسمي (sandbox مفعّلة؛ من M138 لا
+// cef_sandbox.lib خارج بناء Chromium). onyx-rust.exe في
+// الحزمة هو bootstrap معاد تسميته ويحمّل onyx-rust.dll.
+static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
+#ifdef _WIN32
+                        ,
+                        HINSTANCE instance
+#endif
+) {
   g_t0 = std::chrono::steady_clock::now();
   // أرشفة الحزمة الحالية قبل أول تحديث (إغلاق فجوة
   // الرجوع الأول): مسار التنفيذي الحقيقي لRust.
@@ -18441,9 +18611,14 @@ int main(int argc, char* argv[]) {
       setenv("ONYX_SELF_PATH", self_buf, 1);
     }
   }
+#ifdef _WIN32
+  onyx_win::Env();  // HOME من USERPROFILE قبل أي استعمال
+  CefMainArgs main_args(instance);
+#else
   CefMainArgs main_args(argc, argv);
+#endif
   CefRefPtr<Stage1App> app(new Stage1App());
-  int exit_code = CefExecuteProcess(main_args, app, nullptr);
+  int exit_code = CefExecuteProcess(main_args, app, sandbox_info);
   if (exit_code >= 0) return exit_code;
   CleanupPrivateLeftovers();  // HARD-06 بقايا SIGKILL/انهيار
 
@@ -18503,11 +18678,23 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  g_profile_dir = g_opt.profile_dir.empty()
-                      ? std::string(std::getenv("HOME") ? std::getenv("HOME")
-                                                        : "/tmp") +
-                            "/.cache/onyx-rust-profile"
-                      : g_opt.profile_dir;
+  if (!g_opt.profile_dir.empty()) {
+    g_profile_dir = g_opt.profile_dir;
+  } else {
+#ifdef _WIN32
+    // افتراضي Windows على C: %LOCALAPPDATA%\ONYX\ONYX-RUST\
+    // User Data بجانب Application في التثبيت الافتراضي.
+    const char* local = std::getenv("LOCALAPPDATA");
+    g_profile_dir =
+        onyx_win::NormalizeSlashes(local ? local : "C:/Users/Default/"
+                                                   "AppData/Local") +
+        "/ONYX/ONYX-RUST/User Data";
+#else
+    g_profile_dir = std::string(std::getenv("HOME") ? std::getenv("HOME")
+                                                    : "/tmp") +
+                    "/.cache/onyx-rust-profile";
+#endif
+  }
   g_profile = onyx::LoadProfile(g_profile_dir);
   if (!g_opt.lang.empty()) g_profile.lang = g_opt.lang;
   setenv("ONYX_PROFILE_DIR", g_profile_dir.c_str(), 1);
@@ -18535,6 +18722,15 @@ int main(int argc, char* argv[]) {
         "distribution build refuses --allow-no-sandbox");
     return 2;
   }
+#ifdef _WIN32
+  if (!sandbox_info &&
+      sandbox_mode != onyx_sandbox::Mode::kDisabledExplicitLocal) {
+    Log("SANDBOX_GATE_REJECTED",
+        "windows bootstrap sandbox_info missing; run via "
+        "onyx-rust.exe (bootstrap) loading onyx-rust.dll");
+    return 2;
+  }
+#endif
   CefSettings settings;
   settings.no_sandbox =
       sandbox_mode == onyx_sandbox::Mode::kDisabledExplicitLocal;
@@ -18572,7 +18768,7 @@ int main(int argc, char* argv[]) {
   std::filesystem::create_directories(cache_dir, cache_ec);
   CefString(&settings.cache_path) = cache_dir;
   CefString(&settings.locale) = g_profile.Ar() ? "ar-EG" : "en-US";
-  if (!CefInitialize(main_args, settings, app, nullptr)) {
+  if (!CefInitialize(main_args, settings, app, sandbox_info)) {
     Log("CEF_INIT", "FAILED profile-in-use-or-cef-error dir=" + g_profile_dir);
     if (!private_cache_dir.empty()) RemovePrivateTree(private_cache_dir);
     if (!g_initial_private_dir.empty())
@@ -18586,3 +18782,21 @@ int main(int argc, char* argv[]) {
   Log("EXIT", "clean blocked_total=" + std::to_string(g_blocked_total));
   return 0;
 }
+
+#ifndef _WIN32
+int main(int argc, char* argv[]) {
+  return OnyxHostMain(argc, argv, nullptr);
+}
+#else
+extern "C" __declspec(dllexport) int RunWinMain(
+    HINSTANCE instance, LPWSTR, int, void* sandbox_info,
+    cef_version_info_t*) {
+  return OnyxHostMain(__argc, __argv, sandbox_info, instance);
+}
+extern "C" __declspec(dllexport) int RunConsoleMain(
+    int argc, char* argv[], void* sandbox_info,
+    cef_version_info_t*) {
+  return OnyxHostMain(argc, argv, sandbox_info,
+                      GetModuleHandle(nullptr));
+}
+#endif
