@@ -36,8 +36,10 @@ RESULTS = []
 
 def check(name, ok, detail=""):
     RESULTS.append((name, ok))
+    # S900CR-14/VIS2FR-08: التفصيل يطبع دائمًا لا عند
+    # الفشل فقط، حتى يُقرأ هامش النجاح من السجل نفسه.
     print(("PASS " if ok else "FAIL ") + name +
-          ((" | " + detail) if detail and not ok else ""), flush=True)
+          ((" | " + detail) if detail else ""), flush=True)
 
 
 def tone_wav():
@@ -205,7 +207,10 @@ def write_session(base, tabs):
 
 
 def suspended_paths(out):
+    # SUSPENDMEM: سطر التعليق يحمل browser=<id> بين
+    # index والرابط؛ النمط يقبله اختياريًا فلا يعمى.
     return re.findall(r"TAB_SUSPENDED(?:_UNMEASURED)? index=\d+ "
+                      r"(?:browser=\d+ )?"
                       r"http://127\.0\.0\.1:\d+(/[^ ?]*)", out)
 
 
@@ -358,9 +363,10 @@ def main():
         check("object owner decision majority (REGR-02)",
               owners >= 20 and timeouts <= 10,
               "owners=%d timeouts=%d decisions=%d object_gets=%d "
-              "appended=%s verdict=%s loadavg=%s"
+              "appended=%s mains=%d verdict=%s loadavg=%s"
               % (owners, timeouts, decisions, object_gets,
-                 appended, verdict, os.getloadavg()))
+                 appended, out.count("OBJECT_FETCH_MAIN"),
+                 verdict, os.getloadavg()))
     finally:
         xvfb.terminate()
         server.shutdown()

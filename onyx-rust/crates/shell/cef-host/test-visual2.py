@@ -60,10 +60,15 @@ def make_assets():
            b'<rect width="32" height="32" fill="url(#g)"/>'
            b'<circle cx="16" cy="16" r="7" fill="#ffffff"/>'
            b'<path d="M4 28 L16 20 L28 28 Z" fill="#00c853"/></svg>')
-    return gif.getvalue(), webp.getvalue(), webp_lossless.getvalue(), svg
+    # S900CR-16: JPEG favicon حي (أصفر صلب).
+    jpeg = io.BytesIO()
+    Image.new("RGB", (32, 32), (240, 200, 0)).save(
+        jpeg, "JPEG", quality=95)
+    return (gif.getvalue(), webp.getvalue(),
+            webp_lossless.getvalue(), svg, jpeg.getvalue())
 
 
-GIF, WEBP, WEBP_LL, SVG = make_assets()
+GIF, WEBP, WEBP_LL, SVG, JPEG = make_assets()
 GETS = []
 
 
@@ -85,7 +90,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         GETS.append(host + self.path)
         kind = {"gif": (GIF, "image/gif"), "webp": (WEBP, "image/webp"),
                 "svg": (SVG, "image/svg+xml"),
-                "webpll": (WEBP_LL, "image/webp")}
+                "webpll": (WEBP_LL, "image/webp"),
+                "jpeg": (JPEG, "image/jpeg")}
         name = getattr(self.server, "vis2_kind", "gif")
         data, ctype = kind[name]
         if self.path == "/page":
@@ -248,7 +254,7 @@ def main():
     # خادم لكل أصل بمنفذ مستقل على 127.0.0.1 (ربط
     # 127.0.0.2..4 لا يصله خادم مربوط بـ127.0.0.1 وحده).
     servers = {}
-    for kind_name in ("gif", "webp", "svg", "webpll"):
+    for kind_name in ("gif", "webp", "svg", "webpll", "jpeg"):
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         srv.vis2_kind = kind_name
         servers[kind_name] = srv
@@ -344,6 +350,18 @@ def main():
         check("mouse tab drag reorder (XTest) TAB_MOVED 3->1",
               ok, app.buf[-400:])
         app.shot("02-tabs-after-drag-ar.png", settle=2.0)
+        # S900CR-16: نقر رقاقة المجموعة بماوس XTest حقيقي
+        # يطوي/يفتح المجموعة (TAB_GROUP_TOGGLED في السجل).
+        if chip[0]:
+            cx, cy = (chip[1] + chip[2]) // 2, (chip[3] + chip[4]) // 2
+            mouse.move(cx, cy); time.sleep(0.4)
+            mouse.button(True); time.sleep(0.25)
+            mouse.button(False)
+            ok = app.wait_for(["TAB_GROUP_TOGGLED"], timeout=20)
+        else:
+            ok = False
+        check("group chip click toggles group (XTest)", ok,
+              app.buf[-400:])
         logs.append(app.stop())
 
         # 2) favicons GIF/WebP/SVG/WebP-lossless: تشغيلة
@@ -353,7 +371,8 @@ def main():
                 ("gif", lambda c: c[0] > 200 and c[1] < 90 and c[2] > 200),
                 ("webp", lambda c: c[0] < 90 and c[1] > 150 and c[2] > 170),
                 ("svg", lambda c: c[0] < 90 and c[1] > 150 and c[2] < 130),
-                ("webpll", lambda c: c[0] < 90 and c[1] > 150 and c[2] > 170)]):
+                ("webpll", lambda c: c[0] < 90 and c[1] > 150 and c[2] > 170),
+                ("jpeg", lambda c: c[0] > 180 and c[1] > 140 and c[2] < 90)]):
             profile = BASE + "/fav" + name
             fixture(profile)
             app = Launch(display, profile,

@@ -2713,7 +2713,10 @@ static std::string InternalTabTitle(const std::string& page) {
 }
 
 static bool IsHostPage(const std::string& page) {
-  return page == "version" || page == "shortcuts";
+  // S900CR-04: customize/vpn صفحتا مضيف صريحتان؛
+  // عنوان صحيح فوق محتوى Settings احتياطي ممنوع.
+  return page == "version" || page == "shortcuts" ||
+         page == "customize" || page == "vpn";
 }
 static bool IsInternalPage(const std::string& page) {
   return IsStage45Page(page) || IsStage6Page(page) || IsStage7Page(page) ||
@@ -3293,6 +3296,17 @@ static std::string HostPageHtml(const std::string& page) {
     h += "</table><p class=muted>" +
          L("بناء محلي للإثبات؛ لا تثبيت ولا نشر بعد، والشكل المؤقت ليس النهائي.",
            "Local proof build; not installed or published, interim look is not final.") +
+         "</p>";
+  } else if (page == "customize") {
+    h += "<h1>" + L("تخصيص", "Customize") + "</h1><p>" +
+         L("تخصيص الواجهة من الإعدادات: الثيم واللغة وشريط الإشارات. لا صفحة تخصيص منفصلة بعد، وهذا معلن لا محتوى إعدادات متنكر.",
+           "Interface customization lives in Settings: theme, language and the bookmarks bar. No separate customize page yet; this is declared, not disguised Settings content.") +
+         "</p><p><a href=\"onyx://settings\">" +
+         L("فتح الإعدادات", "Open Settings") + "</a></p>";
+  } else if (page == "vpn") {
+    h += "<h1>" + L("VPN — ملغى", "VPN — cancelled") + "</h1><p>" +
+         L("VPN ملغى بقرار صريح في هذا المتصفح؛ لا خدمة VPN ولا وعد بها هنا.",
+           "VPN is cancelled by explicit decision in this browser; no VPN service or promise here.") +
          "</p>";
   } else {
     h += "<h1>" + L("اختصارات لوحة المفاتيح", "Keyboard shortcuts") + "</h1><table>";
@@ -5272,11 +5286,12 @@ class ChromeUiClient : public CefClient,
       int pid = args->GetSize() > 1 ? args->GetInt(1) : 0;
       std::string start =
           args->GetSize() > 2 ? args->GetString(2).ToString() : "";
-      bool start_ok = !start.empty() &&
-          start.find_first_not_of("0123456789-") == std::string::npos;
+      // S900CR-05: start موجب رقمي صرف؛ -1 مرفوض.
+      bool start_ok = !start.empty() && start != "0" &&
+          start.find_first_not_of("0123456789") == std::string::npos;
       if (!browser || kind != "chrome" || pid <= 0 || !start_ok ||
-          (chrome_browser_id != 0 &&
-           browser->GetIdentifier() != chrome_browser_id)) {
+          chrome_browser_id == 0 ||
+          browser->GetIdentifier() != chrome_browser_id) {
         Log("CHROME_RENDERER_REJECTED",
             "kind=" + kind + " pid=" + std::to_string(pid));
         return true;
@@ -6560,6 +6575,12 @@ class ObjectFetchObserver : public CefDevToolsMessageObserver {
       // لا يُرفق أبدًا فيُتعلَّم بعدها ويحلّ معلّقاته.
       // أثناء التأجيل طلب Fetch معلّق وبوابة
       // DEFERRED_FETCH تحمي التعليق (REDSR-01 باقٍ).
+      // S900CR-13: نافذة التأجيل 3ث لا 500ms؛ تحت حمل
+      // مشترك تأخر frameAttached لأجسام object عن
+      // 500ms فتعلّمت رئيسية وتجاوزت قرار المالك
+      // (owners=15/30 وtimeouts=0 مقاسًا عند المراجع).
+      // 3ث = مهلة مالك Fetch نفسها، والرئيسي العابر
+      // للعمليات له رمز مورد يعلّمه فورًا غالبًا.
       if (session.empty() && !fid.empty() &&
           !child_frame_ids_.count(fid) &&
           !main_frame_ids_.count(fid)) {
@@ -6577,7 +6598,7 @@ class ObjectFetchObserver : public CefDevToolsMessageObserver {
                                            "frame-event-deferred");
                   },
                   CefRefPtr<ObjectFetchObserver>(this), browser, fid),
-              500);
+              3000);
         }
       }
       return true;
@@ -12509,9 +12530,16 @@ void ShellWindow::ChromeLoaded() {
    if(!editing)input.value=s.url;
    // VIS2FR-01/02: إعادة بناء عند تغير البنية/المجموعة/
    // favicon؛ الرقاقة والأيقونة الحقيقية في الكروم الظاهر.
+   // S900CR-06/16: توقيع بمحتوى favicon (بصمة لا طول
+   // فقط) واسم/لون/نص المجموعة، فلا تبقى أيقونة أو
+   // رقاقة قديمة عند تغير أي منها بنفس الطول.
+   function favHash(f){if(!f)return '0';var h=5381;
+     for(var k=0;k<f.length;k++)h=((h<<5)+h+f.charCodeAt(k))>>>0;
+     return h.toString(36)+'.'+f.length;}
    var sig=s.tabs.map(function(t){
-     return (t.gid||0)+':'+(t.fav?t.fav.length:0)+':'+
-       (t.collapsed?1:0);}).join(',');
+     return (t.gid||0)+':'+favHash(t.fav)+':'+
+       (t.collapsed?1:0)+':'+(t.gname||'')+':'+
+       (t.gcolor||'')+':'+(t.gblack?1:0);}).join(',');
    if(sig!==window.__onyxSig){
      window.__onyxSig=sig;
      var html='',lastG=0;
@@ -12529,13 +12557,16 @@ void ShellWindow::ChromeLoaded() {
         '<span class="close"><svg class="i"><use href="#x"/></svg></span></div>';
      });
      tabsEl.innerHTML=html;
-     var chips=tabsEl.querySelectorAll('.gchip'),ci=0,seen={};
+     // S900CR-06: كل رقاقة ظاهرة (حتى لمجموعة غير
+     // متصلة التبويبات) تحمل اسم/لون مجموعتها.
+     var chips=tabsEl.querySelectorAll('.gchip'),ci=0,lastC=0;
      s.tabs.forEach(function(t){
-       if(t.gid&&!seen[t.gid]){seen[t.gid]=1;
-         var c=chips[ci++]; if(!c)return;
+       if(t.gid&&t.gid!==lastC){
+         var c=chips[ci++]; if(c){
          c.style.background=t.gcolor||'#5f6368';
          c.style.color=t.gblack?'#000':'#fff';
-         c.textContent=(t.gname||'')+(t.collapsed?'  ›':'  ⌄');}});
+         c.textContent=(t.gname||'')+(t.collapsed?'  ›':'  ⌄');}}
+       lastC=t.gid||0;});
      wireTabs();
    }
    var cur=tabsEl.querySelectorAll('.tab');
@@ -12546,7 +12577,7 @@ void ShellWindow::ChromeLoaded() {
      if(l&&l.textContent!==t.title)l.textContent=t.title;
      el.title=t.title;
      var ico=el.querySelector('.ico');
-     var key=t.fav?('f'+t.fav.length):'diamond';
+     var key=t.fav?('f'+favHash(t.fav)):'diamond';
      if(ico&&ico.dataset.k!==key){
        ico.dataset.k=key;
        if(t.fav){var im=document.createElement('img');
@@ -17520,8 +17551,8 @@ bool ShellClient::OnProcessMessageReceived(
     int pid = args->GetSize() > 1 ? args->GetInt(1) : 0;
     std::string start =
         args->GetSize() > 2 ? args->GetString(2).ToString() : "";
-    bool start_ok = !start.empty() &&
-        start.find_first_not_of("0123456789-") == std::string::npos;
+    bool start_ok = !start.empty() && start != "0" &&
+        start.find_first_not_of("0123456789") == std::string::npos;
     if (!browser || pid <= 0 || !start_ok ||
         (kind != "tab" && kind != "popup")) {
       Log("RENDERER_IDENTITY_REJECTED",
@@ -18758,6 +18789,11 @@ try{
     args->SetString(0, it->second);
     args->SetInt(1, static_cast<int>(getpid()));
     args->SetString(2, std::to_string(ProcessStartTime(getpid())));
+    // S900CR-05: SendProcessMessage في CEF هذا void؛
+    // التحقق من صلاحية الإطار/المتصفح قبل الإرسال،
+    // والتعليم بعده، وإعادة المحاولة عند غياب الصلاحية
+    // (OnContextCreated احتياط) بدل تعليم أعمى.
+    if (!frame->IsValid() || !browser->IsValid()) return;
     frame->SendProcessMessage(PID_BROWSER, msg);
     identity_reported_.insert(id);
   }

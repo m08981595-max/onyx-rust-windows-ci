@@ -485,6 +485,16 @@ class HostRun:
                                      stderr=subprocess.STDOUT, text=True,
                                      start_new_session=True)
         self.samples = []   # (t_rel, pss_mb, cpu_s, nproc, rss_mb)
+        # S900CR-11: مدة الاحتجاز المعلنة؛ عينات ما بعدها
+        # (إغلاق) تُحفظ خامًا منفصلة ولا تدخل summary.
+        self.hold_seconds = None
+        for a in args:
+            if a.startswith("--hold-seconds="):
+                try:
+                    self.hold_seconds = float(a.split("=", 1)[1])
+                except ValueError:
+                    pass
+        self.load_samples = []  # (t_rel, load1) S900CR-17
         self.pss_snapshots = []  # (t_rel, [(pid, pss_mb, type)] أكبر 8)
         self.max_beacon_gap = 0.0
         self._stop = threading.Event()
@@ -503,6 +513,7 @@ class HostRun:
             # لقطات مالك الذاكرة: أكبر 8 عمليات PSS بكل
             # عينة في الذاكرة، والخام يحمل 25/50/95% فقط.
             self.pss_snapshots.append((t_rel, per_pid[:8]))
+            self.load_samples.append((t_rel, os.getloadavg()[0]))
             with BEACON_LOCK:
                 if len(BEACONS) > seen:
                     seen = len(BEACONS)
@@ -555,7 +566,16 @@ class HostRun:
         return self.proc.returncode, out or "", timed_out
 
     def summary(self):
-        s = self.samples
+        # S900CR-11: استبعاد عينة/عينات الإغلاق بعد مدة
+        # الاحتجاز من الميل/CPU/النهاية/العمليات؛ الخام
+        # الكامل يبقى في samples_all_raw مع عدّ المستبعد.
+        all_s = self.samples
+        if self.hold_seconds:
+            s = [x for x in all_s if x[0] <= self.hold_seconds]
+            if len(s) < 4:
+                s = all_s
+        else:
+            s = all_s
         meta = {"loadavg_start": self.loadavg_start,
                 "loadavg_end": self.loadavg_end,
                 "leftover_children": self.leftover_children,
@@ -565,6 +585,7 @@ class HostRun:
         warm = [x for x in s if x[0] >= min(60, s[-1][0] / 4)]
         head = [x[1] for x in warm[:max(1, len(warm) // 6)]]
         tail = [x[1] for x in warm[-max(1, len(warm) // 6):]]
+        tail_procs = warm[-max(1, len(warm) // 6):]
         # انحدار خطي PSS مقابل الزمن (MB/دقيقة) بعد الإحماء
         xs = [x[0] / 60 for x in warm]
         ys = [x[1] for x in warm]
@@ -591,6 +612,15 @@ class HostRun:
             "pss_mid_median_mb": round(statistics.median(
                 [x[1] for x in half[:max(1, len(half) // 3)]]), 1),
             "samples_raw": s,
+            "samples_all_raw": all_s,
+            "closure_samples_excluded": len(all_s) - len(s),
+            "load_samples": self.load_samples,
+            "load_max_in_window": round(max(
+                [v for t, v in self.load_samples
+                 if not self.hold_seconds or t <= self.hold_seconds]
+                or [0]), 2),
+            "procs_end_median": round(statistics.median(
+                [x[3] for x in tail_procs]), 1) if tail_procs else None,
             "cpu_avg_pct_one_core": round(cpu_pct, 1),
             "procs_min": min(x[3] for x in s), "procs_max": max(x[3] for x in s),
             "max_beacon_gap_s": round(self.max_beacon_gap, 1),
@@ -801,20 +831,29 @@ def main():
             # محسم، و5× حارس إعادة لا قياس فيزيائي.
             cores = os.cpu_count() or 1
             load_start = (summ.get("loadavg_start") or [0])[0]
+            # S900CR-17: الحارس على البدء وأثناء الرئيسية
+            # ونهايتها، لا البدء وحده.
+            load_max = summ.get("load_max_in_window") or 0
+            load_end = (summ.get("loadavg_end") or [0])[0]
             load_class = ("load-starved-rerun-required"
-                          if load_start > 5 * cores
+                          if max(load_start, load_max, load_end)
+                          > 5 * cores
                           else "within-load-limit")
             check("main active tab pulse gap bounded",
                   tl_active[0] >= max(3, MAIN_SECONDS // 15)
                   and (tl_active[3] or 999) < 75
-                  and load_start <= 5 * cores,
+                  and load_start <= 5 * cores
+                  and load_max <= 5 * cores
+                  and load_end <= 5 * cores,
                   "active=%s first_active_pulse_s=%s "
                   "loadavg_start=%s loadavg_end=%s cores=%d "
                   "load_per_core=%.2f load_class=%s"
                   % (tl_active, tl_active[1],
                      summ.get("loadavg_start"),
                      summ.get("loadavg_end"), cores,
-                     load_start / cores, load_class))
+                     load_start / cores,
+                     load_class + " load_max=%.2f load_end=%.2f"
+                     % (load_max, load_end)))
             check("main nav rapid cycling", beacon_count(
                 "/pulse?tag=nav", t_start) > MAIN_SECONDS // 8,
                 "nav=%d" % beacon_count("/pulse?tag=nav", t_start, t_end))
@@ -872,6 +911,17 @@ def main():
                 return med, len(vals), procs
             win_a, n_a, procs_a = window_median(0.35, 0.50)
             win_b, n_b, procs_b = window_median(0.80, 0.95)
+            # S900CR-12: هضبة أقوى من قاع مقابل آخر:
+            # مدى وسيطات أرباع ما بعد الإحماء ونمو
+            # مبكر->متأخر، بنفس حد 120MB بلا تخفيف.
+            quarters = [window_median(lo, hi)[0] for lo, hi in
+                        ((0.15, 0.35), (0.35, 0.55),
+                         (0.55, 0.75), (0.75, 0.95))]
+            quarters = [q for q in quarters if q is not None]
+            q_range = (max(quarters) - min(quarters)
+                       if len(quarters) == 4 else 9999)
+            early_late = (quarters[-1] - quarters[0]
+                          if len(quarters) == 4 else 9999)
             win_growth = (win_b - win_a) if None not in (win_a, win_b) else 9999
             raw["main_pss_windows"] = {"win_35_50_mb": win_a,
                                        "win_80_95_mb": win_b,
@@ -880,17 +930,25 @@ def main():
                                        "win_80_95_samples": n_b,
                                        "win_35_50_procs_median": procs_a,
                                        "win_80_95_procs_median": procs_b,
-                                       "limit_mb": 120}
+                                       "limit_mb": 120,
+                                       "quarter_medians_mb": quarters,
+                                       "quarter_range_mb":
+                                           round(q_range, 1),
+                                       "early_to_late_mb":
+                                           round(early_late, 1)}
             # حد النمو 120MB نفسه سريعًا وكاملًا؛ نافذة
             # بعينات <3 لا تصلح دليل هضبة فتفشل صراحة.
             check("main PSS plateau (no unbounded growth)",
-                  win_growth < 120 and n_a >= 3 and n_b >= 3,
+                  win_growth < 120 and n_a >= 3 and n_b >= 3
+                  and q_range < 120 and early_late < 120,
                   "win35-50=%s(n=%d) win80-95=%s(n=%d) growth=%.1fMB "
                   "slope_all=%s slope_2nd=%s max=%s" % (
                       win_a, n_a, win_b, n_b, win_growth,
                       summ.get("pss_slope_mb_per_min"),
                       summ.get("pss_slope_second_half_mb_per_min"),
-                      summ.get("pss_max_mb")))
+                      summ.get("pss_max_mb")) +
+                  " quarters=%s q_range=%.1f early_late=%.1f"
+                  % (quarters, q_range, early_late))
 
         if want("suspend"):
             # 2) دورات تعليق/استئناف متكررة (فتح كثير/تعليق/تنشيط)
