@@ -15,6 +15,12 @@ name = "onyx-rust"
 path = "src/main.rs"
 
 [dependencies]
+# طبقة browser/ (منطق المتصفح كله)؛ shell مضيف/FFI/نافذة فقط
+# ويعيد تصدير وحداتها بنفس الأسماء.
+onyx-rust-browser = { path = "../browser" }
+onyx-rust-browser-ui = { path = "../browser-ui" }
+onyx-rust-win-host = { path = "../win-host" }
+onyx-rust-browser-profile = { path = "../browser-profile" }
 # مكوّنات النواة المنسوخة تُعاد استعمالها كما هي (قراءة/اعتماد فقط):
 onyx-rust-settings = { path = "../settings" }
 onyx-rust-shields = { path = "../shields" }
@@ -95,6 +101,13 @@ onyx-rust-services = { path = "../services" }
 # TEAM14: ‏0.34.3 أحدث تصحيح في أول خط يسقط ttf-parser
 # غير المُصان (RUSTSEC-2026-0192) من epaint لصالح skrifa؛
 # ‏0.33 ما زال يسحبه. نفس الـfeatures حرفيًا.
+[dev-dependencies]
+onyx-rust-browser-ui = { path = "../browser-ui", features = ["test-support"] }
+# مقابل هدف test_support (testonly) في Brave:
+# MockOnDemandUpdater مستهلك اختبار فقط في shell،
+# ولا يدخل بناء الإنتاج.
+onyx-rust-updater = { path = "../updater", features = ["test-support"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "=0.34.3", default-features = false, features = [
     "glow",

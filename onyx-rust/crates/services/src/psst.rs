@@ -4,6 +4,8 @@
 //! بلا إبلاغ افتراضيًا. تحليل القواعد من كريت psst
 //! الحالي عبر واجهته.
 
+use onyx_rust_psst::{bounds, psst_rule};
+
 use crate::crypto::{ct_eq, framed_material, hex, hmac_sha256};
 use std::collections::BTreeMap;
 
@@ -66,7 +68,7 @@ pub struct PsstService {
     infobar_last_dismissed_unix_secs: Option<i64>,
     key: Vec<u8>,
     installed_version: u64,
-    rules: Vec<onyx_rust_psst::psst_rule::PsstRule>,
+    rules: Vec<psst_rule::PsstRule>,
     pub state: RunState,
     log: Vec<String>,
 }
@@ -181,8 +183,7 @@ impl PsstService {
         let parsed = if bundle.rules_text.is_empty() {
             Vec::new()
         } else {
-            onyx_rust_psst::psst_rule::PsstRule::parse_rules(&bundle.rules_text)
-                .ok_or(PsstError::BadRules)?
+            psst_rule::PsstRule::parse_rules(&bundle.rules_text).ok_or(PsstError::BadRules)?
         };
         self.rules = parsed;
         self.installed_version = bundle.version;
@@ -195,7 +196,7 @@ impl PsstService {
     }
 
     pub fn rules_for_url(&self, url: &str) -> Vec<String> {
-        let gurl = onyx_rust_psst::bounds::GUrl::new(url);
+        let gurl = bounds::GUrl::new(url);
         self.rules
             .iter()
             .filter(|r| r.should_insert_script(&gurl))

@@ -26,6 +26,8 @@
 //! مخصصة `kCustomSyncServiceUrl`)، فالبدء/الانضمام
 //! لا يرسل حتى تُضبط وجهة مقابلنا صراحة.
 
+use onyx_rust_sync::QrCodeData;
+
 use crate::crypto::{
     ct_eq, derive_key, framed_material, hex, hmac_sha256, open_aad, seal_aad, unhex,
 };
@@ -246,10 +248,10 @@ impl ChainIdentity {
     /// QR الانضمام بصيغة كريت sync المترجمة الحالية
     /// (إصدار + بذرة hex + انتهاء 30 دقيقة).
     pub fn qr_json(&self) -> String {
-        onyx_rust_sync::QrCodeData::create_with_actual_date(&hex(&self.seed)).to_json()
+        QrCodeData::create_with_actual_date(&hex(&self.seed)).to_json()
     }
     pub fn from_qr_json(json: &str) -> Result<Self, SyncError> {
-        let data = onyx_rust_sync::QrCodeData::from_json(json).ok_or(SyncError::JoinCodeInvalid)?;
+        let data = QrCodeData::from_json(json).ok_or(SyncError::JoinCodeInvalid)?;
         let seed = unhex(&data.sync_code_hex).ok_or(SyncError::JoinCodeInvalid)?;
         Self::from_seed(&seed)
     }

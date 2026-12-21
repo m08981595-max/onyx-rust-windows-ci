@@ -5,6 +5,8 @@
 //! سمعة/مكافحة سبام) قرار تشغيل لاحق لا ادعاء هنا.
 //! مضيف الإعدادات من كريت email-aliases الحالي.
 
+use onyx_rust_email_aliases::constants;
+
 use crate::crypto::{derive_key, hex, hmac_sha256};
 use std::collections::BTreeMap;
 
@@ -104,7 +106,7 @@ impl EmailAliasesService {
     }
 
     pub fn settings_host() -> &'static str {
-        onyx_rust_email_aliases::constants::EMAIL_ALIASES_SETTINGS_HOST
+        constants::EMAIL_ALIASES_SETTINGS_HOST
     }
 
     pub fn create(&mut self, owner: &str, entropy: &[u8]) -> Result<String, AliasError> {

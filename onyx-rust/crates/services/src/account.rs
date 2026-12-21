@@ -6,6 +6,11 @@
 //! (قرارات SVC-STUDY2) فلا يُدّعى قيامها. أسماء الخدمات
 //! التابعة من كريت account الحالي عبر واجهته.
 
+use onyx_rust_account::{
+    brave_account_mojom, brave_account_pref_names, brave_account_service_constants,
+    brave_account_utils,
+};
+
 use crate::crypto::{ct_eq, derive_key, framed_material, hex, hmac_sha256, password_hash};
 use crate::ServiceId;
 use std::collections::BTreeMap;
@@ -434,7 +439,7 @@ impl From<BTreeMap<String, AccountStateValue>> for AccountStateValue {
 
 /// حالة الحساب كما تخرج للواجهات (اتحاد mojom في
 /// كريت account الحالي)، لا حالة جلسة الخدمة المحلية.
-pub type AccountStateView = onyx_rust_account::brave_account_mojom::AccountState;
+pub type AccountStateView = brave_account_mojom::AccountState;
 
 /// عرض مكتوب النوع على قاموس `brave.account.state`
 /// (TEAM15: الفجوة المعلنة في TEAM14)، مرآة
@@ -458,8 +463,8 @@ impl Default for AccountStatePrefs {
     fn default() -> Self {
         let mut dict = BTreeMap::new();
         dict.insert(
-            onyx_rust_account::brave_account_pref_names::keys::K_KIND.to_string(),
-            onyx_rust_account::brave_account_pref_names::state_kinds::K_LOGGED_OUT.into(),
+            brave_account_pref_names::keys::K_KIND.to_string(),
+            brave_account_pref_names::state_kinds::K_LOGGED_OUT.into(),
         );
         Self { dict }
     }
@@ -504,7 +509,7 @@ impl AccountStatePrefs {
     /// قاموس قديم بلا `kind` نصي يُختم logged-out،
     /// ويعمل ولو الميزة مطفأة؛ الموجود لا يُمس.
     pub fn migrate_obsolete_profile_prefs(&mut self) {
-        use onyx_rust_account::brave_account_pref_names::{keys, state_kinds};
+        use brave_account_pref_names::{keys, state_kinds};
         if Self::find_string(&self.dict, keys::K_KIND).is_none() {
             self.dict
                 .insert(keys::K_KIND.to_string(), state_kinds::K_LOGGED_OUT.into());
@@ -521,7 +526,7 @@ impl AccountStatePrefs {
     /// توكنات خدمة سابقة)، وCHECK الأصل على فراغ
     /// البريد/التوكن المشفر إيقاف فوري (بند 19).
     pub fn set_logged_in(&mut self, email: &str, encrypted_authentication_token: &str) {
-        use onyx_rust_account::brave_account_pref_names::{keys, state_kinds};
+        use brave_account_pref_names::{keys, state_kinds};
         assert!(!email.is_empty(), "CHECK(!email.empty())");
         assert!(
             !encrypted_authentication_token.is_empty(),
@@ -543,10 +548,10 @@ impl AccountStatePrefs {
     pub fn add_verification(
         &mut self,
         encrypted_verification_token: &str,
-        intent: onyx_rust_account::brave_account_mojom::VerificationIntent,
+        intent: brave_account_mojom::VerificationIntent,
     ) {
-        use onyx_rust_account::brave_account_mojom::VerificationIntent;
-        use onyx_rust_account::brave_account_pref_names::keys;
+        use brave_account_mojom::VerificationIntent;
+        use brave_account_pref_names::keys;
         assert!(
             !encrypted_verification_token.is_empty(),
             "CHECK(!encrypted_verification_token.empty())"
@@ -584,7 +589,7 @@ impl AccountStatePrefs {
     /// (أُلغيت من سطح آخر) تُسقط الكتابة لا تنهار،
     /// كما تعليل الأصل حرفيًا (`state_prefs.cc:97-118`).
     pub fn set_verification_verified_email(&mut self, verification_verified_email: &str) {
-        use onyx_rust_account::brave_account_pref_names::keys;
+        use brave_account_pref_names::keys;
         assert!(
             !verification_verified_email.is_empty(),
             "CHECK(!verification_verified_email.empty())"
@@ -602,7 +607,7 @@ impl AccountStatePrefs {
     /// لا عملية.
     pub fn clear_verification(&mut self) {
         self.dict
-            .remove(onyx_rust_account::brave_account_pref_names::keys::K_VERIFICATION);
+            .remove(brave_account_pref_names::keys::K_VERIFICATION);
     }
 
     /// `GetAccountState` بجدار الأصل ضد prefs معبث
@@ -612,11 +617,11 @@ impl AccountStatePrefs {
     /// غير معروفة القيمة تخرق `!verification ==
     /// !made` فتقف كما الأصل.
     pub fn account_state(&self) -> AccountStateView {
-        use onyx_rust_account::brave_account_mojom::{
+        use brave_account_mojom::{
             LoggedInState, LoggedInVerification, LoggedInVerificationIntent, LoggedOutState,
             LoggedOutVerification, LoggedOutVerificationIntent,
         };
-        use onyx_rust_account::brave_account_pref_names::{keys, state_kinds};
+        use brave_account_pref_names::{keys, state_kinds};
 
         let authentication_token = Self::find_string(&self.dict, keys::K_AUTHENTICATION_TOKEN);
         let email = Self::find_string(&self.dict, keys::K_EMAIL);
@@ -702,19 +707,16 @@ impl AccountStatePrefs {
     pub fn authentication_token(&self) -> &str {
         Self::find_string(
             &self.dict,
-            onyx_rust_account::brave_account_pref_names::keys::K_AUTHENTICATION_TOKEN,
+            brave_account_pref_names::keys::K_AUTHENTICATION_TOKEN,
         )
         .unwrap_or("")
     }
 
     /// `GetVerificationToken`: توكن خانة مطابقة للنية
     /// والحالة معًا، وإلا فارغ.
-    pub fn verification_token(
-        &self,
-        intent: onyx_rust_account::brave_account_mojom::VerificationIntent,
-    ) -> &str {
-        use onyx_rust_account::brave_account_mojom::VerificationIntent;
-        use onyx_rust_account::brave_account_pref_names::keys;
+    pub fn verification_token(&self, intent: brave_account_mojom::VerificationIntent) -> &str {
+        use brave_account_mojom::VerificationIntent;
+        use brave_account_pref_names::keys;
         let has_matching = match (intent, self.account_state()) {
             (VerificationIntent::LoggedOutIntent(want), AccountStateView::LoggedOut(state)) => {
                 state.verification.is_some_and(|v| v.intent == want)
@@ -737,7 +739,7 @@ impl AccountStatePrefs {
     pub fn update_email(&mut self, email: &str) {
         assert!(!email.is_empty(), "CHECK(!email.empty())");
         self.dict.insert(
-            onyx_rust_account::brave_account_pref_names::keys::K_EMAIL.to_string(),
+            brave_account_pref_names::keys::K_EMAIL.to_string(),
             email.into(),
         );
     }
@@ -752,7 +754,7 @@ impl AccountStatePrefs {
         encrypted_service_token: &str,
         now_unix_secs: i64,
     ) {
-        use onyx_rust_account::brave_account_pref_names::keys;
+        use brave_account_pref_names::keys;
         assert!(!service_name.is_empty(), "CHECK(!service_name.empty())");
         assert!(
             !encrypted_service_token.is_empty(),
@@ -788,7 +790,7 @@ impl AccountStatePrefs {
     /// عمره >= `kServiceTokenMaxAge` (6 أيام ناقص
     /// 10 دقائق من كريت account) = فارغ.
     pub fn cached_service_token(&self, service_name: &str, now_unix_secs: i64) -> &str {
-        use onyx_rust_account::brave_account_pref_names::keys;
+        use brave_account_pref_names::keys;
         assert!(!service_name.is_empty(), "CHECK(!service_name.empty())");
         let Some(service) = Self::find_dict(&self.dict, keys::K_SERVICE_TOKENS)
             .and_then(|tokens| Self::find_dict(tokens, service_name))
@@ -802,8 +804,7 @@ impl AccountStatePrefs {
             return "";
         };
         let fetched_unix_secs = last_fetched / 1_000_000 - WINDOWS_EPOCH_OFFSET_SECS;
-        let max_age = onyx_rust_account::brave_account_service_constants::K_SERVICE_TOKEN_MAX_AGE
-            .as_secs() as i64;
+        let max_age = brave_account_service_constants::K_SERVICE_TOKEN_MAX_AGE.as_secs() as i64;
         if now_unix_secs - fetched_unix_secs >= max_age {
             return "";
         }
@@ -857,10 +858,8 @@ impl AccountService {
 }
 
 /// اسم خدمة تابعة كما كريت account الحالي (شكل الواجهة).
-pub fn dependent_service_name(
-    service: onyx_rust_account::brave_account_mojom::Service,
-) -> &'static str {
-    onyx_rust_account::brave_account_utils::service_to_string(service)
+pub fn dependent_service_name(service: brave_account_mojom::Service) -> &'static str {
+    brave_account_utils::service_to_string(service)
 }
 
 #[cfg(test)]
@@ -976,7 +975,7 @@ mod tests {
 
     #[test]
     fn team15_account_state_dict_default_migration_and_transitions() {
-        use onyx_rust_account::brave_account_mojom::{
+        use brave_account_mojom::{
             LoggedInVerificationIntent, LoggedOutVerificationIntent, VerificationIntent,
         };
         // الافتراضي المسجل والترحيل بحالات prefs_unittest
@@ -985,9 +984,7 @@ mod tests {
         let mut prefs = AccountStatePrefs::default();
         assert_eq!(
             prefs.account_state(),
-            AccountStateView::LoggedOut(onyx_rust_account::brave_account_mojom::LoggedOutState {
-                verification: None
-            })
+            AccountStateView::LoggedOut(brave_account_mojom::LoggedOutState { verification: None })
         );
         let mut legacy = AccountStatePrefs::from_dict(BTreeMap::new());
         legacy.migrate_obsolete_profile_prefs();

@@ -13,6 +13,8 @@
 //! بعد Enter إلى المحرك المختار؛ الكتابة قبل Enter
 //! صفر طلبات بحث/اقتراحات.
 
+use onyx_rust_search::brave_prepopulated_engines;
+
 use crate::{bounded_text, valid_web_url, Endpoint, Gate, ServiceConfig, ServiceId};
 
 /// حدود فهرس/سجل/استعلام محلية.
@@ -89,7 +91,7 @@ impl SearchService {
     }
 
     pub fn third_party_default() -> EngineDescriptor {
-        let e = onyx_rust_search::brave_prepopulated_engines::duckduckgo(false);
+        let e = brave_prepopulated_engines::duckduckgo(false);
         EngineDescriptor {
             name: e.name,
             keyword: e.keyword,

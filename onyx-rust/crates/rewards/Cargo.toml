@@ -4,4 +4,4 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Rewards: منطق خمس وحدات core مترجم ومختبر بحدود ربط Chromium موثقة (publisher_utils/rewards_flags/rewards_util/pref_names/features) — بقية المكوّن والربط لم يُترجما بعد"
+description = "Rewards: ثماني عشرة وحدة core مترجمة ومختبرة بحدود ربط Chromium موثقة (publisher_utils/rewards_flags/rewards_util/pref_names/features/engine_constants/hash_prefix_iterator/hash_prefix_store/pref_registry/contribution_util/database_util/time_util/random_util + موجة 11أ prefix_util/media_helper/event_log/notification_keys/rewards_parameters_provider) — بقية المكوّن والربط لم يُترجما بعد"

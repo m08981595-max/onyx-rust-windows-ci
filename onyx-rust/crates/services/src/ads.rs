@@ -10,6 +10,8 @@
 //! مفعّل كما الأصل ومستقلة عن الانضمام. سقف
 //! الساعة من كريت ads الحالي.
 
+use onyx_rust_ads::features;
+
 use crate::crypto::{ct_eq, framed_material, hex, hmac_sha256};
 use std::collections::BTreeMap;
 
@@ -326,9 +328,7 @@ impl AdsService {
     }
 
     pub fn hourly_cap() -> i64 {
-        onyx_rust_ads::features::default_brave_rewards_notification_ads_per_hour(
-            onyx_rust_ads::features::Platform::Other,
-        )
+        features::default_brave_rewards_notification_ads_per_hour(features::Platform::Other)
     }
 
     /// `IsNotificationAdsEnabled`: انضمام Rewards

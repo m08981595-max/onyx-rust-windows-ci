@@ -24,6 +24,36 @@
 //!   بترتيب الأصل وقيمها حرفيًا.
 //! - `features.{h,cc}` → [`features`]: الـfeatures الستة
 //!   بافتراضياتها وشروط منصاتها وأسمائها الصريحة الخمسة.
+//! - `core/engine/constants.h` و`global_constants.h` →
+//!   [`engine_constants`] بثوابتهما كلها.
+//! - `core/engine/hash_prefix_iterator.h` →
+//!   [`hash_prefix_iterator`] (مع تسجيل عيب `PrefixAt`).
+//! - `core/engine/hash_prefix_store.{h,cc}` →
+//!   [`hash_prefix_store`]: صيغة الملف والبحث الثنائي
+//!   وSHA-256 محلي، باختبارات الأصل نفسها. ملف محلي فقط.
+//! - `core/pref_registry.{h,cc}` → [`pref_registry`]:
+//!   التسجيلات الـ49+9 بترتيبها وافتراضياتها.
+//! - موجة 10-B: `core/engine/contribution/contribution_util.*`
+//!   → [`contribution_util`]، و
+//!   `core/engine/database/database_util.*` →
+//!   [`database_util`]، و`core/engine/util/time_util.*` →
+//!   [`time_util`]، و`core/engine/util/random_util.*` →
+//!   [`random_util`] بحدّ عشوائية محقون.
+//!
+//! - موجة 11أ: `core/engine/publisher/prefix_util.*` →
+//!   [`prefix_util`]، و`core/engine/publisher/media/helper.*`
+//!   → [`media_helper`]، و`core/engine/logging/event_log_*`
+//!   → [`event_log`]، و
+//!   `core/engine/notifications/notification_keys.h` →
+//!   [`notification_keys`]، والجزء النقي من
+//!   `core/engine/parameters/rewards_parameters_provider.*`
+//!   → [`rewards_parameters_provider`] باختبار
+//!   `DictToParameters` الأصلي؛ الجلب خادمي بلا مقابل.
+//! - موجة 14أ: `core/engine/publisher/prefix_list_reader`
+//!   → [`prefix_list_reader`]، و`publisher_status_helper`
+//!   → [`publisher_status_helper`]، و
+//!   `core/engine/initialization_manager` →
+//!   [`initialization_manager`].
 //!
 //! بقية المكوّن لم تُترجم بعد ولا يُدّعى غير ذلك: محرك
 //! Rewards (`core/engine`)، تسجيل الـprefs
@@ -39,11 +69,27 @@
 
 #![forbid(unsafe_code)]
 
+pub mod contribution_util;
+pub mod database_util;
+pub mod engine_constants;
+pub mod event_log;
 pub mod features;
+pub mod hash_prefix_iterator;
+pub mod initialization_manager;
+pub mod hash_prefix_store;
+pub mod media_helper;
+pub mod notification_keys;
 pub mod pref_names;
+pub mod pref_registry;
+pub mod prefix_list_reader;
+pub mod prefix_util;
+pub mod publisher_status_helper;
 pub mod publisher_utils;
+pub mod random_util;
 pub mod rewards_flags;
+pub mod rewards_parameters_provider;
 pub mod rewards_util;
+pub mod time_util;
 
 pub use features::{Platform, RewardsFeatures};
 pub use publisher_utils::{

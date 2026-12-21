@@ -10,6 +10,8 @@
 //! المستخدم وحده. اسم العرض من كريت ai-chat الحالي
 //! (هويتنا لا Leo).
 
+use onyx_rust_ai_chat::ASSISTANT_DISPLAY_NAME;
+
 use crate::crypto::{hex, open, seal};
 use crate::{bounded_text, Endpoint, Gate, ServiceConfig};
 
@@ -26,7 +28,7 @@ pub const LOW_PRIORITY: bool = true;
 pub const ONYX_SERVICE_CLAIMED: bool = false;
 
 pub fn assistant_name() -> &'static str {
-    onyx_rust_ai_chat::ASSISTANT_DISPLAY_NAME
+    ASSISTANT_DISPLAY_NAME
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

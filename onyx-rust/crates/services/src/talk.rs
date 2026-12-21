@@ -4,6 +4,8 @@
 //! بنية تشغيل عند قيام الخدمة لا ادعاء هنا. قرارات
 //! الإظهار/السياسة من كريت talk الحالي.
 
+use onyx_rust_talk::talk_decisions;
+
 use crate::crypto::{ct_eq, derive_key, hex, hmac_sha256};
 use std::collections::BTreeMap;
 
@@ -64,13 +66,8 @@ impl TalkService {
 
     /// إظهار المداخل بقرارات كريت talk المترجمة.
     pub fn surface_visible(build_enabled: bool, policy_disabled: bool, widget_pref: bool) -> bool {
-        let feature =
-            onyx_rust_talk::talk_decisions::talk_feature_enabled(build_enabled, policy_disabled);
-        onyx_rust_talk::talk_decisions::should_display_talk_widget(
-            feature,
-            widget_pref,
-            policy_disabled,
-        )
+        let feature = talk_decisions::talk_feature_enabled(build_enabled, policy_disabled);
+        talk_decisions::should_display_talk_widget(feature, widget_pref, policy_disabled)
     }
 
     /// إظهار المدخل بإعدادات هذا البروفايل المحفوظة،

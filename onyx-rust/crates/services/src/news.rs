@@ -5,6 +5,8 @@
 //! مصدر خاص تبقى غائبة صراحة لا محتوى مخترعًا. قرار
 //! اللغات/الافتراضي من كريت news الحالي.
 
+use onyx_rust_news::is_user_in_default_enabled_locale;
+
 use crate::{bounded_text, valid_web_url};
 use std::collections::BTreeMap;
 
@@ -114,7 +116,7 @@ impl NewsService {
 
     /// افتراضي اللغة/البلد بقرار كريت news المترجم.
     pub fn default_enabled_for_locale(language: &str, country: &str) -> bool {
-        onyx_rust_news::is_user_in_default_enabled_locale(language, country)
+        is_user_in_default_enabled_locale(language, country)
     }
 
     /// `brave_news::IsEnabled` حرفيًا

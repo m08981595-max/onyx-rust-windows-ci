@@ -4,6 +4,10 @@
 //! تبقى معطلة بصدق (قرار SVC-STUDY3). قرار شريط CTA من
 //! كريت web-discovery الحالي.
 
+use onyx_rust_web_discovery::web_discovery_buildflags::enable_web_discovery_native;
+use onyx_rust_web_discovery::web_discovery_cta_util;
+use onyx_rust_web_discovery::web_discovery_pref_names::K_WEB_DISCOVERY_ENABLED;
+
 use crate::{Gate, ServiceConfig, ServiceId};
 use std::collections::BTreeMap;
 
@@ -46,10 +50,25 @@ impl WebDiscoveryService {
 
     /// قرار إظهار شريط CTA بقرار الكريت الحالي؛ خدمة
     /// بحثنا غائبة افتراضيًا فيرجع لا-إظهار صراحة.
+    /// اسم pref التفعيل كما الكريت المترجم (لا اسم
+    /// مخترع في طبقة الخدمات).
+    pub fn enabled_pref_name(&self) -> &'static str {
+        K_WEB_DISCOVERY_ENABLED
+    }
+
     pub fn should_show_cta(&self, now_micros: i64) -> bool {
-        let state =
-            onyx_rust_web_discovery::web_discovery_cta_util::WebDiscoveryCTAState::default();
-        onyx_rust_web_discovery::web_discovery_cta_util::should_show_web_discovery_info_bar(
+        // بوابة buildflag المترجمة: المنصة الحالية فقط.
+        if !enable_web_discovery_native(
+            cfg!(target_os = "windows"),
+            cfg!(target_os = "macos"),
+            cfg!(target_os = "linux"),
+            cfg!(target_os = "android"),
+            false,
+        ) {
+            return false;
+        }
+        let state = web_discovery_cta_util::WebDiscoveryCTAState::default();
+        web_discovery_cta_util::should_show_web_discovery_info_bar(
             self.opted_in,
             false,
             None,

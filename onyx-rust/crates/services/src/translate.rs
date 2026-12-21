@@ -4,6 +4,8 @@
 //! رجوع صامت لأي خدمة خارجية. قرارات التوفر من كريت
 //! translate الحالي عبر واجهته.
 
+use onyx_rust_translate::{should_show_always_translate_shortcut, TranslateFeatures};
+
 use crate::{bounded_text, Endpoint, Gate, ServiceConfig, ServiceId};
 
 /// حد نص ترجمة واحد (صفحة كاملة تُقسّم عند المضيف).
@@ -52,7 +54,7 @@ pub struct TranslateService {
     /// Features الترجمة بقيم الأصل الافتراضية
     /// (`brave_translate_features.cc`): محرك داخلي مفعّل،
     /// و`kBraveEnableAutoTranslate` معطّلة افتراضيًا.
-    pub features: onyx_rust_translate::TranslateFeatures,
+    pub features: TranslateFeatures,
     glossary: BTreeMap<(String, String, String), String>, // (from,to,word)
     prefs: BTreeMap<String, LangPref>,
     pub auto_translate: bool,
@@ -68,7 +70,7 @@ impl TranslateService {
     pub fn new() -> Self {
         let mut s = Self {
             config: ServiceConfig::default(),
-            features: onyx_rust_translate::TranslateFeatures::DEFAULT,
+            features: TranslateFeatures::DEFAULT,
             glossary: BTreeMap::new(),
             prefs: BTreeMap::new(),
             auto_translate: false,
@@ -167,7 +169,7 @@ impl TranslateService {
     /// لا اختصار «ترجم دائمًا» والميزة معطّلة، وإلا قرار
     /// Chromium/المضيف كما هو.
     pub fn should_show_always_translate_shortcut(&self, chromium_decision: bool) -> bool {
-        onyx_rust_translate::should_show_always_translate_shortcut(self.features, chromium_decision)
+        should_show_always_translate_shortcut(self.features, chromium_decision)
     }
 
     /// ترجمة نص: وجهة مهيأة وموافق عليها ← طلب لخدمتنا؛

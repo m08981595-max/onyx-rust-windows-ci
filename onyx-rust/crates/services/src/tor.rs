@@ -4,6 +4,8 @@
 //! تشغيل العملية وحزم العميل عند المضيف/محدّث مكوناتنا.
 //! منفذ البروكسي وحدود الجسور من كريت tor الحالي.
 
+use onyx_rust_tor::tor_utils;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TorLaunchPlan {
     pub binary_path: String,
@@ -68,7 +70,7 @@ impl TorService {
 
     /// منفذ بروكسي مخصص بقرار كريت tor المترجم.
     pub fn set_custom_proxy_port(&mut self, stored: i32) {
-        self.custom_proxy_port = onyx_rust_tor::tor_utils::get_custom_proxy_port(stored);
+        self.custom_proxy_port = tor_utils::get_custom_proxy_port(stored);
     }
 
     /// `TorProfileServiceFactory::IsTorDisabled`: ضيف أو
@@ -160,7 +162,7 @@ impl TorService {
     /// وحروف تحكم غير الأسطر.
     pub fn valid_bridge_line(line: &str) -> bool {
         if line.is_empty()
-            || line.len() > onyx_rust_tor::tor_utils::MAX_BRIDGE_LINE_LENGTH
+            || line.len() > tor_utils::MAX_BRIDGE_LINE_LENGTH
             || !line
                 .bytes()
                 .all(|b| (b == b' ' || b.is_ascii_graphic()) && b != b'"' && b != b'\\')
@@ -276,7 +278,7 @@ impl TorService {
         if !path_ok(&binary) || !path_ok(profile_dir) {
             return Err(TorError::BadPath);
         }
-        if bridges.len() > onyx_rust_tor::tor_utils::MAX_BRIDGE_LINES {
+        if bridges.len() > tor_utils::MAX_BRIDGE_LINES {
             return Err(TorError::TooManyBridges);
         }
         if bridges.iter().any(|b| !Self::valid_bridge_line(b)) {

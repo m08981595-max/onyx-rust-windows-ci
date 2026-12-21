@@ -21,6 +21,8 @@
 //! ولا معرّف في الرسالة. التدلاء من كريت p3a الحالي
 //! عبر واجهته.
 
+use onyx_rust_p3a::bucket;
+
 use crate::{Gate, ServiceConfig, ServiceId};
 use std::collections::BTreeMap;
 
@@ -133,7 +135,7 @@ impl P3aService {
         let Some(q) = QUESTIONS.iter().find(|q| q.name == question) else {
             return P3aOutcome::UnknownQuestion;
         };
-        let bucket = onyx_rust_p3a::bucket::bucket_index(q.buckets, value.max(0));
+        let bucket = bucket::bucket_index(q.buckets, value.max(0));
         *self.counts.entry((q.name, bucket)).or_default() += 1;
         P3aOutcome::RecordedLocally { bucket }
     }

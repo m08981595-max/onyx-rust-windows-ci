@@ -4,6 +4,8 @@
 //! احتيال. لا رصيد وهمي بقيمة ولا محفظة خارجية مدّعاة.
 //! منصة الناشر ودعم البلد من كريت rewards الحالي.
 
+use onyx_rust_rewards::{publisher_utils, rewards_util};
+
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +131,7 @@ impl RewardsService {
     }
 
     pub fn publisher_platform(publisher_id: &str) -> Option<String> {
-        onyx_rust_rewards::publisher_utils::get_media_platform_from_publisher_id(publisher_id)
+        publisher_utils::get_media_platform_from_publisher_id(publisher_id)
     }
 
     /// كسب من تأكيد إعلان مجهول (Ads عندنا) بسقف يومي.
@@ -175,8 +177,7 @@ impl RewardsService {
         if !self.opted_in {
             return Err(RewardsError::NotOptedIn);
         }
-        if !onyx_rust_rewards::rewards_util::is_auto_contribute_supported_for_country(country_code)
-        {
+        if !rewards_util::is_auto_contribute_supported_for_country(country_code) {
             return Err(RewardsError::UnsupportedCountry);
         }
         if self.publishers.get(publisher_id) != Some(&true) {
