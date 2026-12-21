@@ -1344,10 +1344,9 @@ fn psst_value_from_json(value: &serde_json::Value, depth: usize) -> Option<Value
         serde_json::Value::Number(number) => {
             if let Some(int) = number.as_i64().and_then(|v| i32::try_from(v).ok()) {
                 Value::Int(int)
-            } else if let Some(double) = number.as_f64().filter(|v| v.is_finite()) {
-                Value::Double(double)
             } else {
-                return None;
+                let double = number.as_f64().filter(|v| v.is_finite())?;
+                Value::Double(double)
             }
         }
         serde_json::Value::String(v) => {

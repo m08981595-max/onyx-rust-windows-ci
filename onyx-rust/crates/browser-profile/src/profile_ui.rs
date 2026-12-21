@@ -1556,10 +1556,9 @@ fn ui_dict_from_json(value: &serde_json::Value, depth: usize) -> Option<DictValu
         serde_json::Value::Number(number) => {
             if let Some(int) = number.as_i64().and_then(|v| i32::try_from(v).ok()) {
                 DictValue::Int(int)
-            } else if let Some(double) = number.as_f64().filter(|v| v.is_finite()) {
-                DictValue::Double(double)
             } else {
-                return None;
+                let double = number.as_f64().filter(|v| v.is_finite())?;
+                DictValue::Double(double)
             }
         }
         serde_json::Value::String(v) => {
