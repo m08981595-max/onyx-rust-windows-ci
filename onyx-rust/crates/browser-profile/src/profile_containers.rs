@@ -775,6 +775,132 @@ impl ProfileContainers {
     }
 }
 
+thread_local! {
+    /// خدمة بروفايل على خيط الواجهة: حدودها المترجمة `Rc`
+    /// فلا تدخل حالة `Send` العامة في `LinkedCrates`.
+    static SERVICE: RefCell<ProfileContainers> = RefCell::new(ProfileContainers::default());
+}
+
+/// وصول خدمة خيط الواجهة من `LinkedCrates`/المضيف.
+pub fn with_service<R>(f: impl FnOnce(&mut ProfileContainers) -> R) -> R {
+    SERVICE.with(|service| f(&mut service.borrow_mut()))
+}
+
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileContainers;
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+fn containers_value_to_json(value: &onyx_rust_containers::bounds::Value) -> serde_json::Value {
+    use onyx_rust_containers::bounds::Value;
+    match value {
+        Value::Bool(value) => serde_json::Value::Bool(*value),
+        Value::Int(value) => serde_json::Value::from(*value),
+        Value::String(value) => serde_json::Value::String(value.clone()),
+        Value::List(list) => {
+            serde_json::Value::Array(list.0.iter().map(containers_value_to_json).collect())
+        }
+        Value::Dict(dict) => serde_json::Value::Object(
+            dict.0
+                .iter()
+                .map(|(key, value)| (key.clone(), containers_value_to_json(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn containers_value_from_json(
+    value: &serde_json::Value,
+) -> Option<onyx_rust_containers::bounds::Value> {
+    use onyx_rust_containers::bounds::{DictValue, ListValue, Value};
+    match value {
+        serde_json::Value::Bool(value) => Some(Value::Bool(*value)),
+        serde_json::Value::String(value) if value.len() <= 65_536 => {
+            Some(Value::String(value.clone()))
+        }
+        serde_json::Value::Number(number) => number
+            .as_i64()
+            .and_then(|value| i32::try_from(value).ok())
+            .map(Value::Int),
+        serde_json::Value::Array(items) => {
+            let mut converted = Vec::new();
+            for item in items.iter().take(100_000) {
+                converted.push(containers_value_from_json(item)?);
+            }
+            Some(Value::List(ListValue(converted)))
+        }
+        serde_json::Value::Object(map) => {
+            let mut dict = DictValue::default();
+            for (key, child) in map.iter().take(100_000) {
+                dict.0
+                    .insert(key.clone(), containers_value_from_json(child)?);
+            }
+            Some(Value::Dict(dict))
+        }
+        _ => None,
+    }
+}
+
+impl crate::profile_store::PersistedProfileService for ProfileContainers {
+    const SECTION: &'static str = "containers";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // prefs الحاويات الأربع المسجلة (تفعيل، قائمة
+        // الحاويات، المستعملة محليًا، هدف تبويب جديد)
+        // عبر واجهات PrefService المترجمة. بروفايل
+        // off-the-record لا يحفظ شيئًا.
+        if self.config.is_off_the_record {
+            return serde_json::json!({ "off_the_record": true });
+        }
+        serde_json::json!({
+            "enabled": self.prefs.get_boolean(pref_names::CONTAINERS_ENABLED),
+            "list": containers_value_to_json(&onyx_rust_containers::bounds::Value::List(
+                self.prefs.get_list(pref_names::CONTAINERS_LIST),
+            )),
+            "used": containers_value_to_json(&onyx_rust_containers::bounds::Value::Dict(
+                self.prefs.get_dict(pref_names::LOCALLY_USED_CONTAINERS),
+            )),
+            "new_tab_target": containers_value_to_json(
+                &onyx_rust_containers::bounds::Value::Dict(
+                    self.prefs.get_dict(pref_names::NEW_TAB_TARGET),
+                ),
+            ),
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::state_bool;
+        use onyx_rust_containers::bounds::Value;
+        if self.config.is_off_the_record {
+            return 0;
+        }
+        let mut applied = 0;
+        if let Some(enabled) = state_bool(state, "enabled") {
+            self.prefs
+                .set_boolean(pref_names::CONTAINERS_ENABLED, enabled);
+            applied += 1;
+        }
+        if let Some(list) = state.get("list") {
+            if let Some(Value::List(list)) = containers_value_from_json(list) {
+                self.prefs.set_list(pref_names::CONTAINERS_LIST, list);
+                applied += 1;
+            }
+        }
+        for (key, name) in [
+            ("used", pref_names::LOCALLY_USED_CONTAINERS),
+            ("new_tab_target", pref_names::NEW_TAB_TARGET),
+        ] {
+            if let Some(dict) = state.get(key) {
+                if let Some(Value::Dict(dict)) = containers_value_from_json(dict) {
+                    self.prefs.set_dict(name, dict);
+                    applied += 1;
+                }
+            }
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1052,131 +1178,5 @@ mod tests {
         service.set_container_confined(&work.id);
         assert!(service.is_container_confined(&work.id));
         service.on_profile_shutdown();
-    }
-}
-
-thread_local! {
-    /// خدمة بروفايل على خيط الواجهة: حدودها المترجمة `Rc`
-    /// فلا تدخل حالة `Send` العامة في `LinkedCrates`.
-    static SERVICE: RefCell<ProfileContainers> = RefCell::new(ProfileContainers::default());
-}
-
-/// وصول خدمة خيط الواجهة من `LinkedCrates`/المضيف.
-pub fn with_service<R>(f: impl FnOnce(&mut ProfileContainers) -> R) -> R {
-    SERVICE.with(|service| f(&mut service.borrow_mut()))
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileContainers;
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-fn containers_value_to_json(value: &onyx_rust_containers::bounds::Value) -> serde_json::Value {
-    use onyx_rust_containers::bounds::Value;
-    match value {
-        Value::Bool(value) => serde_json::Value::Bool(*value),
-        Value::Int(value) => serde_json::Value::from(*value),
-        Value::String(value) => serde_json::Value::String(value.clone()),
-        Value::List(list) => {
-            serde_json::Value::Array(list.0.iter().map(containers_value_to_json).collect())
-        }
-        Value::Dict(dict) => serde_json::Value::Object(
-            dict.0
-                .iter()
-                .map(|(key, value)| (key.clone(), containers_value_to_json(value)))
-                .collect(),
-        ),
-    }
-}
-
-fn containers_value_from_json(
-    value: &serde_json::Value,
-) -> Option<onyx_rust_containers::bounds::Value> {
-    use onyx_rust_containers::bounds::{DictValue, ListValue, Value};
-    match value {
-        serde_json::Value::Bool(value) => Some(Value::Bool(*value)),
-        serde_json::Value::String(value) if value.len() <= 65_536 => {
-            Some(Value::String(value.clone()))
-        }
-        serde_json::Value::Number(number) => number
-            .as_i64()
-            .and_then(|value| i32::try_from(value).ok())
-            .map(Value::Int),
-        serde_json::Value::Array(items) => {
-            let mut converted = Vec::new();
-            for item in items.iter().take(100_000) {
-                converted.push(containers_value_from_json(item)?);
-            }
-            Some(Value::List(ListValue(converted)))
-        }
-        serde_json::Value::Object(map) => {
-            let mut dict = DictValue::default();
-            for (key, child) in map.iter().take(100_000) {
-                dict.0
-                    .insert(key.clone(), containers_value_from_json(child)?);
-            }
-            Some(Value::Dict(dict))
-        }
-        _ => None,
-    }
-}
-
-impl crate::profile_store::PersistedProfileService for ProfileContainers {
-    const SECTION: &'static str = "containers";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // prefs الحاويات الأربع المسجلة (تفعيل، قائمة
-        // الحاويات، المستعملة محليًا، هدف تبويب جديد)
-        // عبر واجهات PrefService المترجمة. بروفايل
-        // off-the-record لا يحفظ شيئًا.
-        if self.config.is_off_the_record {
-            return serde_json::json!({ "off_the_record": true });
-        }
-        serde_json::json!({
-            "enabled": self.prefs.get_boolean(pref_names::CONTAINERS_ENABLED),
-            "list": containers_value_to_json(&onyx_rust_containers::bounds::Value::List(
-                self.prefs.get_list(pref_names::CONTAINERS_LIST),
-            )),
-            "used": containers_value_to_json(&onyx_rust_containers::bounds::Value::Dict(
-                self.prefs.get_dict(pref_names::LOCALLY_USED_CONTAINERS),
-            )),
-            "new_tab_target": containers_value_to_json(
-                &onyx_rust_containers::bounds::Value::Dict(
-                    self.prefs.get_dict(pref_names::NEW_TAB_TARGET),
-                ),
-            ),
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::state_bool;
-        use onyx_rust_containers::bounds::Value;
-        if self.config.is_off_the_record {
-            return 0;
-        }
-        let mut applied = 0;
-        if let Some(enabled) = state_bool(state, "enabled") {
-            self.prefs
-                .set_boolean(pref_names::CONTAINERS_ENABLED, enabled);
-            applied += 1;
-        }
-        if let Some(list) = state.get("list") {
-            if let Some(Value::List(list)) = containers_value_from_json(list) {
-                self.prefs.set_list(pref_names::CONTAINERS_LIST, list);
-                applied += 1;
-            }
-        }
-        for (key, name) in [
-            ("used", pref_names::LOCALLY_USED_CONTAINERS),
-            ("new_tab_target", pref_names::NEW_TAB_TARGET),
-        ] {
-            if let Some(dict) = state.get(key) {
-                if let Some(Value::Dict(dict)) = containers_value_from_json(dict) {
-                    self.prefs.set_dict(name, dict);
-                    applied += 1;
-                }
-            }
-        }
-        applied
     }
 }

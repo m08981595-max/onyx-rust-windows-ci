@@ -743,6 +743,260 @@ impl ProfileContentSettings {
     }
 }
 
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+macro_rules! content_settings_types {
+    ($macro:ident) => {
+        $macro! {
+            Default, Cookies, Javascript, Autoplay,
+            RevokedUnusedSitePermissions, BraveAds,
+            BraveCosmeticFiltering, BraveTrackers,
+            BraveHttpUpgradableResources, BraveFingerprintingV2,
+            BraveShields, BraveReferrers, BraveCookies,
+            BraveSpeedreader, BraveEthereum, BraveSolana,
+            BraveGoogleSignIn, BraveHttpsUpgrade,
+            BraveRemember1pStorage, BraveOpenAiChat, BraveAutoShred,
+            BraveWebcompatNone, BraveWebcompatAudio,
+            BraveWebcompatCanvas, BraveWebcompatDeviceMemory,
+            BraveWebcompatEventSourcePool, BraveWebcompatFont,
+            BraveWebcompatHardwareConcurrency,
+            BraveWebcompatKeyboard, BraveWebcompatLanguage,
+            BraveWebcompatMediaDevices, BraveWebcompatPlugins,
+            BraveWebcompatScreen, BraveWebcompatSpeechSynthesis,
+            BraveWebcompatUsbDeviceSerialNumber,
+            BraveWebcompatUserAgent, BraveWebcompatWebgl,
+            BraveWebcompatWebgl2, BraveWebcompatWebgpu,
+            BraveWebcompatWebSocketsPool, BraveWebcompatAll,
+            BraveShieldsMetadata, BraveCardano, BravePsst,
+            BravePolkadot, BraveWalletAccounts
+        }
+    };
+}
+
+fn content_type_name(content_type: ContentSettingsType) -> &'static str {
+    macro_rules! names {
+        ($($variant:ident),*) => {
+            match content_type {
+                $(ContentSettingsType::$variant => stringify!($variant),)*
+            }
+        };
+    }
+    content_settings_types!(names)
+}
+
+fn content_type_from_name(name: &str) -> Option<ContentSettingsType> {
+    macro_rules! parse {
+        ($($variant:ident),*) => {
+            match name {
+                $(stringify!($variant) => Some(ContentSettingsType::$variant),)*
+                _ => None,
+            }
+        };
+    }
+    content_settings_types!(parse)
+}
+
+fn agent_rule_to_json(rule: &AgentRule) -> serde_json::Value {
+    serde_json::json!({
+        "primary_pattern": rule.primary_pattern.to_string(),
+        "secondary_pattern": rule.secondary_pattern.to_string(),
+        "setting": rule.setting as i32,
+        "setting_value_is_dict": rule.setting_value_is_dict,
+    })
+}
+
+fn agent_rule_from_json(value: &serde_json::Value) -> Option<AgentRule> {
+    Some(AgentRule {
+        primary_pattern: ContentSettingsPattern::from_string(
+            value.get("primary_pattern")?.as_str()?,
+        ),
+        secondary_pattern: ContentSettingsPattern::from_string(
+            value.get("secondary_pattern")?.as_str()?,
+        ),
+        setting: ContentSetting::from_int(i32::try_from(value.get("setting")?.as_i64()?).ok()?)?,
+        setting_value_is_dict: value
+            .get("setting_value_is_dict")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+impl crate::profile_store::PersistedProfileService for ProfileContentSettings {
+    const SECTION: &'static str = "content_settings";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // قواعد مواقع المستخدم وقواعد تجميلية وتجاوزات
+        // Shields وإعدادات أذونات عامة. توكن farbling
+        // سرّ بروفايل لا يُحفظ (يرجع فارغًا بعد إعادة
+        // التشغيل)؛ أنماط القائمة البعيدة بيانات
+        // مكوّن/مضيف ووكيلا التبويبات حالة جلسة.
+        // بروفايل off-the-record لا يحفظ شيئًا.
+        if self.config.off_the_record {
+            return serde_json::json!({ "off_the_record": true });
+        }
+        let mut global_permission_settings = serde_json::Map::new();
+        macro_rules! collect_global {
+            ($($variant:ident),*) => {
+                $(
+                    if let Some(setting) = self
+                        .global_permission_setting(ContentSettingsType::$variant)
+                    {
+                        global_permission_settings.insert(
+                            stringify!($variant).to_string(),
+                            serde_json::Value::from(setting as i32),
+                        );
+                    }
+                )*
+            };
+        }
+        content_settings_types!(collect_global);
+        serde_json::json!({
+            "site_rules": self.site_rules.iter().map(|(content_type, rules)| {
+                serde_json::json!({
+                    "content_type": content_type_name(*content_type),
+                    "rules": rules.iter().map(|site| {
+                        serde_json::json!({
+                            "rule": agent_rule_to_json(&site.rule),
+                            "last_modified_micros": site.last_modified.0,
+                        })
+                    }).collect::<Vec<_>>(),
+                })
+            }).collect::<Vec<_>>(),
+            "cosmetic_rules": self.cosmetic_rules.iter().map(|(rule, control, time)| {
+                serde_json::json!({
+                    "rule": agent_rule_to_json(rule),
+                    "control_type": *control as i32,
+                    "last_modified_micros": time.0,
+                })
+            }).collect::<Vec<_>>(),
+            "shields_overrides": self.shields_overrides.iter()
+                .map(|(host, settings)| {
+                    (
+                        host.clone(),
+                        serde_json::json!({
+                            "farbling_level": settings.farbling_level as i32,
+                            "origins_to_allow_scripts":
+                                settings.origins_to_allow_scripts,
+                            "reduce_language": settings.reduce_language,
+                            "enforced_script_blocking":
+                                settings.enforced_script_blocking,
+                            "hide_brave_brand": settings.hide_brave_brand,
+                        }),
+                    )
+                })
+                .collect::<serde_json::Map<_, _>>(),
+            "global_permission_settings": global_permission_settings,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_array, state_object};
+        if self.config.off_the_record {
+            return 0;
+        }
+        let mut applied = 0;
+        if let Some(groups) = state_array(state, "site_rules") {
+            let mut restored: BTreeMap<ContentSettingsType, Vec<SiteRule>> = BTreeMap::new();
+            for group in groups.iter().take(1024) {
+                let Some(content_type) = group
+                    .get("content_type")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(content_type_from_name)
+                else {
+                    continue;
+                };
+                let Some(rules) = group.get("rules").and_then(serde_json::Value::as_array) else {
+                    continue;
+                };
+                let rules: Vec<SiteRule> = rules
+                    .iter()
+                    .take(100_000)
+                    .filter_map(|site| {
+                        Some(SiteRule {
+                            rule: agent_rule_from_json(site.get("rule")?)?,
+                            last_modified: Time(site.get("last_modified_micros")?.as_i64()?),
+                        })
+                    })
+                    .collect();
+                restored.insert(content_type, rules);
+            }
+            self.site_rules = restored;
+            applied += 1;
+        }
+        if let Some(rules) = state_array(state, "cosmetic_rules") {
+            self.cosmetic_rules = rules
+                .iter()
+                .take(100_000)
+                .filter_map(|entry| {
+                    let control = match entry.get("control_type")?.as_i64()? {
+                        0 => ControlType::Allow,
+                        1 => ControlType::Block,
+                        2 => ControlType::BlockThirdParty,
+                        3 => ControlType::Default,
+                        _ => return None,
+                    };
+                    Some((
+                        agent_rule_from_json(entry.get("rule")?)?,
+                        control,
+                        Time(entry.get("last_modified_micros")?.as_i64()?),
+                    ))
+                })
+                .collect();
+            applied += 1;
+        }
+        if let Some(overrides) = state_object(state, "shields_overrides") {
+            self.shields_overrides = overrides
+                .iter()
+                .take(100_000)
+                .filter_map(|(host, settings)| {
+                    let farbling_level = match settings.get("farbling_level")?.as_i64()? {
+                        0 => FarblingLevel::Off,
+                        1 => FarblingLevel::Balanced,
+                        2 => FarblingLevel::Maximum,
+                        _ => return None,
+                    };
+                    Some((
+                        host.clone(),
+                        ShieldsSettings {
+                            farbling_level,
+                            // التوكن لا يُقرأ من ملف أبدًا.
+                            farbling_token: [0u8; 16],
+                            origins_to_allow_scripts: settings
+                                .get("origins_to_allow_scripts")?
+                                .as_array()?
+                                .iter()
+                                .take(10_000)
+                                .filter_map(|origin| origin.as_str().map(str::to_string))
+                                .collect(),
+                            reduce_language: settings.get("reduce_language")?.as_bool()?,
+                            enforced_script_blocking: settings
+                                .get("enforced_script_blocking")?
+                                .as_bool()?,
+                            hide_brave_brand: settings.get("hide_brave_brand")?.as_bool()?,
+                        },
+                    ))
+                })
+                .collect();
+            applied += 1;
+        }
+        if let Some(global) = state_object(state, "global_permission_settings") {
+            for (name, setting) in global.iter().take(1024) {
+                if let (Some(content_type), Some(setting)) = (
+                    content_type_from_name(name),
+                    setting
+                        .as_i64()
+                        .and_then(|value| i32::try_from(value).ok())
+                        .and_then(ContentSetting::from_int),
+                ) {
+                    self.set_global_permission_setting(content_type, Some(setting));
+                    applied += 1;
+                }
+            }
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1102,259 +1356,5 @@ mod tests {
         assert!(service.remote_observers_removed());
         assert_eq!(service.tab_count(), 0);
         assert_eq!(service.default_farbling_level(), FarblingLevel::Balanced);
-    }
-}
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-macro_rules! content_settings_types {
-    ($macro:ident) => {
-        $macro! {
-            Default, Cookies, Javascript, Autoplay,
-            RevokedUnusedSitePermissions, BraveAds,
-            BraveCosmeticFiltering, BraveTrackers,
-            BraveHttpUpgradableResources, BraveFingerprintingV2,
-            BraveShields, BraveReferrers, BraveCookies,
-            BraveSpeedreader, BraveEthereum, BraveSolana,
-            BraveGoogleSignIn, BraveHttpsUpgrade,
-            BraveRemember1pStorage, BraveOpenAiChat, BraveAutoShred,
-            BraveWebcompatNone, BraveWebcompatAudio,
-            BraveWebcompatCanvas, BraveWebcompatDeviceMemory,
-            BraveWebcompatEventSourcePool, BraveWebcompatFont,
-            BraveWebcompatHardwareConcurrency,
-            BraveWebcompatKeyboard, BraveWebcompatLanguage,
-            BraveWebcompatMediaDevices, BraveWebcompatPlugins,
-            BraveWebcompatScreen, BraveWebcompatSpeechSynthesis,
-            BraveWebcompatUsbDeviceSerialNumber,
-            BraveWebcompatUserAgent, BraveWebcompatWebgl,
-            BraveWebcompatWebgl2, BraveWebcompatWebgpu,
-            BraveWebcompatWebSocketsPool, BraveWebcompatAll,
-            BraveShieldsMetadata, BraveCardano, BravePsst,
-            BravePolkadot, BraveWalletAccounts
-        }
-    };
-}
-
-fn content_type_name(content_type: ContentSettingsType) -> &'static str {
-    macro_rules! names {
-        ($($variant:ident),*) => {
-            match content_type {
-                $(ContentSettingsType::$variant => stringify!($variant),)*
-            }
-        };
-    }
-    content_settings_types!(names)
-}
-
-fn content_type_from_name(name: &str) -> Option<ContentSettingsType> {
-    macro_rules! parse {
-        ($($variant:ident),*) => {
-            match name {
-                $(stringify!($variant) => Some(ContentSettingsType::$variant),)*
-                _ => None,
-            }
-        };
-    }
-    content_settings_types!(parse)
-}
-
-fn agent_rule_to_json(rule: &AgentRule) -> serde_json::Value {
-    serde_json::json!({
-        "primary_pattern": rule.primary_pattern.to_string(),
-        "secondary_pattern": rule.secondary_pattern.to_string(),
-        "setting": rule.setting as i32,
-        "setting_value_is_dict": rule.setting_value_is_dict,
-    })
-}
-
-fn agent_rule_from_json(value: &serde_json::Value) -> Option<AgentRule> {
-    Some(AgentRule {
-        primary_pattern: ContentSettingsPattern::from_string(
-            value.get("primary_pattern")?.as_str()?,
-        ),
-        secondary_pattern: ContentSettingsPattern::from_string(
-            value.get("secondary_pattern")?.as_str()?,
-        ),
-        setting: ContentSetting::from_int(i32::try_from(value.get("setting")?.as_i64()?).ok()?)?,
-        setting_value_is_dict: value
-            .get("setting_value_is_dict")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
-    })
-}
-
-impl crate::profile_store::PersistedProfileService for ProfileContentSettings {
-    const SECTION: &'static str = "content_settings";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // قواعد مواقع المستخدم وقواعد تجميلية وتجاوزات
-        // Shields وإعدادات أذونات عامة. توكن farbling
-        // سرّ بروفايل لا يُحفظ (يرجع فارغًا بعد إعادة
-        // التشغيل)؛ أنماط القائمة البعيدة بيانات
-        // مكوّن/مضيف ووكيلا التبويبات حالة جلسة.
-        // بروفايل off-the-record لا يحفظ شيئًا.
-        if self.config.off_the_record {
-            return serde_json::json!({ "off_the_record": true });
-        }
-        let mut global_permission_settings = serde_json::Map::new();
-        macro_rules! collect_global {
-            ($($variant:ident),*) => {
-                $(
-                    if let Some(setting) = self
-                        .global_permission_setting(ContentSettingsType::$variant)
-                    {
-                        global_permission_settings.insert(
-                            stringify!($variant).to_string(),
-                            serde_json::Value::from(setting as i32),
-                        );
-                    }
-                )*
-            };
-        }
-        content_settings_types!(collect_global);
-        serde_json::json!({
-            "site_rules": self.site_rules.iter().map(|(content_type, rules)| {
-                serde_json::json!({
-                    "content_type": content_type_name(*content_type),
-                    "rules": rules.iter().map(|site| {
-                        serde_json::json!({
-                            "rule": agent_rule_to_json(&site.rule),
-                            "last_modified_micros": site.last_modified.0,
-                        })
-                    }).collect::<Vec<_>>(),
-                })
-            }).collect::<Vec<_>>(),
-            "cosmetic_rules": self.cosmetic_rules.iter().map(|(rule, control, time)| {
-                serde_json::json!({
-                    "rule": agent_rule_to_json(rule),
-                    "control_type": *control as i32,
-                    "last_modified_micros": time.0,
-                })
-            }).collect::<Vec<_>>(),
-            "shields_overrides": self.shields_overrides.iter()
-                .map(|(host, settings)| {
-                    (
-                        host.clone(),
-                        serde_json::json!({
-                            "farbling_level": settings.farbling_level as i32,
-                            "origins_to_allow_scripts":
-                                settings.origins_to_allow_scripts,
-                            "reduce_language": settings.reduce_language,
-                            "enforced_script_blocking":
-                                settings.enforced_script_blocking,
-                            "hide_brave_brand": settings.hide_brave_brand,
-                        }),
-                    )
-                })
-                .collect::<serde_json::Map<_, _>>(),
-            "global_permission_settings": global_permission_settings,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_array, state_object};
-        if self.config.off_the_record {
-            return 0;
-        }
-        let mut applied = 0;
-        if let Some(groups) = state_array(state, "site_rules") {
-            let mut restored: BTreeMap<ContentSettingsType, Vec<SiteRule>> = BTreeMap::new();
-            for group in groups.iter().take(1024) {
-                let Some(content_type) = group
-                    .get("content_type")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(content_type_from_name)
-                else {
-                    continue;
-                };
-                let Some(rules) = group.get("rules").and_then(serde_json::Value::as_array) else {
-                    continue;
-                };
-                let rules: Vec<SiteRule> = rules
-                    .iter()
-                    .take(100_000)
-                    .filter_map(|site| {
-                        Some(SiteRule {
-                            rule: agent_rule_from_json(site.get("rule")?)?,
-                            last_modified: Time(site.get("last_modified_micros")?.as_i64()?),
-                        })
-                    })
-                    .collect();
-                restored.insert(content_type, rules);
-            }
-            self.site_rules = restored;
-            applied += 1;
-        }
-        if let Some(rules) = state_array(state, "cosmetic_rules") {
-            self.cosmetic_rules = rules
-                .iter()
-                .take(100_000)
-                .filter_map(|entry| {
-                    let control = match entry.get("control_type")?.as_i64()? {
-                        0 => ControlType::Allow,
-                        1 => ControlType::Block,
-                        2 => ControlType::BlockThirdParty,
-                        3 => ControlType::Default,
-                        _ => return None,
-                    };
-                    Some((
-                        agent_rule_from_json(entry.get("rule")?)?,
-                        control,
-                        Time(entry.get("last_modified_micros")?.as_i64()?),
-                    ))
-                })
-                .collect();
-            applied += 1;
-        }
-        if let Some(overrides) = state_object(state, "shields_overrides") {
-            self.shields_overrides = overrides
-                .iter()
-                .take(100_000)
-                .filter_map(|(host, settings)| {
-                    let farbling_level = match settings.get("farbling_level")?.as_i64()? {
-                        0 => FarblingLevel::Off,
-                        1 => FarblingLevel::Balanced,
-                        2 => FarblingLevel::Maximum,
-                        _ => return None,
-                    };
-                    Some((
-                        host.clone(),
-                        ShieldsSettings {
-                            farbling_level,
-                            // التوكن لا يُقرأ من ملف أبدًا.
-                            farbling_token: [0u8; 16],
-                            origins_to_allow_scripts: settings
-                                .get("origins_to_allow_scripts")?
-                                .as_array()?
-                                .iter()
-                                .take(10_000)
-                                .filter_map(|origin| origin.as_str().map(str::to_string))
-                                .collect(),
-                            reduce_language: settings.get("reduce_language")?.as_bool()?,
-                            enforced_script_blocking: settings
-                                .get("enforced_script_blocking")?
-                                .as_bool()?,
-                            hide_brave_brand: settings.get("hide_brave_brand")?.as_bool()?,
-                        },
-                    ))
-                })
-                .collect();
-            applied += 1;
-        }
-        if let Some(global) = state_object(state, "global_permission_settings") {
-            for (name, setting) in global.iter().take(1024) {
-                if let (Some(content_type), Some(setting)) = (
-                    content_type_from_name(name),
-                    setting
-                        .as_i64()
-                        .and_then(|value| i32::try_from(value).ok())
-                        .and_then(ContentSetting::from_int),
-                ) {
-                    self.set_global_permission_setting(content_type, Some(setting));
-                    applied += 1;
-                }
-            }
-        }
-        applied
     }
 }

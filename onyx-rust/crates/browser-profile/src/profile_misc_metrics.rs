@@ -492,56 +492,6 @@ impl ProfileMiscMetrics {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn events_reach_translated_metric_units() {
-        let mut metrics = ProfileMiscMetrics::new();
-        metrics.on_menu_shown();
-        metrics.on_menu_group_action(MenuGroup::TabWindow);
-        metrics.on_app_menu_new_tab();
-        metrics.on_location_bar_change(true);
-        metrics.on_dapp_visit();
-        metrics.on_privacy_hub_view();
-        metrics.on_split_view_usage();
-        metrics.on_ntp_search_usage(1);
-        metrics.on_image_metadata_stripped(StrippingClient::DownloadManager);
-        // الوحدات اشتغلت بلا انهيار؛ التسجيل المحلي
-        // يحتفظ بما أصدرته فعلًا (بعضها يجمّع أسبوعيًا
-        // قبل الإصدار، فلا نفرض عينة لكل حدث).
-        metrics.on_personal_data_changed(AutofillDataState {
-            loaded: true,
-            credit_cards_empty: false,
-        });
-        let samples = metrics.recorded_samples();
-        assert_eq!(
-            samples.get("Brave.Autofill.PaymentMethodPresent"),
-            Some(&vec![1]),
-            "autofill unit must emit through local recorder: {samples:?}"
-        );
-        let _ = metrics.fingerprint_input_metrics_enabled();
-        metrics.on_profile_count(1);
-        metrics.on_page_loaded(false, false);
-        metrics.on_page_loaded(true, false);
-        metrics.on_omnibox_query();
-        metrics.on_https_event(true);
-        metrics.on_interstitial_decision(true);
-        metrics.report_page_metrics();
-        metrics.on_quick_search(false, ":d");
-        assert!(metrics.browser_in_use());
-        metrics.set_browser_in_use(false);
-        assert!(!metrics.browser_in_use());
-        assert!(metrics.used_time_this_week_micros() >= 0);
-        // Web3 مطفأ: لا حقن. مفعّل على https آمن
-        // ظاهريًا لكن إطارنا الافتراضي غير آمن: لا حقن
-        // أيضًا بلا انهيار.
-        assert!(!metrics.on_frame_navigation("https://example.com/", false));
-        assert!(!metrics.on_frame_navigation("https://example.com/", true));
-    }
-}
-
 thread_local! {
     /// خدمة مقاييس البروفايل على خيط الواجهة (وحدات
     /// misc_metrics مبنية على Rc كما حدودها المترجمة،
@@ -806,5 +756,55 @@ impl crate::profile_store::PersistedProfileService for ProfileMiscMetrics {
             applied += 1;
         }
         applied
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_reach_translated_metric_units() {
+        let mut metrics = ProfileMiscMetrics::new();
+        metrics.on_menu_shown();
+        metrics.on_menu_group_action(MenuGroup::TabWindow);
+        metrics.on_app_menu_new_tab();
+        metrics.on_location_bar_change(true);
+        metrics.on_dapp_visit();
+        metrics.on_privacy_hub_view();
+        metrics.on_split_view_usage();
+        metrics.on_ntp_search_usage(1);
+        metrics.on_image_metadata_stripped(StrippingClient::DownloadManager);
+        // الوحدات اشتغلت بلا انهيار؛ التسجيل المحلي
+        // يحتفظ بما أصدرته فعلًا (بعضها يجمّع أسبوعيًا
+        // قبل الإصدار، فلا نفرض عينة لكل حدث).
+        metrics.on_personal_data_changed(AutofillDataState {
+            loaded: true,
+            credit_cards_empty: false,
+        });
+        let samples = metrics.recorded_samples();
+        assert_eq!(
+            samples.get("Brave.Autofill.PaymentMethodPresent"),
+            Some(&vec![1]),
+            "autofill unit must emit through local recorder: {samples:?}"
+        );
+        let _ = metrics.fingerprint_input_metrics_enabled();
+        metrics.on_profile_count(1);
+        metrics.on_page_loaded(false, false);
+        metrics.on_page_loaded(true, false);
+        metrics.on_omnibox_query();
+        metrics.on_https_event(true);
+        metrics.on_interstitial_decision(true);
+        metrics.report_page_metrics();
+        metrics.on_quick_search(false, ":d");
+        assert!(metrics.browser_in_use());
+        metrics.set_browser_in_use(false);
+        assert!(!metrics.browser_in_use());
+        assert!(metrics.used_time_this_week_micros() >= 0);
+        // Web3 مطفأ: لا حقن. مفعّل على https آمن
+        // ظاهريًا لكن إطارنا الافتراضي غير آمن: لا حقن
+        // أيضًا بلا انهيار.
+        assert!(!metrics.on_frame_navigation("https://example.com/", false));
+        assert!(!metrics.on_frame_navigation("https://example.com/", true));
     }
 }

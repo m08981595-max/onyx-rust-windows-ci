@@ -49,27 +49,27 @@ impl CommandLineBoundary for ProcessCommandLine {
 
 impl LinkedCrates {
     // ---- wave9-C: جسر أحداث مضيف CEF الحقيقية ----
-    /// حدث مضيف حي واحد من `stage7_*.cc` عبر FFI
-    /// (`onyx_linked_crates_event` في shell): الحقول
-    /// TSV بحسب الحدث، والخرج أزواج `key/value` فيها
-    /// دائمًا `action` و`gate`، ولا رابط/مسار بروفايل
-    /// في الخرج أبدًا (المضيف يسجّل الملخص وحده).
-    /// حدث مجهول أو حقول ناقصة = فشل مغلق معلن، لا
-    /// استدعاء خدمة بمدخلات مخترعة.
-    ///
-    /// الأحداث وحقولها:
-    /// - `profile-opened`: private, lang, now_unix,
-    ///   now_micros, profile_dir — خدمات إقلاع البروفايل كلها مرة
-    ///   واحدة؛ إعادة النداء `already-opened` بلا إعادة.
-    /// - `window-created`: private, tab_count.
-    /// - `new-tab`: private, tab_count, is_newtab_page,
-    ///   suspended.
-    /// - `tab-activated`: private, index, tab_count.
-    /// - `navigation`: private, browser_id, url — تنقّل
-    ///   رئيسي مكتمل التحميل (LoadEnded عند المضيف).
-    /// - `tab-closed`: private, tab_count.
-    /// - `window-closed`: private, windows_open, tab_count.
-    /// - `shutdown`: private.
+    // حدث مضيف حي واحد من `stage7_*.cc` عبر FFI
+    // (`onyx_linked_crates_event` في shell): الحقول
+    // TSV بحسب الحدث، والخرج أزواج `key/value` فيها
+    // دائمًا `action` و`gate`، ولا رابط/مسار بروفايل
+    // في الخرج أبدًا (المضيف يسجّل الملخص وحده).
+    // حدث مجهول أو حقول ناقصة = فشل مغلق معلن، لا
+    // استدعاء خدمة بمدخلات مخترعة.
+    //
+    // الأحداث وحقولها:
+    // - `profile-opened`: private, lang, now_unix,
+    //   now_micros, profile_dir — خدمات إقلاع البروفايل كلها مرة
+    //   واحدة؛ إعادة النداء `already-opened` بلا إعادة.
+    // - `window-created`: private, tab_count.
+    // - `new-tab`: private, tab_count, is_newtab_page,
+    //   suspended.
+    // - `tab-activated`: private, index, tab_count.
+    // - `navigation`: private, browser_id, url — تنقّل
+    //   رئيسي مكتمل التحميل (LoadEnded عند المضيف).
+    // - `tab-closed`: private, tab_count.
+    // - `window-closed`: private, windows_open, tab_count.
+    // - `shutdown`: private.
 
     fn owned_services(&mut self) -> OwnedProfileServices<'_> {
         OwnedProfileServices {

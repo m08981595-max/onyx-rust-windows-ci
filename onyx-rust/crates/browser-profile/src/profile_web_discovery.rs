@@ -1823,6 +1823,219 @@ pub fn record_cta_shown(now_micros: i64) {
     SERVICE.with(|s| s.borrow_mut().record_cta_shown(now_micros));
 }
 
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileWebDiscovery;
+
+/// وصول لخدمة خيط الواجهة (للحفظ الدائم وأحداث المضيف).
+pub fn with_service<R>(f: impl FnOnce(&mut ProfileWebDiscovery) -> R) -> R {
+    SERVICE.with(|s| f(&mut s.borrow_mut()))
+}
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+/// قيمة pref بصيغة JSON؛ القاموس أزواج موسومة
+/// `$pairs` حفظًا للترتيب والتكرار كما حدّها المترجم.
+fn web_discovery_pref_to_json(value: &ProfilePrefValue) -> serde_json::Value {
+    match value {
+        ProfilePrefValue::Null => serde_json::Value::Null,
+        ProfilePrefValue::Bool(value) => serde_json::Value::Bool(*value),
+        ProfilePrefValue::String(value) => serde_json::Value::String(value.clone()),
+        ProfilePrefValue::Int(value) => serde_json::Value::from(*value),
+        ProfilePrefValue::Dict(pairs) => serde_json::json!({
+            "$pairs": pairs.iter()
+                .map(|(key, value)| {
+                    serde_json::json!([key, web_discovery_pref_to_json(value)])
+                })
+                .collect::<Vec<_>>()
+        }),
+        ProfilePrefValue::List(items) => {
+            serde_json::Value::Array(items.iter().map(web_discovery_pref_to_json).collect())
+        }
+    }
+}
+
+fn web_discovery_pref_from_json(value: &serde_json::Value) -> Option<ProfilePrefValue> {
+    match value {
+        serde_json::Value::Null => Some(ProfilePrefValue::Null),
+        serde_json::Value::Bool(value) => Some(ProfilePrefValue::Bool(*value)),
+        serde_json::Value::String(value) if value.len() <= 65_536 => {
+            Some(ProfilePrefValue::String(value.clone()))
+        }
+        serde_json::Value::Number(number) => number.as_i64().map(ProfilePrefValue::Int),
+        serde_json::Value::Array(items) => {
+            let mut converted = Vec::new();
+            for item in items.iter().take(100_000) {
+                converted.push(web_discovery_pref_from_json(item)?);
+            }
+            Some(ProfilePrefValue::List(converted))
+        }
+        serde_json::Value::String(_) => None,
+        serde_json::Value::Object(map) => {
+            let pairs = map.get("$pairs")?.as_array()?;
+            let mut converted = Vec::new();
+            for pair in pairs.iter().take(100_000) {
+                let pair = pair.as_array()?;
+                let key = pair.first()?.as_str()?;
+                converted.push((key.to_string(), web_discovery_pref_from_json(pair.get(1)?)?));
+            }
+            Some(ProfilePrefValue::Dict(converted))
+        }
+    }
+}
+
+impl crate::profile_store::PersistedProfileService for ProfileWebDiscovery {
+    const SECTION: &'static str = "web_discovery";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // prefs عبر تصدير الخدمة الذي يحجب مواد
+        // الاعتماد المجهولة (مفتاح RSA الخاص وقاموس
+        // الاعتماد) صراحة — تبقى ذاكرية حتى مخزن
+        // مشفّر — وطابور العمل المحلي وآخر مكوّنات.
+        // patterns واستثناءات webcompat بيانات مكوّنات
+        // تُعاد من ملفاتها عند المضيف لا حالة بروفايل.
+        serde_json::json!({
+            "prefs": self.export_prefs().iter()
+                .map(|(name, value)| (name.clone(), web_discovery_pref_to_json(value)))
+                .collect::<serde_json::Map<_, _>>(),
+            "queue": self.queue.iter().map(|request| {
+                serde_json::json!({
+                    "id": request.id,
+                    "kind": match request.kind {
+                        QueueKind::DiscoveryReport => "discovery_report",
+                        QueueKind::WebcompatReport => "webcompat_report",
+                        QueueKind::DoubleFetch => "double_fetch",
+                    },
+                    "url": request.url,
+                    "payload": request.payload,
+                    "attempts": request.attempts,
+                    "created_ms": request.created_ms,
+                    "next_attempt_ms": request.next_attempt_ms,
+                    "server_date": request.server_date,
+                })
+            }).collect::<Vec<_>>(),
+            "next_queue_id": self.next_queue_id,
+            "last_components": self.last_components.iter().map(|component| {
+                serde_json::json!({
+                    "name": component.name,
+                    "id": component.id,
+                    "version": component.version,
+                })
+            }).collect::<Vec<_>>(),
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_array, state_object, state_u64};
+        let mut applied = 0;
+        if let Some(prefs) = state_object(state, "prefs") {
+            let values: Vec<(String, ProfilePrefValue)> = prefs
+                .iter()
+                .take(4096)
+                // مواد اعتماد مزروعة في ملف تُرفض دائمًا.
+                .filter(|(name, _)| {
+                    name.as_str() != K_CREDENTIAL_RSA_PRIVATE_KEY
+                        && name.as_str() != K_ANONYMOUS_CREDENTIALS_DICT
+                })
+                .filter_map(|(name, value)| {
+                    web_discovery_pref_from_json(value).map(|value| (name.clone(), value))
+                })
+                .collect();
+            applied += values.len();
+            self.import_prefs(values);
+        }
+        if let Some(queue) = state_array(state, "queue") {
+            let mut restored = Vec::new();
+            for entry in queue.iter().take(10_000) {
+                let (Some(id), Some(kind), Some(url)) = (
+                    entry.get("id").and_then(serde_json::Value::as_u64),
+                    entry.get("kind").and_then(serde_json::Value::as_str),
+                    entry.get("url").and_then(serde_json::Value::as_str),
+                ) else {
+                    continue;
+                };
+                let kind = match kind {
+                    "discovery_report" => QueueKind::DiscoveryReport,
+                    "webcompat_report" => QueueKind::WebcompatReport,
+                    "double_fetch" => QueueKind::DoubleFetch,
+                    _ => continue,
+                };
+                if url.len() > 8192 {
+                    continue;
+                }
+                let payload = entry
+                    .get("payload")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|pairs| {
+                        pairs
+                            .iter()
+                            .take(1024)
+                            .filter_map(|pair| {
+                                let pair = pair.as_array()?;
+                                Some((
+                                    pair.first()?.as_str()?.to_string(),
+                                    pair.get(1)?.as_str()?.to_string(),
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                restored.push(QueuedRequest {
+                    id,
+                    kind,
+                    url: url.to_string(),
+                    payload,
+                    attempts: entry
+                        .get("attempts")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|value| u32::try_from(value).ok())
+                        .unwrap_or(0),
+                    created_ms: entry
+                        .get("created_ms")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(0),
+                    next_attempt_ms: entry
+                        .get("next_attempt_ms")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(0),
+                    server_date: entry
+                        .get("server_date")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                });
+            }
+            self.queue = restored;
+            applied += 1;
+        }
+        if let Some(next) = state_u64(state, "next_queue_id") {
+            // لا إعادة استعمال معرّف طابور قائم.
+            let max_existing = self
+                .queue
+                .iter()
+                .map(|request| request.id)
+                .max()
+                .unwrap_or(0);
+            self.next_queue_id = next.max(max_existing + 1).max(1);
+            applied += 1;
+        }
+        if let Some(components) = state_array(state, "last_components") {
+            self.last_components = components
+                .iter()
+                .take(4096)
+                .filter_map(|component| {
+                    Some(ComponentInfo {
+                        name: component.get("name")?.as_str()?.to_string(),
+                        id: component.get("id")?.as_str()?.to_string(),
+                        version: component.get("version")?.as_str()?.to_string(),
+                    })
+                })
+                .collect();
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2437,218 +2650,5 @@ mod tests {
         );
         assert_eq!(results[1].attribute_values, vec![("x".to_string(), None)]);
         assert!(results[2].attribute_values.is_empty());
-    }
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileWebDiscovery;
-
-/// وصول لخدمة خيط الواجهة (للحفظ الدائم وأحداث المضيف).
-pub fn with_service<R>(f: impl FnOnce(&mut ProfileWebDiscovery) -> R) -> R {
-    SERVICE.with(|s| f(&mut s.borrow_mut()))
-}
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-/// قيمة pref بصيغة JSON؛ القاموس أزواج موسومة
-/// `$pairs` حفظًا للترتيب والتكرار كما حدّها المترجم.
-fn web_discovery_pref_to_json(value: &ProfilePrefValue) -> serde_json::Value {
-    match value {
-        ProfilePrefValue::Null => serde_json::Value::Null,
-        ProfilePrefValue::Bool(value) => serde_json::Value::Bool(*value),
-        ProfilePrefValue::String(value) => serde_json::Value::String(value.clone()),
-        ProfilePrefValue::Int(value) => serde_json::Value::from(*value),
-        ProfilePrefValue::Dict(pairs) => serde_json::json!({
-            "$pairs": pairs.iter()
-                .map(|(key, value)| {
-                    serde_json::json!([key, web_discovery_pref_to_json(value)])
-                })
-                .collect::<Vec<_>>()
-        }),
-        ProfilePrefValue::List(items) => {
-            serde_json::Value::Array(items.iter().map(web_discovery_pref_to_json).collect())
-        }
-    }
-}
-
-fn web_discovery_pref_from_json(value: &serde_json::Value) -> Option<ProfilePrefValue> {
-    match value {
-        serde_json::Value::Null => Some(ProfilePrefValue::Null),
-        serde_json::Value::Bool(value) => Some(ProfilePrefValue::Bool(*value)),
-        serde_json::Value::String(value) if value.len() <= 65_536 => {
-            Some(ProfilePrefValue::String(value.clone()))
-        }
-        serde_json::Value::Number(number) => number.as_i64().map(ProfilePrefValue::Int),
-        serde_json::Value::Array(items) => {
-            let mut converted = Vec::new();
-            for item in items.iter().take(100_000) {
-                converted.push(web_discovery_pref_from_json(item)?);
-            }
-            Some(ProfilePrefValue::List(converted))
-        }
-        serde_json::Value::String(_) => None,
-        serde_json::Value::Object(map) => {
-            let pairs = map.get("$pairs")?.as_array()?;
-            let mut converted = Vec::new();
-            for pair in pairs.iter().take(100_000) {
-                let pair = pair.as_array()?;
-                let key = pair.first()?.as_str()?;
-                converted.push((key.to_string(), web_discovery_pref_from_json(pair.get(1)?)?));
-            }
-            Some(ProfilePrefValue::Dict(converted))
-        }
-    }
-}
-
-impl crate::profile_store::PersistedProfileService for ProfileWebDiscovery {
-    const SECTION: &'static str = "web_discovery";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // prefs عبر تصدير الخدمة الذي يحجب مواد
-        // الاعتماد المجهولة (مفتاح RSA الخاص وقاموس
-        // الاعتماد) صراحة — تبقى ذاكرية حتى مخزن
-        // مشفّر — وطابور العمل المحلي وآخر مكوّنات.
-        // patterns واستثناءات webcompat بيانات مكوّنات
-        // تُعاد من ملفاتها عند المضيف لا حالة بروفايل.
-        serde_json::json!({
-            "prefs": self.export_prefs().iter()
-                .map(|(name, value)| (name.clone(), web_discovery_pref_to_json(value)))
-                .collect::<serde_json::Map<_, _>>(),
-            "queue": self.queue.iter().map(|request| {
-                serde_json::json!({
-                    "id": request.id,
-                    "kind": match request.kind {
-                        QueueKind::DiscoveryReport => "discovery_report",
-                        QueueKind::WebcompatReport => "webcompat_report",
-                        QueueKind::DoubleFetch => "double_fetch",
-                    },
-                    "url": request.url,
-                    "payload": request.payload,
-                    "attempts": request.attempts,
-                    "created_ms": request.created_ms,
-                    "next_attempt_ms": request.next_attempt_ms,
-                    "server_date": request.server_date,
-                })
-            }).collect::<Vec<_>>(),
-            "next_queue_id": self.next_queue_id,
-            "last_components": self.last_components.iter().map(|component| {
-                serde_json::json!({
-                    "name": component.name,
-                    "id": component.id,
-                    "version": component.version,
-                })
-            }).collect::<Vec<_>>(),
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_array, state_object, state_u64};
-        let mut applied = 0;
-        if let Some(prefs) = state_object(state, "prefs") {
-            let values: Vec<(String, ProfilePrefValue)> = prefs
-                .iter()
-                .take(4096)
-                // مواد اعتماد مزروعة في ملف تُرفض دائمًا.
-                .filter(|(name, _)| {
-                    name.as_str() != K_CREDENTIAL_RSA_PRIVATE_KEY
-                        && name.as_str() != K_ANONYMOUS_CREDENTIALS_DICT
-                })
-                .filter_map(|(name, value)| {
-                    web_discovery_pref_from_json(value).map(|value| (name.clone(), value))
-                })
-                .collect();
-            applied += values.len();
-            self.import_prefs(values);
-        }
-        if let Some(queue) = state_array(state, "queue") {
-            let mut restored = Vec::new();
-            for entry in queue.iter().take(10_000) {
-                let (Some(id), Some(kind), Some(url)) = (
-                    entry.get("id").and_then(serde_json::Value::as_u64),
-                    entry.get("kind").and_then(serde_json::Value::as_str),
-                    entry.get("url").and_then(serde_json::Value::as_str),
-                ) else {
-                    continue;
-                };
-                let kind = match kind {
-                    "discovery_report" => QueueKind::DiscoveryReport,
-                    "webcompat_report" => QueueKind::WebcompatReport,
-                    "double_fetch" => QueueKind::DoubleFetch,
-                    _ => continue,
-                };
-                if url.len() > 8192 {
-                    continue;
-                }
-                let payload = entry
-                    .get("payload")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|pairs| {
-                        pairs
-                            .iter()
-                            .take(1024)
-                            .filter_map(|pair| {
-                                let pair = pair.as_array()?;
-                                Some((
-                                    pair.first()?.as_str()?.to_string(),
-                                    pair.get(1)?.as_str()?.to_string(),
-                                ))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                restored.push(QueuedRequest {
-                    id,
-                    kind,
-                    url: url.to_string(),
-                    payload,
-                    attempts: entry
-                        .get("attempts")
-                        .and_then(serde_json::Value::as_u64)
-                        .and_then(|value| u32::try_from(value).ok())
-                        .unwrap_or(0),
-                    created_ms: entry
-                        .get("created_ms")
-                        .and_then(serde_json::Value::as_i64)
-                        .unwrap_or(0),
-                    next_attempt_ms: entry
-                        .get("next_attempt_ms")
-                        .and_then(serde_json::Value::as_i64)
-                        .unwrap_or(0),
-                    server_date: entry
-                        .get("server_date")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                });
-            }
-            self.queue = restored;
-            applied += 1;
-        }
-        if let Some(next) = state_u64(state, "next_queue_id") {
-            // لا إعادة استعمال معرّف طابور قائم.
-            let max_existing = self
-                .queue
-                .iter()
-                .map(|request| request.id)
-                .max()
-                .unwrap_or(0);
-            self.next_queue_id = next.max(max_existing + 1).max(1);
-            applied += 1;
-        }
-        if let Some(components) = state_array(state, "last_components") {
-            self.last_components = components
-                .iter()
-                .take(4096)
-                .filter_map(|component| {
-                    Some(ComponentInfo {
-                        name: component.get("name")?.as_str()?.to_string(),
-                        id: component.get("id")?.as_str()?.to_string(),
-                        version: component.get("version")?.as_str()?.to_string(),
-                    })
-                })
-                .collect();
-            applied += 1;
-        }
-        applied
     }
 }

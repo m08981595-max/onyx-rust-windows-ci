@@ -951,6 +951,65 @@ pub fn record_youtube_pip_requested(web_contents_id: u64) -> PipOutcome {
     SERVICE.with(|s| s.borrow_mut().on_youtube_pip_requested(web_contents_id))
 }
 
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم.
+pub type ServiceType = ProfileMedia;
+
+/// وصول لخدمة خيط الواجهة (للحفظ الدائم وأحداث المضيف).
+pub fn with_service<R>(f: impl FnOnce(&mut ProfileMedia) -> R) -> R {
+    SERVICE.with(|s| f(&mut s.borrow_mut()))
+}
+
+impl crate::profile_store::PersistedProfileService for ProfileMedia {
+    const SECTION: &'static str = "media";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // prefs المستخدم (بروفايل + local state) وموافقة
+        // Widevine وسياسة Skia؛ التبويبات وجلسة PiP
+        // وسجل أخطاء PDF حالة جلسة لا تُحفظ.
+        serde_json::json!({
+            "profile_prefs": self.export_profile_prefs(),
+            "local_state_prefs": self.export_local_state_prefs(),
+            "widevine_consent_recorded": self.widevine_consent_recorded,
+            "skia_renderer_policy": self.skia_renderer_policy,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_bool, state_object};
+        let mut applied = 0;
+        for (key, prefs) in [
+            ("profile_prefs", &mut self.profile_prefs),
+            ("local_state_prefs", &mut self.local_state_prefs),
+        ] {
+            if let Some(values) = state_object(state, key) {
+                let mut import = BTreeMap::new();
+                for (name, value) in values.iter().take(1024) {
+                    // المسجل فقط: pref غريب من ملف مُلاعب
+                    // به لا يدخل حالة الخدمة.
+                    if prefs.is_registered(name) {
+                        if let Some(value) = value.as_bool() {
+                            import.insert(name.clone(), value);
+                        }
+                    }
+                }
+                applied += import.len();
+                prefs.import_user_values(import);
+            }
+        }
+        if let Some(consent) = state_bool(state, "widevine_consent_recorded") {
+            self.widevine_consent_recorded = consent;
+            applied += 1;
+        }
+        if let Some(policy) = state.get("skia_renderer_policy") {
+            self.skia_renderer_policy = policy.as_bool();
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1263,64 +1322,5 @@ mod tests {
         assert!(!restored.widevine_opted_in_pref());
         assert!(restored.profile_prefs.is_registered(K_ASK_ENABLE_WIDVINE));
         assert!(restored.local_state_prefs.is_registered(K_WIDEVINE_ENABLED));
-    }
-}
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم.
-pub type ServiceType = ProfileMedia;
-
-/// وصول لخدمة خيط الواجهة (للحفظ الدائم وأحداث المضيف).
-pub fn with_service<R>(f: impl FnOnce(&mut ProfileMedia) -> R) -> R {
-    SERVICE.with(|s| f(&mut s.borrow_mut()))
-}
-
-impl crate::profile_store::PersistedProfileService for ProfileMedia {
-    const SECTION: &'static str = "media";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // prefs المستخدم (بروفايل + local state) وموافقة
-        // Widevine وسياسة Skia؛ التبويبات وجلسة PiP
-        // وسجل أخطاء PDF حالة جلسة لا تُحفظ.
-        serde_json::json!({
-            "profile_prefs": self.export_profile_prefs(),
-            "local_state_prefs": self.export_local_state_prefs(),
-            "widevine_consent_recorded": self.widevine_consent_recorded,
-            "skia_renderer_policy": self.skia_renderer_policy,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_bool, state_object};
-        let mut applied = 0;
-        for (key, prefs) in [
-            ("profile_prefs", &mut self.profile_prefs),
-            ("local_state_prefs", &mut self.local_state_prefs),
-        ] {
-            if let Some(values) = state_object(state, key) {
-                let mut import = BTreeMap::new();
-                for (name, value) in values.iter().take(1024) {
-                    // المسجل فقط: pref غريب من ملف مُلاعب
-                    // به لا يدخل حالة الخدمة.
-                    if prefs.is_registered(name) {
-                        if let Some(value) = value.as_bool() {
-                            import.insert(name.clone(), value);
-                        }
-                    }
-                }
-                applied += import.len();
-                prefs.import_user_values(import);
-            }
-        }
-        if let Some(consent) = state_bool(state, "widevine_consent_recorded") {
-            self.widevine_consent_recorded = consent;
-            applied += 1;
-        }
-        if let Some(policy) = state.get("skia_renderer_policy") {
-            self.skia_renderer_policy = policy.as_bool();
-            applied += 1;
-        }
-        applied
     }
 }

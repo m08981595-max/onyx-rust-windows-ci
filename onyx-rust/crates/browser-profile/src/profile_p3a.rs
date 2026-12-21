@@ -1294,6 +1294,253 @@ pub fn local_metric_report() -> Vec<LocalMetricEntry> {
     SERVICE.with(|s| s.borrow().local_metric_report())
 }
 
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileP3a;
+
+/// وصول لخدمة خيط الواجهة (للحفظ الدائم وأحداث المضيف).
+pub fn with_service<R>(f: impl FnOnce(&mut ProfileP3a) -> R) -> R {
+    SERVICE.with(|s| f(&mut s.borrow_mut()))
+}
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+/// قيمة pref بصيغة JSON أمينة النوع: الوقت موسوم
+/// `$time_ms` حتى لا يختلط بعدد صحيح (الدقة ميلي
+/// ثانية، وهي دقة prefs الوقت هنا؛ ما دونها لا
+/// يُدّعى حفظه).
+fn p3a_value_to_json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Bool(value) => serde_json::Value::Bool(*value),
+        Value::Int(value) => serde_json::Value::from(*value),
+        Value::String(value) => serde_json::Value::String(value.clone()),
+        Value::List(list) => serde_json::Value::Array(list.iter().map(p3a_value_to_json).collect()),
+        Value::Dict(dict) => serde_json::Value::Object(
+            dict.keys()
+                .filter_map(|key| {
+                    dict.find(key)
+                        .map(|value| (key.to_string(), p3a_value_to_json(value)))
+                })
+                .collect(),
+        ),
+        Value::Time(time) => serde_json::json!({
+            "$time_ms": if time.is_null() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::from(time.in_milliseconds_since_unix_epoch())
+            }
+        }),
+    }
+}
+
+fn p3a_value_from_json(value: &serde_json::Value) -> Option<Value> {
+    match value {
+        serde_json::Value::Bool(value) => Some(Value::Bool(*value)),
+        serde_json::Value::String(value) if value.len() <= 65_536 => {
+            Some(Value::String(value.clone()))
+        }
+        serde_json::Value::Number(number) => number.as_i64().map(Value::Int),
+        serde_json::Value::Array(items) => {
+            let mut list = ListValue::new();
+            for item in items.iter().take(10_000) {
+                list = list.append(p3a_value_from_json(item)?);
+            }
+            Some(Value::List(list))
+        }
+        serde_json::Value::Object(map) => {
+            if map.len() == 1 {
+                if let Some(time_ms) = map.get("$time_ms") {
+                    return Some(Value::Time(match time_ms.as_i64() {
+                        Some(ms) => Time::from_milliseconds_since_unix_epoch(ms),
+                        None if time_ms.is_null() => Time::NULL,
+                        None => return None,
+                    }));
+                }
+            }
+            let mut dict = DictValue::new();
+            for (key, child) in map.iter().take(10_000) {
+                dict.set_in_place(key, p3a_value_from_json(child)?);
+            }
+            Some(Value::Dict(dict))
+        }
+        _ => None,
+    }
+}
+
+impl crate::profile_store::PersistedProfileService for ProfileP3a {
+    const SECTION: &'static str = "p3a";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // prefs (فيها آخر فحص usage ping لمنع تكرار
+        // اليوم)، عينات histograms وحدودها، مخزنا أيام
+        // الميزات، سمات مخصصة، عدّات بحث، أول تشغيل،
+        // وعدّاد إتمام ping. لقطات ping المعلقة ومتعقب
+        // النوافذ حالة جلسة؛ لا رفع ولا وجهة هنا.
+        let days = |storage: &BTreeMap<String, DayWindowStorage>| {
+            serde_json::Value::Object(
+                storage
+                    .iter()
+                    .map(|(key, window)| {
+                        (
+                            key.clone(),
+                            serde_json::Value::Object(
+                                window
+                                    .days
+                                    .iter()
+                                    .map(|(day, value)| {
+                                        (
+                                            day.in_milliseconds_since_unix_epoch().to_string(),
+                                            serde_json::Value::from(*value),
+                                        )
+                                    })
+                                    .collect(),
+                            ),
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        serde_json::json!({
+            "prefs": self.export_prefs().iter()
+                .map(|(name, value)| (name.clone(), p3a_value_to_json(value)))
+                .collect::<serde_json::Map<_, _>>(),
+            "histogram_samples": self.histogram.samples,
+            "histogram_exclusive_max": self.histogram.exclusive_max,
+            "monthly_storage": days(&self.monthly_storage),
+            "weekly_storage": days(&self.weekly_storage),
+            "custom_attributes": self.custom_attributes.attributes,
+            "search_counts": {
+                "brave": self.search_counts.brave,
+                "google": self.search_counts.google,
+                "other": self.search_counts.other,
+                "stale": self.search_counts.stale,
+            },
+            "first_run_time_ms": if self.first_run_time.is_null() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::from(
+                    self.first_run_time.in_milliseconds_since_unix_epoch(),
+                )
+            },
+            "is_first_run": self.is_first_run,
+            "metrics_reporting_enabled": self.metrics_reporting_enabled,
+            "ping_fired_count": self.ping_observer.fired_count,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_bool, state_object, state_u64};
+        let mut applied = 0;
+        if let Some(prefs) = state_object(state, "prefs") {
+            let mut import = BTreeMap::new();
+            for (name, value) in prefs.iter().take(4096) {
+                if let Some(converted) = p3a_value_from_json(value) {
+                    import.insert(name.clone(), converted);
+                }
+            }
+            applied += import.len();
+            self.prefs.import_user_values(import);
+        }
+        if let Some(samples) = state_object(state, "histogram_samples") {
+            let mut restored: BTreeMap<String, Vec<i32>> = BTreeMap::new();
+            for (name, values) in samples.iter().take(4096) {
+                if let Some(values) = values.as_array() {
+                    restored.insert(
+                        name.clone(),
+                        values
+                            .iter()
+                            .filter_map(serde_json::Value::as_i64)
+                            .filter_map(|value| i32::try_from(value).ok())
+                            .take(100_000)
+                            .collect(),
+                    );
+                }
+            }
+            self.histogram.samples = restored;
+            applied += 1;
+        }
+        if let Some(maxima) = state_object(state, "histogram_exclusive_max") {
+            self.histogram.exclusive_max = maxima
+                .iter()
+                .take(4096)
+                .filter_map(|(name, value)| {
+                    value
+                        .as_i64()
+                        .and_then(|value| i32::try_from(value).ok())
+                        .map(|value| (name.clone(), value))
+                })
+                .collect();
+            applied += 1;
+        }
+        for (key, slot) in [
+            ("monthly_storage", &mut self.monthly_storage),
+            ("weekly_storage", &mut self.weekly_storage),
+        ] {
+            if let Some(storage) = state_object(state, key) {
+                let mut restored: BTreeMap<String, DayWindowStorage> = BTreeMap::new();
+                for (name, window) in storage.iter().take(1024) {
+                    let Some(window) = window.as_object() else {
+                        continue;
+                    };
+                    let mut days = BTreeMap::new();
+                    for (day_ms, value) in window.iter().take(366) {
+                        if let (Ok(day_ms), Some(value)) = (day_ms.parse::<i64>(), value.as_u64()) {
+                            days.insert(Time::from_milliseconds_since_unix_epoch(day_ms), value);
+                        }
+                    }
+                    restored.insert(name.clone(), DayWindowStorage { days });
+                }
+                *slot = restored;
+                applied += 1;
+            }
+        }
+        if let Some(attributes) = state_object(state, "custom_attributes") {
+            self.custom_attributes.attributes = attributes
+                .iter()
+                .take(1024)
+                .map(|(name, value)| (name.clone(), value.as_str().map(str::to_string)))
+                .collect();
+            applied += 1;
+        }
+        if let Some(counts) = state_object(state, "search_counts") {
+            let counts = serde_json::Value::Object(counts.clone());
+            let read = |key: &str| {
+                state_u64(&counts, key)
+                    .and_then(|value| usize::try_from(value).ok())
+                    .unwrap_or(0)
+            };
+            self.search_counts = SearchCounts {
+                brave: read("brave"),
+                google: read("google"),
+                other: read("other"),
+                stale: read("stale"),
+            };
+            applied += 1;
+        }
+        if let Some(first_run_ms) = state.get("first_run_time_ms") {
+            self.first_run_time = match first_run_ms.as_i64() {
+                Some(ms) => Time::from_milliseconds_since_unix_epoch(ms),
+                None => Time::NULL,
+            };
+            applied += 1;
+        }
+        if let Some(value) = state_bool(state, "is_first_run") {
+            self.is_first_run = value;
+            applied += 1;
+        }
+        if let Some(value) = state_bool(state, "metrics_reporting_enabled") {
+            self.metrics_reporting_enabled = value;
+            applied += 1;
+        }
+        if let Some(value) = state_u64(state, "ping_fired_count") {
+            if let Ok(value) = usize::try_from(value) {
+                self.ping_observer.fired_count = value;
+                applied += 1;
+            }
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1616,252 +1863,5 @@ mod tests {
         let second = ProfileP3a::with_config(config);
         assert!(!second.is_first_run());
         assert_eq!(second.first_run_time(), now);
-    }
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileP3a;
-
-/// وصول لخدمة خيط الواجهة (للحفظ الدائم وأحداث المضيف).
-pub fn with_service<R>(f: impl FnOnce(&mut ProfileP3a) -> R) -> R {
-    SERVICE.with(|s| f(&mut s.borrow_mut()))
-}
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-/// قيمة pref بصيغة JSON أمينة النوع: الوقت موسوم
-/// `$time_ms` حتى لا يختلط بعدد صحيح (الدقة ميلي
-/// ثانية، وهي دقة prefs الوقت هنا؛ ما دونها لا
-/// يُدّعى حفظه).
-fn p3a_value_to_json(value: &Value) -> serde_json::Value {
-    match value {
-        Value::Bool(value) => serde_json::Value::Bool(*value),
-        Value::Int(value) => serde_json::Value::from(*value),
-        Value::String(value) => serde_json::Value::String(value.clone()),
-        Value::List(list) => serde_json::Value::Array(list.iter().map(p3a_value_to_json).collect()),
-        Value::Dict(dict) => serde_json::Value::Object(
-            dict.keys()
-                .filter_map(|key| {
-                    dict.find(key)
-                        .map(|value| (key.to_string(), p3a_value_to_json(value)))
-                })
-                .collect(),
-        ),
-        Value::Time(time) => serde_json::json!({
-            "$time_ms": if time.is_null() {
-                serde_json::Value::Null
-            } else {
-                serde_json::Value::from(time.in_milliseconds_since_unix_epoch())
-            }
-        }),
-    }
-}
-
-fn p3a_value_from_json(value: &serde_json::Value) -> Option<Value> {
-    match value {
-        serde_json::Value::Bool(value) => Some(Value::Bool(*value)),
-        serde_json::Value::String(value) if value.len() <= 65_536 => {
-            Some(Value::String(value.clone()))
-        }
-        serde_json::Value::Number(number) => number.as_i64().map(Value::Int),
-        serde_json::Value::Array(items) => {
-            let mut list = ListValue::new();
-            for item in items.iter().take(10_000) {
-                list = list.append(p3a_value_from_json(item)?);
-            }
-            Some(Value::List(list))
-        }
-        serde_json::Value::Object(map) => {
-            if map.len() == 1 {
-                if let Some(time_ms) = map.get("$time_ms") {
-                    return Some(Value::Time(match time_ms.as_i64() {
-                        Some(ms) => Time::from_milliseconds_since_unix_epoch(ms),
-                        None if time_ms.is_null() => Time::NULL,
-                        None => return None,
-                    }));
-                }
-            }
-            let mut dict = DictValue::new();
-            for (key, child) in map.iter().take(10_000) {
-                dict.set_in_place(key, p3a_value_from_json(child)?);
-            }
-            Some(Value::Dict(dict))
-        }
-        _ => None,
-    }
-}
-
-impl crate::profile_store::PersistedProfileService for ProfileP3a {
-    const SECTION: &'static str = "p3a";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // prefs (فيها آخر فحص usage ping لمنع تكرار
-        // اليوم)، عينات histograms وحدودها، مخزنا أيام
-        // الميزات، سمات مخصصة، عدّات بحث، أول تشغيل،
-        // وعدّاد إتمام ping. لقطات ping المعلقة ومتعقب
-        // النوافذ حالة جلسة؛ لا رفع ولا وجهة هنا.
-        let days = |storage: &BTreeMap<String, DayWindowStorage>| {
-            serde_json::Value::Object(
-                storage
-                    .iter()
-                    .map(|(key, window)| {
-                        (
-                            key.clone(),
-                            serde_json::Value::Object(
-                                window
-                                    .days
-                                    .iter()
-                                    .map(|(day, value)| {
-                                        (
-                                            day.in_milliseconds_since_unix_epoch().to_string(),
-                                            serde_json::Value::from(*value),
-                                        )
-                                    })
-                                    .collect(),
-                            ),
-                        )
-                    })
-                    .collect(),
-            )
-        };
-        serde_json::json!({
-            "prefs": self.export_prefs().iter()
-                .map(|(name, value)| (name.clone(), p3a_value_to_json(value)))
-                .collect::<serde_json::Map<_, _>>(),
-            "histogram_samples": self.histogram.samples,
-            "histogram_exclusive_max": self.histogram.exclusive_max,
-            "monthly_storage": days(&self.monthly_storage),
-            "weekly_storage": days(&self.weekly_storage),
-            "custom_attributes": self.custom_attributes.attributes,
-            "search_counts": {
-                "brave": self.search_counts.brave,
-                "google": self.search_counts.google,
-                "other": self.search_counts.other,
-                "stale": self.search_counts.stale,
-            },
-            "first_run_time_ms": if self.first_run_time.is_null() {
-                serde_json::Value::Null
-            } else {
-                serde_json::Value::from(
-                    self.first_run_time.in_milliseconds_since_unix_epoch(),
-                )
-            },
-            "is_first_run": self.is_first_run,
-            "metrics_reporting_enabled": self.metrics_reporting_enabled,
-            "ping_fired_count": self.ping_observer.fired_count,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_bool, state_object, state_u64};
-        let mut applied = 0;
-        if let Some(prefs) = state_object(state, "prefs") {
-            let mut import = BTreeMap::new();
-            for (name, value) in prefs.iter().take(4096) {
-                if let Some(converted) = p3a_value_from_json(value) {
-                    import.insert(name.clone(), converted);
-                }
-            }
-            applied += import.len();
-            self.prefs.import_user_values(import);
-        }
-        if let Some(samples) = state_object(state, "histogram_samples") {
-            let mut restored: BTreeMap<String, Vec<i32>> = BTreeMap::new();
-            for (name, values) in samples.iter().take(4096) {
-                if let Some(values) = values.as_array() {
-                    restored.insert(
-                        name.clone(),
-                        values
-                            .iter()
-                            .filter_map(serde_json::Value::as_i64)
-                            .filter_map(|value| i32::try_from(value).ok())
-                            .take(100_000)
-                            .collect(),
-                    );
-                }
-            }
-            self.histogram.samples = restored;
-            applied += 1;
-        }
-        if let Some(maxima) = state_object(state, "histogram_exclusive_max") {
-            self.histogram.exclusive_max = maxima
-                .iter()
-                .take(4096)
-                .filter_map(|(name, value)| {
-                    value
-                        .as_i64()
-                        .and_then(|value| i32::try_from(value).ok())
-                        .map(|value| (name.clone(), value))
-                })
-                .collect();
-            applied += 1;
-        }
-        for (key, slot) in [
-            ("monthly_storage", &mut self.monthly_storage),
-            ("weekly_storage", &mut self.weekly_storage),
-        ] {
-            if let Some(storage) = state_object(state, key) {
-                let mut restored: BTreeMap<String, DayWindowStorage> = BTreeMap::new();
-                for (name, window) in storage.iter().take(1024) {
-                    let Some(window) = window.as_object() else {
-                        continue;
-                    };
-                    let mut days = BTreeMap::new();
-                    for (day_ms, value) in window.iter().take(366) {
-                        if let (Ok(day_ms), Some(value)) = (day_ms.parse::<i64>(), value.as_u64()) {
-                            days.insert(Time::from_milliseconds_since_unix_epoch(day_ms), value);
-                        }
-                    }
-                    restored.insert(name.clone(), DayWindowStorage { days });
-                }
-                *slot = restored;
-                applied += 1;
-            }
-        }
-        if let Some(attributes) = state_object(state, "custom_attributes") {
-            self.custom_attributes.attributes = attributes
-                .iter()
-                .take(1024)
-                .map(|(name, value)| (name.clone(), value.as_str().map(str::to_string)))
-                .collect();
-            applied += 1;
-        }
-        if let Some(counts) = state_object(state, "search_counts") {
-            let counts = serde_json::Value::Object(counts.clone());
-            let read = |key: &str| {
-                state_u64(&counts, key)
-                    .and_then(|value| usize::try_from(value).ok())
-                    .unwrap_or(0)
-            };
-            self.search_counts = SearchCounts {
-                brave: read("brave"),
-                google: read("google"),
-                other: read("other"),
-                stale: read("stale"),
-            };
-            applied += 1;
-        }
-        if let Some(first_run_ms) = state.get("first_run_time_ms") {
-            self.first_run_time = match first_run_ms.as_i64() {
-                Some(ms) => Time::from_milliseconds_since_unix_epoch(ms),
-                None => Time::NULL,
-            };
-            applied += 1;
-        }
-        if let Some(value) = state_bool(state, "is_first_run") {
-            self.is_first_run = value;
-            applied += 1;
-        }
-        if let Some(value) = state_bool(state, "metrics_reporting_enabled") {
-            self.metrics_reporting_enabled = value;
-            applied += 1;
-        }
-        if let Some(value) = state_u64(state, "ping_fired_count") {
-            if let Ok(value) = usize::try_from(value) {
-                self.ping_observer.fired_count = value;
-                applied += 1;
-            }
-        }
-        applied
     }
 }

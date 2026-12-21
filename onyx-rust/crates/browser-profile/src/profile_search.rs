@@ -606,6 +606,148 @@ impl ProfileSearch {
     }
 }
 
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+impl crate::profile_store::PersistedProfileService for ProfileSearch {
+    const SECTION: &'static str = "search";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // اختيار المحرك والموافقات والعدّادات والهندسة؛
+        // مفتاح API للمستخدم ومعرّف محركه (cx) سرّان
+        // لا يُحفظان على القرص أبدًا (ذاكريان حتى مخزن
+        // مشفّر)، ونصوص الاستعلام لا تُحفظ أصلًا.
+        serde_json::json!({
+            "default_choice": match self.default_choice {
+                DefaultSearchChoice::OnyxOrBraveSearch => "local",
+                DefaultSearchChoice::GoogleByExplicitUserChoice => "google",
+                DefaultSearchChoice::GoogleAgentOrGroundingNotAResultsEngine => "google_agent",
+            },
+            "custom_search_consent": self.custom_search.explicit_consent,
+            "custom_search_attested_existing_customer":
+                self.custom_search.attested_existing_customer,
+            "custom_search_daily_budget": self.custom_search.daily_query_budget,
+            "custom_search_queries_used_today": self.custom_search.queries_used_today,
+            "custom_search_day": self.custom_search_day,
+            "daily_asked": self.daily_asked,
+            "total_asked": self.total_asked,
+            "asked_day": self.asked_day,
+            "new_tab_v1_source_suffix": self.new_tab_v1_source_suffix,
+            "backup_geometry": {
+                "last_view_width": self.backup_geometry.last_view_width,
+                "last_view_height": self.backup_geometry.last_view_height,
+                "last_window_x": self.backup_geometry.last_window_x,
+                "last_window_y": self.backup_geometry.last_window_y,
+                "last_window_width": self.backup_geometry.last_window_width,
+                "last_window_height": self.backup_geometry.last_window_height,
+            },
+            "backup_daily_request_count": self.backup_daily_request_count,
+            "backup_daily_window_start_day": self.backup_daily_window_start_day,
+            "backup_total_query_count": self.backup_total_query_count,
+            "backup_failed_query_count": self.backup_failed_query_count,
+            "backup_last_report_time": self.backup_last_report_time,
+            "backup_last_query_time": self.backup_last_query_time,
+            "backup_failures_storage": self.backup_failures_storage,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_bool, state_i64, state_object, state_str, state_u64};
+        let mut applied = 0;
+        if let Some(choice) = state_str(state, "default_choice") {
+            self.default_choice = match choice {
+                "google" => DefaultSearchChoice::GoogleByExplicitUserChoice,
+                "google_agent" => DefaultSearchChoice::GoogleAgentOrGroundingNotAResultsEngine,
+                _ => DefaultSearchChoice::OnyxOrBraveSearch,
+            };
+            applied += 1;
+        }
+        if let Some(value) = state_bool(state, "custom_search_consent") {
+            self.custom_search.explicit_consent = value;
+            applied += 1;
+        }
+        if let Some(value) = state_bool(state, "custom_search_attested_existing_customer") {
+            self.custom_search.attested_existing_customer = value;
+            applied += 1;
+        }
+        if let Some(value) = state_u64(state, "custom_search_daily_budget") {
+            self.custom_search.daily_query_budget = value;
+            applied += 1;
+        }
+        if let Some(value) = state_u64(state, "custom_search_queries_used_today") {
+            self.custom_search.queries_used_today = value;
+            applied += 1;
+        }
+        if state.get("custom_search_day").is_some() {
+            self.custom_search_day = state_u64(state, "custom_search_day");
+            applied += 1;
+        }
+        if let Some(value) = state_u64(state, "daily_asked") {
+            self.daily_asked = value;
+            applied += 1;
+        }
+        if let Some(value) = state_u64(state, "total_asked") {
+            self.total_asked = value;
+            applied += 1;
+        }
+        if state.get("asked_day").is_some() {
+            self.asked_day = state_u64(state, "asked_day");
+            applied += 1;
+        }
+        if let Some(suffix) = state_str(state, "new_tab_v1_source_suffix") {
+            // نفس قاعدة الحدث: "b" أو "c" فقط.
+            if suffix == "b" || suffix == "c" {
+                self.new_tab_v1_source_suffix = suffix.to_string();
+                applied += 1;
+            }
+        }
+        if let Some(geometry) = state_object(state, "backup_geometry") {
+            let geometry = serde_json::Value::Object(geometry.clone());
+            let read = |key: &str| state_i64(&geometry, key).unwrap_or(0);
+            self.backup_geometry = BackupResultsGeometry {
+                last_view_width: read("last_view_width"),
+                last_view_height: read("last_view_height"),
+                last_window_x: read("last_window_x"),
+                last_window_y: read("last_window_y"),
+                last_window_width: read("last_window_width"),
+                last_window_height: read("last_window_height"),
+            };
+            applied += 1;
+        }
+        for (key, slot) in [
+            (
+                "backup_daily_request_count",
+                &mut self.backup_daily_request_count,
+            ),
+            (
+                "backup_total_query_count",
+                &mut self.backup_total_query_count,
+            ),
+            (
+                "backup_failed_query_count",
+                &mut self.backup_failed_query_count,
+            ),
+            ("backup_last_report_time", &mut self.backup_last_report_time),
+            ("backup_last_query_time", &mut self.backup_last_query_time),
+        ] {
+            if let Some(value) = state_u64(state, key) {
+                *slot = value;
+                applied += 1;
+            }
+        }
+        if state.get("backup_daily_window_start_day").is_some() {
+            self.backup_daily_window_start_day = state_u64(state, "backup_daily_window_start_day");
+            applied += 1;
+        }
+        if let Some(storage) = state_str(state, "backup_failures_storage") {
+            if storage.len() <= 65_536 {
+                self.backup_failures_storage = storage.to_string();
+                applied += 1;
+            }
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -804,147 +946,5 @@ mod tests {
             service.handle_event(ProfileSearchEvent::RecordSearchAsked { day: 1 }),
             Err(ProfileSearchError::ProfileClosed)
         );
-    }
-}
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-impl crate::profile_store::PersistedProfileService for ProfileSearch {
-    const SECTION: &'static str = "search";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // اختيار المحرك والموافقات والعدّادات والهندسة؛
-        // مفتاح API للمستخدم ومعرّف محركه (cx) سرّان
-        // لا يُحفظان على القرص أبدًا (ذاكريان حتى مخزن
-        // مشفّر)، ونصوص الاستعلام لا تُحفظ أصلًا.
-        serde_json::json!({
-            "default_choice": match self.default_choice {
-                DefaultSearchChoice::OnyxOrBraveSearch => "local",
-                DefaultSearchChoice::GoogleByExplicitUserChoice => "google",
-                DefaultSearchChoice::GoogleAgentOrGroundingNotAResultsEngine => "google_agent",
-            },
-            "custom_search_consent": self.custom_search.explicit_consent,
-            "custom_search_attested_existing_customer":
-                self.custom_search.attested_existing_customer,
-            "custom_search_daily_budget": self.custom_search.daily_query_budget,
-            "custom_search_queries_used_today": self.custom_search.queries_used_today,
-            "custom_search_day": self.custom_search_day,
-            "daily_asked": self.daily_asked,
-            "total_asked": self.total_asked,
-            "asked_day": self.asked_day,
-            "new_tab_v1_source_suffix": self.new_tab_v1_source_suffix,
-            "backup_geometry": {
-                "last_view_width": self.backup_geometry.last_view_width,
-                "last_view_height": self.backup_geometry.last_view_height,
-                "last_window_x": self.backup_geometry.last_window_x,
-                "last_window_y": self.backup_geometry.last_window_y,
-                "last_window_width": self.backup_geometry.last_window_width,
-                "last_window_height": self.backup_geometry.last_window_height,
-            },
-            "backup_daily_request_count": self.backup_daily_request_count,
-            "backup_daily_window_start_day": self.backup_daily_window_start_day,
-            "backup_total_query_count": self.backup_total_query_count,
-            "backup_failed_query_count": self.backup_failed_query_count,
-            "backup_last_report_time": self.backup_last_report_time,
-            "backup_last_query_time": self.backup_last_query_time,
-            "backup_failures_storage": self.backup_failures_storage,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_bool, state_i64, state_object, state_str, state_u64};
-        let mut applied = 0;
-        if let Some(choice) = state_str(state, "default_choice") {
-            self.default_choice = match choice {
-                "google" => DefaultSearchChoice::GoogleByExplicitUserChoice,
-                "google_agent" => DefaultSearchChoice::GoogleAgentOrGroundingNotAResultsEngine,
-                _ => DefaultSearchChoice::OnyxOrBraveSearch,
-            };
-            applied += 1;
-        }
-        if let Some(value) = state_bool(state, "custom_search_consent") {
-            self.custom_search.explicit_consent = value;
-            applied += 1;
-        }
-        if let Some(value) = state_bool(state, "custom_search_attested_existing_customer") {
-            self.custom_search.attested_existing_customer = value;
-            applied += 1;
-        }
-        if let Some(value) = state_u64(state, "custom_search_daily_budget") {
-            self.custom_search.daily_query_budget = value;
-            applied += 1;
-        }
-        if let Some(value) = state_u64(state, "custom_search_queries_used_today") {
-            self.custom_search.queries_used_today = value;
-            applied += 1;
-        }
-        if state.get("custom_search_day").is_some() {
-            self.custom_search_day = state_u64(state, "custom_search_day");
-            applied += 1;
-        }
-        if let Some(value) = state_u64(state, "daily_asked") {
-            self.daily_asked = value;
-            applied += 1;
-        }
-        if let Some(value) = state_u64(state, "total_asked") {
-            self.total_asked = value;
-            applied += 1;
-        }
-        if state.get("asked_day").is_some() {
-            self.asked_day = state_u64(state, "asked_day");
-            applied += 1;
-        }
-        if let Some(suffix) = state_str(state, "new_tab_v1_source_suffix") {
-            // نفس قاعدة الحدث: "b" أو "c" فقط.
-            if suffix == "b" || suffix == "c" {
-                self.new_tab_v1_source_suffix = suffix.to_string();
-                applied += 1;
-            }
-        }
-        if let Some(geometry) = state_object(state, "backup_geometry") {
-            let geometry = serde_json::Value::Object(geometry.clone());
-            let read = |key: &str| state_i64(&geometry, key).unwrap_or(0);
-            self.backup_geometry = BackupResultsGeometry {
-                last_view_width: read("last_view_width"),
-                last_view_height: read("last_view_height"),
-                last_window_x: read("last_window_x"),
-                last_window_y: read("last_window_y"),
-                last_window_width: read("last_window_width"),
-                last_window_height: read("last_window_height"),
-            };
-            applied += 1;
-        }
-        for (key, slot) in [
-            (
-                "backup_daily_request_count",
-                &mut self.backup_daily_request_count,
-            ),
-            (
-                "backup_total_query_count",
-                &mut self.backup_total_query_count,
-            ),
-            (
-                "backup_failed_query_count",
-                &mut self.backup_failed_query_count,
-            ),
-            ("backup_last_report_time", &mut self.backup_last_report_time),
-            ("backup_last_query_time", &mut self.backup_last_query_time),
-        ] {
-            if let Some(value) = state_u64(state, key) {
-                *slot = value;
-                applied += 1;
-            }
-        }
-        if state.get("backup_daily_window_start_day").is_some() {
-            self.backup_daily_window_start_day = state_u64(state, "backup_daily_window_start_day");
-            applied += 1;
-        }
-        if let Some(storage) = state_str(state, "backup_failures_storage") {
-            if storage.len() <= 65_536 {
-                self.backup_failures_storage = storage.to_string();
-                applied += 1;
-            }
-        }
-        applied
     }
 }

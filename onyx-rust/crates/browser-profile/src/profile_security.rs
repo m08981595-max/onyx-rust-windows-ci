@@ -922,6 +922,173 @@ pub fn configure_service(config: ProfileSecurityConfig) {
     SERVICE.with(|service| *service.borrow_mut() = ProfileSecurity::new(config));
 }
 
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileSecurity;
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+impl crate::profile_store::PersistedProfileService for ProfileSecurity {
+    const SECTION: &'static str = "security";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // اختيار Safe Browsing وحالة المفوَّض وعدّادات
+        // عميل الفحص المحلي وسجل الفحوصات/الأخطاء.
+        // `started` وصف الإعدادات حالة جلسة/مشتقة،
+        // و`api_key_present` لا يُصدَّر: لا مفتاح هنا أبدًا.
+        let delegate = self.delegate_shared.borrow();
+        let safety = self.safety_net_state.borrow();
+        serde_json::json!({
+            "choice": match self.safe_browsing_choice() {
+                SafeBrowsingChoice::StandardProtection => "standard",
+                SafeBrowsingChoice::NoProtection => "none",
+            },
+            "turned_off_by_handler": delegate.turned_off_by_handler,
+            "shown_errors": delegate.shown_errors.iter().take(256).collect::<Vec<_>>(),
+            "activity_requests": delegate.activity_requests,
+            "safety_net": {
+                "init_calls": safety.init_calls,
+                "shutdown_calls": safety.shutdown_calls,
+                "lookup_attempts": safety.lookup_attempts,
+                "last_threat_types": safety.last_threat_types,
+            },
+            "url_checks": self.url_checks.borrow().iter().take(1024).map(|check| {
+                serde_json::json!({
+                    "callback_id": check.callback_id,
+                    "result": match check.result {
+                        LookupResult::Success => "success",
+                        LookupResult::FailureApiCallTimeout => "failure_api_call_timeout",
+                    },
+                    "threat_type": check.threat_type,
+                    "threat_attributes": check.threat_attributes,
+                    "response_status": check.response_status,
+                    "check_delta": check.check_delta,
+                })
+            }).collect::<Vec<_>>(),
+            "log_entries": self.log_entries.borrow().iter().take(1024)
+                .map(|(level, message)| serde_json::json!([level, message]))
+                .collect::<Vec<_>>(),
+            "next_callback_id": self.next_callback_id,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{
+            state_array, state_bool, state_i64, state_str, state_string_list, state_u64,
+        };
+        let mut applied = 0;
+        if let Some(choice) = state_str(state, "choice") {
+            let choice = match choice {
+                "standard" => Some(SafeBrowsingChoice::StandardProtection),
+                "none" => Some(SafeBrowsingChoice::NoProtection),
+                _ => None,
+            };
+            if let Some(choice) = choice {
+                self.set_safe_browsing_choice(choice);
+                applied += 1;
+            }
+        }
+        {
+            let mut delegate = self.delegate_shared.borrow_mut();
+            if let Some(value) = state_bool(state, "turned_off_by_handler") {
+                delegate.turned_off_by_handler = value;
+                applied += 1;
+            }
+            if let Some(errors) = state_string_list(state, "shown_errors", 256) {
+                applied += errors.len();
+                delegate.shown_errors = errors;
+            }
+            if let Some(count) = state_u64(state, "activity_requests") {
+                delegate.activity_requests = usize::try_from(count).unwrap_or(usize::MAX);
+                applied += 1;
+            }
+        }
+        if let Some(safety) = state.get("safety_net") {
+            let mut target = self.safety_net_state.borrow_mut();
+            if let Some(count) = state_u64(safety, "init_calls") {
+                target.init_calls = usize::try_from(count).unwrap_or(usize::MAX);
+                applied += 1;
+            }
+            if let Some(count) = state_u64(safety, "shutdown_calls") {
+                target.shutdown_calls = usize::try_from(count).unwrap_or(usize::MAX);
+                applied += 1;
+            }
+            if let Some(count) = state_u64(safety, "lookup_attempts") {
+                target.lookup_attempts = usize::try_from(count).unwrap_or(usize::MAX);
+                applied += 1;
+            }
+            if let Some(types) = state_array(safety, "last_threat_types") {
+                target.last_threat_types = types
+                    .iter()
+                    .take(256)
+                    .filter_map(serde_json::Value::as_i64)
+                    .filter_map(|value| i32::try_from(value).ok())
+                    .collect();
+                applied += 1;
+            }
+            // لا مفتاح API يُقرأ من ملف أبدًا.
+            target.api_key_present = false;
+        }
+        if let Some(checks) = state_array(state, "url_checks") {
+            let mut restored = Vec::new();
+            for check in checks.iter().take(1024) {
+                let result = match state_str(check, "result") {
+                    Some("success") => LookupResult::Success,
+                    Some("failure_api_call_timeout") => LookupResult::FailureApiCallTimeout,
+                    _ => continue,
+                };
+                let Some(callback_id) = state_i64(check, "callback_id") else {
+                    continue;
+                };
+                restored.push(UrlCheckDone {
+                    callback_id,
+                    result,
+                    threat_type: state_i64(check, "threat_type")
+                        .and_then(|value| i32::try_from(value).ok())
+                        .unwrap_or(0),
+                    threat_attributes: state_array(check, "threat_attributes")
+                        .map(|items| {
+                            items
+                                .iter()
+                                .take(256)
+                                .filter_map(serde_json::Value::as_i64)
+                                .filter_map(|value| i32::try_from(value).ok())
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    response_status: state_i64(check, "response_status")
+                        .and_then(|value| i32::try_from(value).ok())
+                        .unwrap_or(0),
+                    check_delta: state_i64(check, "check_delta").unwrap_or(0),
+                });
+            }
+            applied += restored.len();
+            *self.url_checks.borrow_mut() = restored;
+        }
+        if let Some(entries) = state_array(state, "log_entries") {
+            let restored: Vec<(String, String)> = entries
+                .iter()
+                .take(1024)
+                .filter_map(|entry| {
+                    let pair = entry.as_array()?;
+                    let level = pair.first()?.as_str()?;
+                    let message = pair.get(1)?.as_str()?;
+                    if level.len() > 256 || message.len() > 8192 {
+                        return None;
+                    }
+                    Some((level.to_string(), message.to_string()))
+                })
+                .collect();
+            applied += restored.len();
+            *self.log_entries.borrow_mut() = restored;
+        }
+        if let Some(next) = state_i64(state, "next_callback_id") {
+            self.next_callback_id = next;
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1127,172 +1294,5 @@ mod tests {
             &AbsentFactory,
             &FakeBrowsertestProfile
         ));
-    }
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileSecurity;
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-impl crate::profile_store::PersistedProfileService for ProfileSecurity {
-    const SECTION: &'static str = "security";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // اختيار Safe Browsing وحالة المفوَّض وعدّادات
-        // عميل الفحص المحلي وسجل الفحوصات/الأخطاء.
-        // `started` وصف الإعدادات حالة جلسة/مشتقة،
-        // و`api_key_present` لا يُصدَّر: لا مفتاح هنا أبدًا.
-        let delegate = self.delegate_shared.borrow();
-        let safety = self.safety_net_state.borrow();
-        serde_json::json!({
-            "choice": match self.safe_browsing_choice() {
-                SafeBrowsingChoice::StandardProtection => "standard",
-                SafeBrowsingChoice::NoProtection => "none",
-            },
-            "turned_off_by_handler": delegate.turned_off_by_handler,
-            "shown_errors": delegate.shown_errors.iter().take(256).collect::<Vec<_>>(),
-            "activity_requests": delegate.activity_requests,
-            "safety_net": {
-                "init_calls": safety.init_calls,
-                "shutdown_calls": safety.shutdown_calls,
-                "lookup_attempts": safety.lookup_attempts,
-                "last_threat_types": safety.last_threat_types,
-            },
-            "url_checks": self.url_checks.borrow().iter().take(1024).map(|check| {
-                serde_json::json!({
-                    "callback_id": check.callback_id,
-                    "result": match check.result {
-                        LookupResult::Success => "success",
-                        LookupResult::FailureApiCallTimeout => "failure_api_call_timeout",
-                    },
-                    "threat_type": check.threat_type,
-                    "threat_attributes": check.threat_attributes,
-                    "response_status": check.response_status,
-                    "check_delta": check.check_delta,
-                })
-            }).collect::<Vec<_>>(),
-            "log_entries": self.log_entries.borrow().iter().take(1024)
-                .map(|(level, message)| serde_json::json!([level, message]))
-                .collect::<Vec<_>>(),
-            "next_callback_id": self.next_callback_id,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{
-            state_array, state_bool, state_i64, state_str, state_string_list, state_u64,
-        };
-        let mut applied = 0;
-        if let Some(choice) = state_str(state, "choice") {
-            let choice = match choice {
-                "standard" => Some(SafeBrowsingChoice::StandardProtection),
-                "none" => Some(SafeBrowsingChoice::NoProtection),
-                _ => None,
-            };
-            if let Some(choice) = choice {
-                self.set_safe_browsing_choice(choice);
-                applied += 1;
-            }
-        }
-        {
-            let mut delegate = self.delegate_shared.borrow_mut();
-            if let Some(value) = state_bool(state, "turned_off_by_handler") {
-                delegate.turned_off_by_handler = value;
-                applied += 1;
-            }
-            if let Some(errors) = state_string_list(state, "shown_errors", 256) {
-                applied += errors.len();
-                delegate.shown_errors = errors;
-            }
-            if let Some(count) = state_u64(state, "activity_requests") {
-                delegate.activity_requests = usize::try_from(count).unwrap_or(usize::MAX);
-                applied += 1;
-            }
-        }
-        if let Some(safety) = state.get("safety_net") {
-            let mut target = self.safety_net_state.borrow_mut();
-            if let Some(count) = state_u64(safety, "init_calls") {
-                target.init_calls = usize::try_from(count).unwrap_or(usize::MAX);
-                applied += 1;
-            }
-            if let Some(count) = state_u64(safety, "shutdown_calls") {
-                target.shutdown_calls = usize::try_from(count).unwrap_or(usize::MAX);
-                applied += 1;
-            }
-            if let Some(count) = state_u64(safety, "lookup_attempts") {
-                target.lookup_attempts = usize::try_from(count).unwrap_or(usize::MAX);
-                applied += 1;
-            }
-            if let Some(types) = state_array(safety, "last_threat_types") {
-                target.last_threat_types = types
-                    .iter()
-                    .take(256)
-                    .filter_map(serde_json::Value::as_i64)
-                    .filter_map(|value| i32::try_from(value).ok())
-                    .collect();
-                applied += 1;
-            }
-            // لا مفتاح API يُقرأ من ملف أبدًا.
-            target.api_key_present = false;
-        }
-        if let Some(checks) = state_array(state, "url_checks") {
-            let mut restored = Vec::new();
-            for check in checks.iter().take(1024) {
-                let result = match state_str(check, "result") {
-                    Some("success") => LookupResult::Success,
-                    Some("failure_api_call_timeout") => LookupResult::FailureApiCallTimeout,
-                    _ => continue,
-                };
-                let Some(callback_id) = state_i64(check, "callback_id") else {
-                    continue;
-                };
-                restored.push(UrlCheckDone {
-                    callback_id,
-                    result,
-                    threat_type: state_i64(check, "threat_type")
-                        .and_then(|value| i32::try_from(value).ok())
-                        .unwrap_or(0),
-                    threat_attributes: state_array(check, "threat_attributes")
-                        .map(|items| {
-                            items
-                                .iter()
-                                .take(256)
-                                .filter_map(serde_json::Value::as_i64)
-                                .filter_map(|value| i32::try_from(value).ok())
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    response_status: state_i64(check, "response_status")
-                        .and_then(|value| i32::try_from(value).ok())
-                        .unwrap_or(0),
-                    check_delta: state_i64(check, "check_delta").unwrap_or(0),
-                });
-            }
-            applied += restored.len();
-            *self.url_checks.borrow_mut() = restored;
-        }
-        if let Some(entries) = state_array(state, "log_entries") {
-            let restored: Vec<(String, String)> = entries
-                .iter()
-                .take(1024)
-                .filter_map(|entry| {
-                    let pair = entry.as_array()?;
-                    let level = pair.first()?.as_str()?;
-                    let message = pair.get(1)?.as_str()?;
-                    if level.len() > 256 || message.len() > 8192 {
-                        return None;
-                    }
-                    Some((level.to_string(), message.to_string()))
-                })
-                .collect();
-            applied += restored.len();
-            *self.log_entries.borrow_mut() = restored;
-        }
-        if let Some(next) = state_i64(state, "next_callback_id") {
-            self.next_callback_id = next;
-            applied += 1;
-        }
-        applied
     }
 }

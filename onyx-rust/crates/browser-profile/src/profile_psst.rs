@@ -1050,6 +1050,257 @@ pub fn configure_service(config: ProfilePsstConfig) {
     SERVICE.with(|service| *service.borrow_mut() = ProfilePsst::new(config));
 }
 
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfilePsst;
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+fn psst_value_to_json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Null => serde_json::Value::Null,
+        Value::Bool(v) => serde_json::json!(v),
+        Value::Int(v) => serde_json::json!(v),
+        Value::Double(v) if v.is_finite() => serde_json::json!(v),
+        Value::Double(_) => serde_json::Value::Null,
+        Value::String(v) => serde_json::json!(v),
+        Value::List(items) => {
+            serde_json::Value::Array(items.iter().map(psst_value_to_json).collect())
+        }
+        Value::Dict(dict) => serde_json::Value::Object(
+            dict.iter()
+                .map(|(key, value)| (key.clone(), psst_value_to_json(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn psst_value_from_json(value: &serde_json::Value, depth: usize) -> Option<Value> {
+    if depth > 32 {
+        return None;
+    }
+    Some(match value {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(v) => Value::Bool(*v),
+        serde_json::Value::Number(number) => {
+            if let Some(int) = number.as_i64().and_then(|v| i32::try_from(v).ok()) {
+                Value::Int(int)
+            } else {
+                let double = number.as_f64().filter(|v| v.is_finite())?;
+                Value::Double(double)
+            }
+        }
+        serde_json::Value::String(v) => {
+            if v.len() > 65_536 {
+                return None;
+            }
+            Value::String(v.clone())
+        }
+        serde_json::Value::Array(items) => Value::List(
+            items
+                .iter()
+                .take(4096)
+                .filter_map(|item| psst_value_from_json(item, depth + 1))
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => Value::Dict(
+            map.iter()
+                .take(4096)
+                .filter_map(|(key, item)| {
+                    psst_value_from_json(item, depth + 1).map(|converted| (key.clone(), converted))
+                })
+                .collect(),
+        ),
+    })
+}
+
+impl crate::profile_store::PersistedProfileService for ProfilePsst {
+    const SECTION: &'static str = "psst";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // prefs الإعدادات وخريطة إعدادات المواقع
+        // والتقارير المعلّقة محليًا وحالة المراقبين/
+        // التسجيل وإصدار المكوّن. سجل PSST نفسه
+        // (timeline) ذاكري: إعادة إدخاله تفقد الطابع
+        // الزمني الأصلي فلا تُدّعى استعادته. القواعد/
+        // السياسة بيانات مكوّن تُحمَّل من المضيف.
+        if self.config.off_the_record {
+            return serde_json::json!({ "off_the_record": true });
+        }
+        let prefs = self.prefs.borrow();
+        let observer = self.observer_state.borrow();
+        let registration = self.registration_state.borrow();
+        serde_json::json!({
+            "pref_booleans": prefs.booleans,
+            "pref_integers": prefs.integers,
+            "pref_times_micros": prefs.times.iter()
+                .map(|(name, time)| (name.clone(), serde_json::json!(time.0)))
+                .collect::<serde_json::Map<_, _>>(),
+            "site_settings": self.content_settings_map.borrow().settings.iter()
+                .take(4096)
+                .map(|(origin, value)| (origin.clone(), psst_value_to_json(value)))
+                .collect::<serde_json::Map<_, _>>(),
+            "queued_reports": self.queued_reports.borrow().iter().take(256).map(|report| {
+                serde_json::json!({
+                    "component_version": report.component_version,
+                    "script_version": report.script_version,
+                    "product_version": report.product_version,
+                    "channel": report.channel,
+                    "failed_tasks": report.failed_tasks.iter()
+                        .map(psst_value_to_json).collect::<Vec<_>>(),
+                })
+            }).collect::<Vec<_>>(),
+            "observer": {
+                "log_entries_added": observer.log_entries_added,
+                "log_cleared": observer.log_cleared,
+                "enable_changes": observer.enable_changes,
+                "prefs_changes": observer.prefs_changes,
+                "last_prefs_sites": observer.last_prefs_sites,
+            },
+            "registered_policy_names": registration.registered_policy_names,
+            "ensure_installed_ids": registration.ensure_installed_ids,
+            "component_registration_attempted": self.component_registration_attempted,
+            "component_version": self.component_version.borrow().clone(),
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{
+            state_array, state_bool, state_object, state_string_list, state_u64,
+        };
+        if self.config.off_the_record {
+            return 0;
+        }
+        let mut applied = 0;
+        {
+            let mut prefs = self.prefs.borrow_mut();
+            if let Some(booleans) = state_object(state, "pref_booleans") {
+                for (name, value) in booleans.iter().take(1024) {
+                    if let Some(value) = value.as_bool() {
+                        prefs.booleans.insert(name.clone(), value);
+                        applied += 1;
+                    }
+                }
+            }
+            if let Some(integers) = state_object(state, "pref_integers") {
+                for (name, value) in integers.iter().take(1024) {
+                    if let Some(value) = value.as_i64().and_then(|v| i32::try_from(v).ok()) {
+                        prefs.integers.insert(name.clone(), value);
+                        applied += 1;
+                    }
+                }
+            }
+            if let Some(times) = state_object(state, "pref_times_micros") {
+                for (name, value) in times.iter().take(1024) {
+                    if value.is_null() || value.as_i64().is_some() {
+                        prefs.times.insert(name.clone(), Time(value.as_i64()));
+                        applied += 1;
+                    }
+                }
+            }
+        }
+        if let Some(sites) = state_object(state, "site_settings") {
+            let mut map = self.content_settings_map.borrow_mut();
+            for (origin, value) in sites.iter().take(4096) {
+                if origin.len() <= 2048 {
+                    if let Some(converted) = psst_value_from_json(value, 0) {
+                        map.settings.insert(origin.clone(), converted);
+                        applied += 1;
+                    }
+                }
+            }
+        }
+        if let Some(reports) = state_array(state, "queued_reports") {
+            let mut restored = Vec::new();
+            for report in reports.iter().take(256) {
+                let Some(script_version) = report
+                    .get("script_version")
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok())
+                else {
+                    continue;
+                };
+                let failed_tasks = report
+                    .get("failed_tasks")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .take(4096)
+                            .filter_map(|item| psst_value_from_json(item, 0))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                restored.push(QueuedPsstReport {
+                    component_version: report
+                        .get("component_version")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
+                    script_version,
+                    product_version: report
+                        .get("product_version")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    channel: report
+                        .get("channel")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
+                    failed_tasks,
+                });
+            }
+            applied += restored.len();
+            *self.queued_reports.borrow_mut() = restored;
+        }
+        if let Some(observer) = state.get("observer") {
+            let mut target = self.observer_state.borrow_mut();
+            if let Some(count) = state_u64(observer, "log_entries_added") {
+                target.log_entries_added = usize::try_from(count).unwrap_or(usize::MAX);
+                applied += 1;
+            }
+            if let Some(count) = state_u64(observer, "log_cleared") {
+                target.log_cleared = usize::try_from(count).unwrap_or(usize::MAX);
+                applied += 1;
+            }
+            if let Some(count) = state_u64(observer, "prefs_changes") {
+                target.prefs_changes = usize::try_from(count).unwrap_or(usize::MAX);
+                applied += 1;
+            }
+            if let Some(count) = state_u64(observer, "last_prefs_sites") {
+                target.last_prefs_sites = usize::try_from(count).unwrap_or(usize::MAX);
+                applied += 1;
+            }
+            if let Some(changes) = state_array(observer, "enable_changes") {
+                target.enable_changes = changes
+                    .iter()
+                    .take(4096)
+                    .filter_map(serde_json::Value::as_bool)
+                    .collect();
+                applied += 1;
+            }
+        }
+        {
+            let mut registration = self.registration_state.borrow_mut();
+            if let Some(names) = state_string_list(state, "registered_policy_names", 256) {
+                applied += names.len();
+                registration.registered_policy_names = names;
+            }
+            if let Some(ids) = state_string_list(state, "ensure_installed_ids", 256) {
+                applied += ids.len();
+                registration.ensure_installed_ids = ids;
+            }
+        }
+        if let Some(attempted) = state_bool(state, "component_registration_attempted") {
+            self.component_registration_attempted = attempted;
+            applied += 1;
+        }
+        if let Some(version) = state.get("component_version") {
+            *self.component_version.borrow_mut() = version.as_str().map(str::to_string);
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1307,256 +1558,5 @@ mod tests {
         service.shutdown();
         assert!(!service.is_active());
         assert!(service.log_entries().is_empty());
-    }
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfilePsst;
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-fn psst_value_to_json(value: &Value) -> serde_json::Value {
-    match value {
-        Value::Null => serde_json::Value::Null,
-        Value::Bool(v) => serde_json::json!(v),
-        Value::Int(v) => serde_json::json!(v),
-        Value::Double(v) if v.is_finite() => serde_json::json!(v),
-        Value::Double(_) => serde_json::Value::Null,
-        Value::String(v) => serde_json::json!(v),
-        Value::List(items) => {
-            serde_json::Value::Array(items.iter().map(psst_value_to_json).collect())
-        }
-        Value::Dict(dict) => serde_json::Value::Object(
-            dict.iter()
-                .map(|(key, value)| (key.clone(), psst_value_to_json(value)))
-                .collect(),
-        ),
-    }
-}
-
-fn psst_value_from_json(value: &serde_json::Value, depth: usize) -> Option<Value> {
-    if depth > 32 {
-        return None;
-    }
-    Some(match value {
-        serde_json::Value::Null => Value::Null,
-        serde_json::Value::Bool(v) => Value::Bool(*v),
-        serde_json::Value::Number(number) => {
-            if let Some(int) = number.as_i64().and_then(|v| i32::try_from(v).ok()) {
-                Value::Int(int)
-            } else {
-                let double = number.as_f64().filter(|v| v.is_finite())?;
-                Value::Double(double)
-            }
-        }
-        serde_json::Value::String(v) => {
-            if v.len() > 65_536 {
-                return None;
-            }
-            Value::String(v.clone())
-        }
-        serde_json::Value::Array(items) => Value::List(
-            items
-                .iter()
-                .take(4096)
-                .filter_map(|item| psst_value_from_json(item, depth + 1))
-                .collect(),
-        ),
-        serde_json::Value::Object(map) => Value::Dict(
-            map.iter()
-                .take(4096)
-                .filter_map(|(key, item)| {
-                    psst_value_from_json(item, depth + 1).map(|converted| (key.clone(), converted))
-                })
-                .collect(),
-        ),
-    })
-}
-
-impl crate::profile_store::PersistedProfileService for ProfilePsst {
-    const SECTION: &'static str = "psst";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // prefs الإعدادات وخريطة إعدادات المواقع
-        // والتقارير المعلّقة محليًا وحالة المراقبين/
-        // التسجيل وإصدار المكوّن. سجل PSST نفسه
-        // (timeline) ذاكري: إعادة إدخاله تفقد الطابع
-        // الزمني الأصلي فلا تُدّعى استعادته. القواعد/
-        // السياسة بيانات مكوّن تُحمَّل من المضيف.
-        if self.config.off_the_record {
-            return serde_json::json!({ "off_the_record": true });
-        }
-        let prefs = self.prefs.borrow();
-        let observer = self.observer_state.borrow();
-        let registration = self.registration_state.borrow();
-        serde_json::json!({
-            "pref_booleans": prefs.booleans,
-            "pref_integers": prefs.integers,
-            "pref_times_micros": prefs.times.iter()
-                .map(|(name, time)| (name.clone(), serde_json::json!(time.0)))
-                .collect::<serde_json::Map<_, _>>(),
-            "site_settings": self.content_settings_map.borrow().settings.iter()
-                .take(4096)
-                .map(|(origin, value)| (origin.clone(), psst_value_to_json(value)))
-                .collect::<serde_json::Map<_, _>>(),
-            "queued_reports": self.queued_reports.borrow().iter().take(256).map(|report| {
-                serde_json::json!({
-                    "component_version": report.component_version,
-                    "script_version": report.script_version,
-                    "product_version": report.product_version,
-                    "channel": report.channel,
-                    "failed_tasks": report.failed_tasks.iter()
-                        .map(psst_value_to_json).collect::<Vec<_>>(),
-                })
-            }).collect::<Vec<_>>(),
-            "observer": {
-                "log_entries_added": observer.log_entries_added,
-                "log_cleared": observer.log_cleared,
-                "enable_changes": observer.enable_changes,
-                "prefs_changes": observer.prefs_changes,
-                "last_prefs_sites": observer.last_prefs_sites,
-            },
-            "registered_policy_names": registration.registered_policy_names,
-            "ensure_installed_ids": registration.ensure_installed_ids,
-            "component_registration_attempted": self.component_registration_attempted,
-            "component_version": self.component_version.borrow().clone(),
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{
-            state_array, state_bool, state_object, state_string_list, state_u64,
-        };
-        if self.config.off_the_record {
-            return 0;
-        }
-        let mut applied = 0;
-        {
-            let mut prefs = self.prefs.borrow_mut();
-            if let Some(booleans) = state_object(state, "pref_booleans") {
-                for (name, value) in booleans.iter().take(1024) {
-                    if let Some(value) = value.as_bool() {
-                        prefs.booleans.insert(name.clone(), value);
-                        applied += 1;
-                    }
-                }
-            }
-            if let Some(integers) = state_object(state, "pref_integers") {
-                for (name, value) in integers.iter().take(1024) {
-                    if let Some(value) = value.as_i64().and_then(|v| i32::try_from(v).ok()) {
-                        prefs.integers.insert(name.clone(), value);
-                        applied += 1;
-                    }
-                }
-            }
-            if let Some(times) = state_object(state, "pref_times_micros") {
-                for (name, value) in times.iter().take(1024) {
-                    if value.is_null() || value.as_i64().is_some() {
-                        prefs.times.insert(name.clone(), Time(value.as_i64()));
-                        applied += 1;
-                    }
-                }
-            }
-        }
-        if let Some(sites) = state_object(state, "site_settings") {
-            let mut map = self.content_settings_map.borrow_mut();
-            for (origin, value) in sites.iter().take(4096) {
-                if origin.len() <= 2048 {
-                    if let Some(converted) = psst_value_from_json(value, 0) {
-                        map.settings.insert(origin.clone(), converted);
-                        applied += 1;
-                    }
-                }
-            }
-        }
-        if let Some(reports) = state_array(state, "queued_reports") {
-            let mut restored = Vec::new();
-            for report in reports.iter().take(256) {
-                let Some(script_version) = report
-                    .get("script_version")
-                    .and_then(serde_json::Value::as_i64)
-                    .and_then(|v| i32::try_from(v).ok())
-                else {
-                    continue;
-                };
-                let failed_tasks = report
-                    .get("failed_tasks")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .take(4096)
-                            .filter_map(|item| psst_value_from_json(item, 0))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                restored.push(QueuedPsstReport {
-                    component_version: report
-                        .get("component_version")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_string),
-                    script_version,
-                    product_version: report
-                        .get("product_version")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    channel: report
-                        .get("channel")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_string),
-                    failed_tasks,
-                });
-            }
-            applied += restored.len();
-            *self.queued_reports.borrow_mut() = restored;
-        }
-        if let Some(observer) = state.get("observer") {
-            let mut target = self.observer_state.borrow_mut();
-            if let Some(count) = state_u64(observer, "log_entries_added") {
-                target.log_entries_added = usize::try_from(count).unwrap_or(usize::MAX);
-                applied += 1;
-            }
-            if let Some(count) = state_u64(observer, "log_cleared") {
-                target.log_cleared = usize::try_from(count).unwrap_or(usize::MAX);
-                applied += 1;
-            }
-            if let Some(count) = state_u64(observer, "prefs_changes") {
-                target.prefs_changes = usize::try_from(count).unwrap_or(usize::MAX);
-                applied += 1;
-            }
-            if let Some(count) = state_u64(observer, "last_prefs_sites") {
-                target.last_prefs_sites = usize::try_from(count).unwrap_or(usize::MAX);
-                applied += 1;
-            }
-            if let Some(changes) = state_array(observer, "enable_changes") {
-                target.enable_changes = changes
-                    .iter()
-                    .take(4096)
-                    .filter_map(serde_json::Value::as_bool)
-                    .collect();
-                applied += 1;
-            }
-        }
-        {
-            let mut registration = self.registration_state.borrow_mut();
-            if let Some(names) = state_string_list(state, "registered_policy_names", 256) {
-                applied += names.len();
-                registration.registered_policy_names = names;
-            }
-            if let Some(ids) = state_string_list(state, "ensure_installed_ids", 256) {
-                applied += ids.len();
-                registration.ensure_installed_ids = ids;
-            }
-        }
-        if let Some(attempted) = state_bool(state, "component_registration_attempted") {
-            self.component_registration_attempted = attempted;
-            applied += 1;
-        }
-        if let Some(version) = state.get("component_version") {
-            *self.component_version.borrow_mut() = version.as_str().map(str::to_string);
-            applied += 1;
-        }
-        applied
     }
 }

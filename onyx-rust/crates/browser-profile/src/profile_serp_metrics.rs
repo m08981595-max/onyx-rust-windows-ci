@@ -801,6 +801,127 @@ pub fn snapshot() -> ProfileSerpMetricsSnapshot {
     with_service(|service| service.snapshot())
 }
 
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileSerpMetrics;
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+fn serp_value_to_json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Null => serde_json::Value::Null,
+        Value::Bool(value) => serde_json::Value::Bool(*value),
+        Value::Int(value) => serde_json::Value::from(*value),
+        Value::Double(value) => serde_json::Number::from_f64(*value)
+            .map_or(serde_json::Value::Null, serde_json::Value::Number),
+        Value::String(value) => serde_json::Value::String(value.clone()),
+        Value::List(list) => {
+            serde_json::Value::Array(list.0.iter().map(serp_value_to_json).collect())
+        }
+        Value::Dict(dict) => serde_json::Value::Object(
+            dict.0
+                .iter()
+                .map(|(key, value)| (key.clone(), serp_value_to_json(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn serp_value_from_json(value: &serde_json::Value) -> Value {
+    match value {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(value) => Value::Bool(*value),
+        serde_json::Value::String(value) => Value::String(value.clone()),
+        serde_json::Value::Number(number) => match number.as_i64() {
+            Some(value) => Value::Int(value),
+            None => Value::Double(number.as_f64().unwrap_or(0.0)),
+        },
+        serde_json::Value::Array(items) => Value::List(ListValue(
+            items
+                .iter()
+                .take(100_000)
+                .map(serp_value_from_json)
+                .collect(),
+        )),
+        serde_json::Value::Object(map) => Value::Dict(DictValue(
+            map.iter()
+                .take(100_000)
+                .map(|(key, value)| (key.clone(), serp_value_from_json(value)))
+                .collect(),
+        )),
+    }
+}
+
+impl crate::profile_store::PersistedProfileService for ProfileSerpMetrics {
+    const SECTION: &'static str = "serp_metrics";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // prefs الفترة (مخزن أيام البحث وآخر إبلاغ)
+        // عبر تصدير الخدمة الموجود، وعدّادات الجلسة
+        // وآخر رابط SERP لمنع التكرار بعد إعادة التشغيل.
+        serde_json::json!({
+            "prefs": self.export_prefs().iter()
+                .map(|(name, value)| (name.clone(), serp_value_to_json(value)))
+                .collect::<serde_json::Map<_, _>>(),
+            "session_counts": {
+                "brave": self.session_counts.brave,
+                "google": self.session_counts.google,
+                "other": self.session_counts.other,
+            },
+            "navigations_seen": self.navigations_seen,
+            "searches_recorded": self.searches_recorded,
+            "last_serp_url": self.last_serp_url.as_ref().map(|url| url.spec().to_string()),
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_object, state_str, state_u64};
+        let mut applied = 0;
+        if let Some(prefs) = state_object(state, "prefs") {
+            let values: BTreeMap<String, Value> = prefs
+                .iter()
+                .take(4096)
+                .map(|(name, value)| (name.clone(), serp_value_from_json(value)))
+                .collect();
+            // import_prefs يعيد بناء خدمة المقاييس حتى
+            // تحمل مخازن الفترة قيمها كما الأصل.
+            applied += self.import_prefs(values);
+        }
+        if let Some(counts) = state_object(state, "session_counts") {
+            let counts = serde_json::Value::Object(counts.clone());
+            let read = |key: &str| {
+                state_u64(&counts, key)
+                    .and_then(|value| usize::try_from(value).ok())
+                    .unwrap_or(0)
+            };
+            self.session_counts = SerpSearchCounts {
+                brave: read("brave"),
+                google: read("google"),
+                other: read("other"),
+            };
+            applied += 1;
+        }
+        if let Some(value) = state_u64(state, "navigations_seen") {
+            if let Ok(value) = usize::try_from(value) {
+                self.navigations_seen = value;
+                applied += 1;
+            }
+        }
+        if let Some(value) = state_u64(state, "searches_recorded") {
+            if let Ok(value) = usize::try_from(value) {
+                self.searches_recorded = value;
+                applied += 1;
+            }
+        }
+        if state.get("last_serp_url").is_some() {
+            self.last_serp_url = state_str(state, "last_serp_url")
+                .filter(|url| url.len() <= 8192)
+                .map(GUrl::new);
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -949,126 +1070,5 @@ mod tests {
         let google = service.on_navigation("https://www.google.com/search?q=rust");
         assert_eq!(google.gate, SerpMetricsGate::NotSerp);
         assert_eq!(service.snapshot().template_count, 1);
-    }
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileSerpMetrics;
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-fn serp_value_to_json(value: &Value) -> serde_json::Value {
-    match value {
-        Value::Null => serde_json::Value::Null,
-        Value::Bool(value) => serde_json::Value::Bool(*value),
-        Value::Int(value) => serde_json::Value::from(*value),
-        Value::Double(value) => serde_json::Number::from_f64(*value)
-            .map_or(serde_json::Value::Null, serde_json::Value::Number),
-        Value::String(value) => serde_json::Value::String(value.clone()),
-        Value::List(list) => {
-            serde_json::Value::Array(list.0.iter().map(serp_value_to_json).collect())
-        }
-        Value::Dict(dict) => serde_json::Value::Object(
-            dict.0
-                .iter()
-                .map(|(key, value)| (key.clone(), serp_value_to_json(value)))
-                .collect(),
-        ),
-    }
-}
-
-fn serp_value_from_json(value: &serde_json::Value) -> Value {
-    match value {
-        serde_json::Value::Null => Value::Null,
-        serde_json::Value::Bool(value) => Value::Bool(*value),
-        serde_json::Value::String(value) => Value::String(value.clone()),
-        serde_json::Value::Number(number) => match number.as_i64() {
-            Some(value) => Value::Int(value),
-            None => Value::Double(number.as_f64().unwrap_or(0.0)),
-        },
-        serde_json::Value::Array(items) => Value::List(ListValue(
-            items
-                .iter()
-                .take(100_000)
-                .map(serp_value_from_json)
-                .collect(),
-        )),
-        serde_json::Value::Object(map) => Value::Dict(DictValue(
-            map.iter()
-                .take(100_000)
-                .map(|(key, value)| (key.clone(), serp_value_from_json(value)))
-                .collect(),
-        )),
-    }
-}
-
-impl crate::profile_store::PersistedProfileService for ProfileSerpMetrics {
-    const SECTION: &'static str = "serp_metrics";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // prefs الفترة (مخزن أيام البحث وآخر إبلاغ)
-        // عبر تصدير الخدمة الموجود، وعدّادات الجلسة
-        // وآخر رابط SERP لمنع التكرار بعد إعادة التشغيل.
-        serde_json::json!({
-            "prefs": self.export_prefs().iter()
-                .map(|(name, value)| (name.clone(), serp_value_to_json(value)))
-                .collect::<serde_json::Map<_, _>>(),
-            "session_counts": {
-                "brave": self.session_counts.brave,
-                "google": self.session_counts.google,
-                "other": self.session_counts.other,
-            },
-            "navigations_seen": self.navigations_seen,
-            "searches_recorded": self.searches_recorded,
-            "last_serp_url": self.last_serp_url.as_ref().map(|url| url.spec().to_string()),
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_object, state_str, state_u64};
-        let mut applied = 0;
-        if let Some(prefs) = state_object(state, "prefs") {
-            let values: BTreeMap<String, Value> = prefs
-                .iter()
-                .take(4096)
-                .map(|(name, value)| (name.clone(), serp_value_from_json(value)))
-                .collect();
-            // import_prefs يعيد بناء خدمة المقاييس حتى
-            // تحمل مخازن الفترة قيمها كما الأصل.
-            applied += self.import_prefs(values);
-        }
-        if let Some(counts) = state_object(state, "session_counts") {
-            let counts = serde_json::Value::Object(counts.clone());
-            let read = |key: &str| {
-                state_u64(&counts, key)
-                    .and_then(|value| usize::try_from(value).ok())
-                    .unwrap_or(0)
-            };
-            self.session_counts = SerpSearchCounts {
-                brave: read("brave"),
-                google: read("google"),
-                other: read("other"),
-            };
-            applied += 1;
-        }
-        if let Some(value) = state_u64(state, "navigations_seen") {
-            if let Ok(value) = usize::try_from(value) {
-                self.navigations_seen = value;
-                applied += 1;
-            }
-        }
-        if let Some(value) = state_u64(state, "searches_recorded") {
-            if let Ok(value) = usize::try_from(value) {
-                self.searches_recorded = value;
-                applied += 1;
-            }
-        }
-        if state.get("last_serp_url").is_some() {
-            self.last_serp_url = state_str(state, "last_serp_url")
-                .filter(|url| url.len() <= 8192)
-                .map(GUrl::new);
-            applied += 1;
-        }
-        applied
     }
 }

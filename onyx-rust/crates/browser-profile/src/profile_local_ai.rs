@@ -1166,6 +1166,116 @@ impl ProfileLocalAi {
     }
 }
 
+thread_local! {
+    /// خدمة بروفايل على خيط الواجهة: حدودها المترجمة `Rc`
+    /// فلا تدخل حالة `Send` العامة في `LinkedCrates`.
+    static SERVICE: RefCell<ProfileLocalAi> = RefCell::new(ProfileLocalAi::default());
+}
+
+/// وصول خدمة خيط الواجهة من `LinkedCrates`/المضيف.
+pub fn with_service<R>(f: impl FnOnce(&mut ProfileLocalAi) -> R) -> R {
+    SERVICE.with(|service| f(&mut service.borrow_mut()))
+}
+
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileLocalAi;
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+fn local_ai_pref_values_to_json(values: &LocalAiPrefValues) -> serde_json::Value {
+    serde_json::json!({
+        "booleans": values.booleans,
+        "integers": values.integers,
+        "lists": values.lists.iter()
+            .map(|(name, items)| {
+                (
+                    name.clone(),
+                    serde_json::Value::Array(
+                        items.iter()
+                            .map(|item| match item {
+                                PrefValue::String(text) => {
+                                    serde_json::Value::String(text.clone())
+                                }
+                                PrefValue::Other => serde_json::Value::Null,
+                            })
+                            .collect(),
+                    ),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>(),
+    })
+}
+
+fn local_ai_pref_values_from_json(state: &serde_json::Value) -> Option<LocalAiPrefValues> {
+    use crate::profile_store::state_object;
+    let mut values = LocalAiPrefValues::default();
+    if let Some(booleans) = state_object(state, "booleans") {
+        for (name, value) in booleans.iter().take(4096) {
+            if let Some(value) = value.as_bool() {
+                values.booleans.insert(name.clone(), value);
+            }
+        }
+    }
+    if let Some(integers) = state_object(state, "integers") {
+        for (name, value) in integers.iter().take(4096) {
+            if let Some(value) = value.as_i64().and_then(|value| i32::try_from(value).ok()) {
+                values.integers.insert(name.clone(), value);
+            }
+        }
+    }
+    if let Some(lists) = state_object(state, "lists") {
+        for (name, items) in lists.iter().take(4096) {
+            if let Some(items) = items.as_array() {
+                values.lists.insert(
+                    name.clone(),
+                    items
+                        .iter()
+                        .take(100_000)
+                        .map(|item| match item.as_str() {
+                            Some(text) => PrefValue::String(text.to_string()),
+                            None => PrefValue::Other,
+                        })
+                        .collect(),
+                );
+            }
+        }
+    }
+    Some(values)
+}
+
+impl crate::profile_store::PersistedProfileService for ProfileLocalAi {
+    const SECTION: &'static str = "local_ai";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // prefs الحالة المحلية والبروفايل (تفعيل ذكاء
+        // محلي/كلام/قوائم سماح اتصال)؛ المسجّلون
+        // وحالات المكوّنات والأحداث جلسة/مضيف.
+        serde_json::json!({
+            "local_state_prefs":
+                local_ai_pref_values_to_json(&self.export_local_state_prefs()),
+            "profile_prefs":
+                local_ai_pref_values_to_json(&self.export_profile_prefs()),
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        let mut applied = 0;
+        if let Some(values) = state.get("local_state_prefs") {
+            if let Some(values) = local_ai_pref_values_from_json(values) {
+                applied += values.booleans.len() + values.integers.len() + values.lists.len();
+                self.import_local_state_prefs(values);
+            }
+        }
+        if let Some(values) = state.get("profile_prefs") {
+            if let Some(values) = local_ai_pref_values_from_json(values) {
+                applied += values.booleans.len() + values.integers.len() + values.lists.len();
+                self.import_profile_prefs(values);
+            }
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1383,115 +1493,5 @@ mod tests {
         let speech_policy = profile.speech_policy_snapshot(SpeechModel::Multilingual);
         assert!(!speech_policy.name.is_empty());
         assert!(speech_policy.is_brave_component);
-    }
-}
-
-thread_local! {
-    /// خدمة بروفايل على خيط الواجهة: حدودها المترجمة `Rc`
-    /// فلا تدخل حالة `Send` العامة في `LinkedCrates`.
-    static SERVICE: RefCell<ProfileLocalAi> = RefCell::new(ProfileLocalAi::default());
-}
-
-/// وصول خدمة خيط الواجهة من `LinkedCrates`/المضيف.
-pub fn with_service<R>(f: impl FnOnce(&mut ProfileLocalAi) -> R) -> R {
-    SERVICE.with(|service| f(&mut service.borrow_mut()))
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileLocalAi;
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-fn local_ai_pref_values_to_json(values: &LocalAiPrefValues) -> serde_json::Value {
-    serde_json::json!({
-        "booleans": values.booleans,
-        "integers": values.integers,
-        "lists": values.lists.iter()
-            .map(|(name, items)| {
-                (
-                    name.clone(),
-                    serde_json::Value::Array(
-                        items.iter()
-                            .map(|item| match item {
-                                PrefValue::String(text) => {
-                                    serde_json::Value::String(text.clone())
-                                }
-                                PrefValue::Other => serde_json::Value::Null,
-                            })
-                            .collect(),
-                    ),
-                )
-            })
-            .collect::<serde_json::Map<_, _>>(),
-    })
-}
-
-fn local_ai_pref_values_from_json(state: &serde_json::Value) -> Option<LocalAiPrefValues> {
-    use crate::profile_store::state_object;
-    let mut values = LocalAiPrefValues::default();
-    if let Some(booleans) = state_object(state, "booleans") {
-        for (name, value) in booleans.iter().take(4096) {
-            if let Some(value) = value.as_bool() {
-                values.booleans.insert(name.clone(), value);
-            }
-        }
-    }
-    if let Some(integers) = state_object(state, "integers") {
-        for (name, value) in integers.iter().take(4096) {
-            if let Some(value) = value.as_i64().and_then(|value| i32::try_from(value).ok()) {
-                values.integers.insert(name.clone(), value);
-            }
-        }
-    }
-    if let Some(lists) = state_object(state, "lists") {
-        for (name, items) in lists.iter().take(4096) {
-            if let Some(items) = items.as_array() {
-                values.lists.insert(
-                    name.clone(),
-                    items
-                        .iter()
-                        .take(100_000)
-                        .map(|item| match item.as_str() {
-                            Some(text) => PrefValue::String(text.to_string()),
-                            None => PrefValue::Other,
-                        })
-                        .collect(),
-                );
-            }
-        }
-    }
-    Some(values)
-}
-
-impl crate::profile_store::PersistedProfileService for ProfileLocalAi {
-    const SECTION: &'static str = "local_ai";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // prefs الحالة المحلية والبروفايل (تفعيل ذكاء
-        // محلي/كلام/قوائم سماح اتصال)؛ المسجّلون
-        // وحالات المكوّنات والأحداث جلسة/مضيف.
-        serde_json::json!({
-            "local_state_prefs":
-                local_ai_pref_values_to_json(&self.export_local_state_prefs()),
-            "profile_prefs":
-                local_ai_pref_values_to_json(&self.export_profile_prefs()),
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        let mut applied = 0;
-        if let Some(values) = state.get("local_state_prefs") {
-            if let Some(values) = local_ai_pref_values_from_json(values) {
-                applied += values.booleans.len() + values.integers.len() + values.lists.len();
-                self.import_local_state_prefs(values);
-            }
-        }
-        if let Some(values) = state.get("profile_prefs") {
-            if let Some(values) = local_ai_pref_values_from_json(values) {
-                applied += values.booleans.len() + values.integers.len() + values.lists.len();
-                self.import_profile_prefs(values);
-            }
-        }
-        applied
     }
 }

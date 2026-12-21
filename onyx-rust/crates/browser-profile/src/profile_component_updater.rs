@@ -745,6 +745,96 @@ pub fn report_launch(
     with_service(|service| service.report_launch(current_version, is_using_omaha4, now_seconds))
 }
 
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileComponentUpdater;
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+impl crate::profile_store::PersistedProfileService for ProfileComponentUpdater {
+    const SECTION: &'static str = "component_updater";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // prefs المكوّنات (نصوص/منطقيات/أوقات) وحالة
+        // Omaha المحلية وسجل المثبّت وإلغاءات التسجيل.
+        // لا وجهات تحديث Brave ولا جلب هنا أصلًا؛
+        // configurator مشتق من إعداد المضيف.
+        let prefs = self.prefs.borrow();
+        serde_json::json!({
+            "pref_strings": prefs.strings,
+            "pref_booleans": prefs.booleans,
+            "pref_times": prefs.times,
+            "omaha_latest_version": self.omaha_prefs.latest_version,
+            "omaha_market_url": self.omaha_prefs.market_url,
+            "omaha_applies": self.omaha_prefs.applies,
+            "installer_log": self.installer_log.borrow().clone(),
+            "unregistered_components":
+                self.component_service.borrow().unregistered.clone(),
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_array, state_object, state_str, state_u64};
+        let mut applied = 0;
+        {
+            let mut prefs = self.prefs.borrow_mut();
+            if let Some(strings) = state_object(state, "pref_strings") {
+                for (name, value) in strings.iter().take(4096) {
+                    if let Some(value) = value.as_str().filter(|v| v.len() <= 8192) {
+                        prefs.strings.insert(name.clone(), value.to_string());
+                        applied += 1;
+                    }
+                }
+            }
+            if let Some(booleans) = state_object(state, "pref_booleans") {
+                for (name, value) in booleans.iter().take(4096) {
+                    if let Some(value) = value.as_bool() {
+                        prefs.booleans.insert(name.clone(), value);
+                        applied += 1;
+                    }
+                }
+            }
+            if let Some(times) = state_object(state, "pref_times") {
+                for (name, value) in times.iter().take(4096) {
+                    prefs.times.insert(name.clone(), value.as_i64());
+                    applied += 1;
+                }
+            }
+        }
+        if state.get("omaha_latest_version").is_some() {
+            self.omaha_prefs.latest_version =
+                state_str(state, "omaha_latest_version").map(str::to_string);
+            applied += 1;
+        }
+        if state.get("omaha_market_url").is_some() {
+            self.omaha_prefs.market_url = state_str(state, "omaha_market_url").map(str::to_string);
+            applied += 1;
+        }
+        if let Some(applies) = state_u64(state, "omaha_applies") {
+            if let Ok(applies) = usize::try_from(applies) {
+                self.omaha_prefs.applies = applies;
+                applied += 1;
+            }
+        }
+        if let Some(log) = state_array(state, "installer_log") {
+            *self.installer_log.borrow_mut() = log
+                .iter()
+                .take(100_000)
+                .filter_map(|entry| entry.as_str().map(str::to_string))
+                .collect();
+            applied += 1;
+        }
+        if let Some(unregistered) = state_array(state, "unregistered_components") {
+            self.component_service.borrow_mut().unregistered = unregistered
+                .iter()
+                .take(100_000)
+                .filter_map(|entry| entry.as_str().map(str::to_string))
+                .collect();
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -842,95 +932,5 @@ mod tests {
                 MockCall::OnDemandUpdate("component-id".into(), Priority::FOREGROUND),
             ]
         );
-    }
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileComponentUpdater;
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-impl crate::profile_store::PersistedProfileService for ProfileComponentUpdater {
-    const SECTION: &'static str = "component_updater";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // prefs المكوّنات (نصوص/منطقيات/أوقات) وحالة
-        // Omaha المحلية وسجل المثبّت وإلغاءات التسجيل.
-        // لا وجهات تحديث Brave ولا جلب هنا أصلًا؛
-        // configurator مشتق من إعداد المضيف.
-        let prefs = self.prefs.borrow();
-        serde_json::json!({
-            "pref_strings": prefs.strings,
-            "pref_booleans": prefs.booleans,
-            "pref_times": prefs.times,
-            "omaha_latest_version": self.omaha_prefs.latest_version,
-            "omaha_market_url": self.omaha_prefs.market_url,
-            "omaha_applies": self.omaha_prefs.applies,
-            "installer_log": self.installer_log.borrow().clone(),
-            "unregistered_components":
-                self.component_service.borrow().unregistered.clone(),
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_array, state_object, state_str, state_u64};
-        let mut applied = 0;
-        {
-            let mut prefs = self.prefs.borrow_mut();
-            if let Some(strings) = state_object(state, "pref_strings") {
-                for (name, value) in strings.iter().take(4096) {
-                    if let Some(value) = value.as_str().filter(|v| v.len() <= 8192) {
-                        prefs.strings.insert(name.clone(), value.to_string());
-                        applied += 1;
-                    }
-                }
-            }
-            if let Some(booleans) = state_object(state, "pref_booleans") {
-                for (name, value) in booleans.iter().take(4096) {
-                    if let Some(value) = value.as_bool() {
-                        prefs.booleans.insert(name.clone(), value);
-                        applied += 1;
-                    }
-                }
-            }
-            if let Some(times) = state_object(state, "pref_times") {
-                for (name, value) in times.iter().take(4096) {
-                    prefs.times.insert(name.clone(), value.as_i64());
-                    applied += 1;
-                }
-            }
-        }
-        if state.get("omaha_latest_version").is_some() {
-            self.omaha_prefs.latest_version =
-                state_str(state, "omaha_latest_version").map(str::to_string);
-            applied += 1;
-        }
-        if state.get("omaha_market_url").is_some() {
-            self.omaha_prefs.market_url = state_str(state, "omaha_market_url").map(str::to_string);
-            applied += 1;
-        }
-        if let Some(applies) = state_u64(state, "omaha_applies") {
-            if let Ok(applies) = usize::try_from(applies) {
-                self.omaha_prefs.applies = applies;
-                applied += 1;
-            }
-        }
-        if let Some(log) = state_array(state, "installer_log") {
-            *self.installer_log.borrow_mut() = log
-                .iter()
-                .take(100_000)
-                .filter_map(|entry| entry.as_str().map(str::to_string))
-                .collect();
-            applied += 1;
-        }
-        if let Some(unregistered) = state_array(state, "unregistered_components") {
-            self.component_service.borrow_mut().unregistered = unregistered
-                .iter()
-                .take(100_000)
-                .filter_map(|entry| entry.as_str().map(str::to_string))
-                .collect();
-            applied += 1;
-        }
-        applied
     }
 }

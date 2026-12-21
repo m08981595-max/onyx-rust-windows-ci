@@ -1393,6 +1393,219 @@ fn validate_subdivision_code(raw: &str) -> Option<String> {
     Some(code)
 }
 
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+fn notification_ad_value_to_json(value: &NotificationAdValue) -> serde_json::Value {
+    match value {
+        NotificationAdValue::String(text) => serde_json::Value::String(text.clone()),
+        NotificationAdValue::Dict(dict) => serde_json::Value::Object(
+            dict.iter()
+                .map(|(key, value)| (key.clone(), notification_ad_value_to_json(value)))
+                .collect(),
+        ),
+        NotificationAdValue::List(items) => {
+            serde_json::Value::Array(items.iter().map(notification_ad_value_to_json).collect())
+        }
+        NotificationAdValue::NonString => serde_json::Value::Null,
+    }
+}
+
+fn notification_ad_value_from_json(value: &serde_json::Value) -> NotificationAdValue {
+    match value {
+        serde_json::Value::String(text) => NotificationAdValue::String(text.clone()),
+        serde_json::Value::Object(map) => NotificationAdValue::Dict(
+            map.iter()
+                .map(|(key, value)| (key.clone(), notification_ad_value_from_json(value)))
+                .collect(),
+        ),
+        serde_json::Value::Array(items) => {
+            NotificationAdValue::List(items.iter().map(notification_ad_value_from_json).collect())
+        }
+        _ => NotificationAdValue::NonString,
+    }
+}
+
+impl crate::profile_store::PersistedProfileService for ProfileAds {
+    const SECTION: &'static str = "ads";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // تفضيلات وتفاعلات ومرشحو إشعار بصيغتهم المحفوظة
+        // المترجمة؛ الأحداث وطابور المهام المؤجلة حالة
+        // جلسة، ولا معرّف تشخيص/كتالوج عندنا أصلًا.
+        serde_json::json!({
+            "first_run_at": self.first_run_at,
+            "rewards_opted_in": self.rewards_opted_in,
+            "notifications_enabled": self.notifications_enabled,
+            "sponsored_enabled": self.sponsored_enabled,
+            "maximum_per_hour": self.maximum_per_hour,
+            "subdivision_allowed": self.subdivision_allowed,
+            "user_selected_subdivision": self.user_selected_subdivision,
+            "onboarding_pending": self.onboarding_pending,
+            "show_search_result_info_bar": self.show_search_result_info_bar,
+            "enabled_for_last_profile": self.enabled_for_last_profile,
+            "ever_enabled_for_any_profile": self.ever_enabled_for_any_profile,
+            "reacted": self.reacted.iter().collect::<Vec<_>>(),
+            "segment_reacted": self.segment_reacted.iter().collect::<Vec<_>>(),
+            "saved": self.saved.iter().collect::<Vec<_>>(),
+            "marked_inappropriate":
+                self.marked_inappropriate.iter().collect::<Vec<_>>(),
+            "served_at": self.served_at,
+            "next_serve_at": self.next_serve_at,
+            "ad_events": self.ad_events.iter().map(|event| serde_json::json!({
+                "confirmation_type": confirmation_type_to_string(event.confirmation_type),
+                "creative_instance_id": event.creative_instance_id,
+                "creative_set_id": event.creative_set_id,
+                "campaign_id": event.campaign_id,
+                "created_at_unix_micros": event.created_at_unix_micros,
+            })).collect::<Vec<_>>(),
+            "pending_notification_ads": self
+                .export_pending_notification_ads()
+                .iter()
+                .map(notification_ad_value_to_json)
+                .collect::<Vec<_>>(),
+            "language_code": self.language_code,
+            "country_code": self.country_code,
+            "staging_environment": self.staging_environment,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{
+            state_array, state_bool, state_str, state_string_list, state_u64, state_u64_list,
+        };
+        let mut applied = 0;
+        if state.get("first_run_at").is_some() {
+            self.first_run_at = state_u64(state, "first_run_at");
+            applied += 1;
+        }
+        for (key, slot) in [
+            ("rewards_opted_in", &mut self.rewards_opted_in),
+            ("notifications_enabled", &mut self.notifications_enabled),
+            ("sponsored_enabled", &mut self.sponsored_enabled),
+            ("subdivision_allowed", &mut self.subdivision_allowed),
+            ("onboarding_pending", &mut self.onboarding_pending),
+            (
+                "show_search_result_info_bar",
+                &mut self.show_search_result_info_bar,
+            ),
+            (
+                "enabled_for_last_profile",
+                &mut self.enabled_for_last_profile,
+            ),
+            (
+                "ever_enabled_for_any_profile",
+                &mut self.ever_enabled_for_any_profile,
+            ),
+        ] {
+            if let Some(value) = state_bool(state, key) {
+                *slot = value;
+                applied += 1;
+            }
+        }
+        if let Some(per_hour) = state_u64(state, "maximum_per_hour") {
+            if let Ok(per_hour) = u32::try_from(per_hour) {
+                self.maximum_per_hour = per_hour;
+                applied += 1;
+            }
+        }
+        if state.get("user_selected_subdivision").is_some() {
+            // إعادة تحقق عبر جدول التقسيمات المدعومة:
+            // قيمة غريبة لا تُزرع.
+            self.user_selected_subdivision = None;
+            self.supported_subdivision_name = None;
+            if let Some(code) = state_str(state, "user_selected_subdivision") {
+                let code = code.to_string();
+                self.on_supported_subdivision_selected(&code);
+            }
+            applied += 1;
+        }
+        for (key, slot) in [
+            ("reacted", &mut self.reacted),
+            ("segment_reacted", &mut self.segment_reacted),
+            ("saved", &mut self.saved),
+            ("marked_inappropriate", &mut self.marked_inappropriate),
+        ] {
+            if let Some(values) = state_string_list(state, key, 100_000) {
+                *slot = values.into_iter().collect();
+                applied += 1;
+            }
+        }
+        if let Some(served) = state_u64_list(state, "served_at", 100_000) {
+            self.served_at = served;
+            applied += 1;
+        }
+        if state.get("next_serve_at").is_some() {
+            self.next_serve_at = state_u64(state, "next_serve_at");
+            applied += 1;
+        }
+        if let Some(events) = state_array(state, "ad_events") {
+            // أحداث محلية بسلسلة نوعها المحفوظة؛ الغريب
+            // يُسقط ولا يُزرع، وبلا وقت إنشاء يُسقط لأن
+            // سقوف التكرار تشترطه CHECK في الأصل.
+            self.ad_events = events
+                .iter()
+                .take(100_000)
+                .filter_map(|event| {
+                    let confirmation_type = self
+                        .confirmation_type_from_persisted(event.get("confirmation_type")?.as_str()?)
+                        .ok()?;
+                    Some(AdEventInfo {
+                        confirmation_type,
+                        creative_instance_id: event
+                            .get("creative_instance_id")?
+                            .as_str()?
+                            .to_string(),
+                        creative_set_id: event.get("creative_set_id")?.as_str()?.to_string(),
+                        campaign_id: event.get("campaign_id")?.as_str()?.to_string(),
+                        created_at_unix_micros: Some(
+                            event.get("created_at_unix_micros")?.as_i64()?,
+                        ),
+                    })
+                })
+                .collect();
+            applied += 1;
+        }
+        if let Some(pending) = state_array(state, "pending_notification_ads") {
+            let list: Vec<NotificationAdValue> = pending
+                .iter()
+                .take(4096)
+                .map(notification_ad_value_from_json)
+                .collect();
+            // مسار الاستعادة المترجم نفسه يتحقق ويرفض
+            // الأنواع الغريبة؛ الفشل يترك القائمة كما هي.
+            if self.restore_pending_notification_ads(&list).is_ok() {
+                applied += 1;
+            }
+        }
+        if let Some(language) = state_str(state, "language_code") {
+            if language.len() <= 35 {
+                self.language_code = language.to_string();
+                applied += 1;
+            }
+        }
+        if let Some(country) = state_str(state, "country_code") {
+            if country.len() <= 3 {
+                self.country_code = country.to_ascii_uppercase();
+                // الدعم يُعاد حسابه من قائمة OFAC
+                // المترجمة، لا يُزرع من الملف.
+                self.supported_region = if self.country_code.is_empty() {
+                    None
+                } else {
+                    Some(!onyx_rust_l10n::is_iso_country_code_ofac_sanctioned(
+                        &self.country_code,
+                    ))
+                };
+                applied += 1;
+            }
+        }
+        if let Some(staging) = state_bool(state, "staging_environment") {
+            self.staging_environment = staging;
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1909,218 +2122,5 @@ mod tests {
         assert!(service
             .handle_event(ProfileAdsEvent::DismissOnboardingNotification)
             .is_ok());
-    }
-}
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-fn notification_ad_value_to_json(value: &NotificationAdValue) -> serde_json::Value {
-    match value {
-        NotificationAdValue::String(text) => serde_json::Value::String(text.clone()),
-        NotificationAdValue::Dict(dict) => serde_json::Value::Object(
-            dict.iter()
-                .map(|(key, value)| (key.clone(), notification_ad_value_to_json(value)))
-                .collect(),
-        ),
-        NotificationAdValue::List(items) => {
-            serde_json::Value::Array(items.iter().map(notification_ad_value_to_json).collect())
-        }
-        NotificationAdValue::NonString => serde_json::Value::Null,
-    }
-}
-
-fn notification_ad_value_from_json(value: &serde_json::Value) -> NotificationAdValue {
-    match value {
-        serde_json::Value::String(text) => NotificationAdValue::String(text.clone()),
-        serde_json::Value::Object(map) => NotificationAdValue::Dict(
-            map.iter()
-                .map(|(key, value)| (key.clone(), notification_ad_value_from_json(value)))
-                .collect(),
-        ),
-        serde_json::Value::Array(items) => {
-            NotificationAdValue::List(items.iter().map(notification_ad_value_from_json).collect())
-        }
-        _ => NotificationAdValue::NonString,
-    }
-}
-
-impl crate::profile_store::PersistedProfileService for ProfileAds {
-    const SECTION: &'static str = "ads";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // تفضيلات وتفاعلات ومرشحو إشعار بصيغتهم المحفوظة
-        // المترجمة؛ الأحداث وطابور المهام المؤجلة حالة
-        // جلسة، ولا معرّف تشخيص/كتالوج عندنا أصلًا.
-        serde_json::json!({
-            "first_run_at": self.first_run_at,
-            "rewards_opted_in": self.rewards_opted_in,
-            "notifications_enabled": self.notifications_enabled,
-            "sponsored_enabled": self.sponsored_enabled,
-            "maximum_per_hour": self.maximum_per_hour,
-            "subdivision_allowed": self.subdivision_allowed,
-            "user_selected_subdivision": self.user_selected_subdivision,
-            "onboarding_pending": self.onboarding_pending,
-            "show_search_result_info_bar": self.show_search_result_info_bar,
-            "enabled_for_last_profile": self.enabled_for_last_profile,
-            "ever_enabled_for_any_profile": self.ever_enabled_for_any_profile,
-            "reacted": self.reacted.iter().collect::<Vec<_>>(),
-            "segment_reacted": self.segment_reacted.iter().collect::<Vec<_>>(),
-            "saved": self.saved.iter().collect::<Vec<_>>(),
-            "marked_inappropriate":
-                self.marked_inappropriate.iter().collect::<Vec<_>>(),
-            "served_at": self.served_at,
-            "next_serve_at": self.next_serve_at,
-            "ad_events": self.ad_events.iter().map(|event| serde_json::json!({
-                "confirmation_type": confirmation_type_to_string(event.confirmation_type),
-                "creative_instance_id": event.creative_instance_id,
-                "creative_set_id": event.creative_set_id,
-                "campaign_id": event.campaign_id,
-                "created_at_unix_micros": event.created_at_unix_micros,
-            })).collect::<Vec<_>>(),
-            "pending_notification_ads": self
-                .export_pending_notification_ads()
-                .iter()
-                .map(notification_ad_value_to_json)
-                .collect::<Vec<_>>(),
-            "language_code": self.language_code,
-            "country_code": self.country_code,
-            "staging_environment": self.staging_environment,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{
-            state_array, state_bool, state_str, state_string_list, state_u64, state_u64_list,
-        };
-        let mut applied = 0;
-        if state.get("first_run_at").is_some() {
-            self.first_run_at = state_u64(state, "first_run_at");
-            applied += 1;
-        }
-        for (key, slot) in [
-            ("rewards_opted_in", &mut self.rewards_opted_in),
-            ("notifications_enabled", &mut self.notifications_enabled),
-            ("sponsored_enabled", &mut self.sponsored_enabled),
-            ("subdivision_allowed", &mut self.subdivision_allowed),
-            ("onboarding_pending", &mut self.onboarding_pending),
-            (
-                "show_search_result_info_bar",
-                &mut self.show_search_result_info_bar,
-            ),
-            (
-                "enabled_for_last_profile",
-                &mut self.enabled_for_last_profile,
-            ),
-            (
-                "ever_enabled_for_any_profile",
-                &mut self.ever_enabled_for_any_profile,
-            ),
-        ] {
-            if let Some(value) = state_bool(state, key) {
-                *slot = value;
-                applied += 1;
-            }
-        }
-        if let Some(per_hour) = state_u64(state, "maximum_per_hour") {
-            if let Ok(per_hour) = u32::try_from(per_hour) {
-                self.maximum_per_hour = per_hour;
-                applied += 1;
-            }
-        }
-        if state.get("user_selected_subdivision").is_some() {
-            // إعادة تحقق عبر جدول التقسيمات المدعومة:
-            // قيمة غريبة لا تُزرع.
-            self.user_selected_subdivision = None;
-            self.supported_subdivision_name = None;
-            if let Some(code) = state_str(state, "user_selected_subdivision") {
-                let code = code.to_string();
-                self.on_supported_subdivision_selected(&code);
-            }
-            applied += 1;
-        }
-        for (key, slot) in [
-            ("reacted", &mut self.reacted),
-            ("segment_reacted", &mut self.segment_reacted),
-            ("saved", &mut self.saved),
-            ("marked_inappropriate", &mut self.marked_inappropriate),
-        ] {
-            if let Some(values) = state_string_list(state, key, 100_000) {
-                *slot = values.into_iter().collect();
-                applied += 1;
-            }
-        }
-        if let Some(served) = state_u64_list(state, "served_at", 100_000) {
-            self.served_at = served;
-            applied += 1;
-        }
-        if state.get("next_serve_at").is_some() {
-            self.next_serve_at = state_u64(state, "next_serve_at");
-            applied += 1;
-        }
-        if let Some(events) = state_array(state, "ad_events") {
-            // أحداث محلية بسلسلة نوعها المحفوظة؛ الغريب
-            // يُسقط ولا يُزرع، وبلا وقت إنشاء يُسقط لأن
-            // سقوف التكرار تشترطه CHECK في الأصل.
-            self.ad_events = events
-                .iter()
-                .take(100_000)
-                .filter_map(|event| {
-                    let confirmation_type = self
-                        .confirmation_type_from_persisted(event.get("confirmation_type")?.as_str()?)
-                        .ok()?;
-                    Some(AdEventInfo {
-                        confirmation_type,
-                        creative_instance_id: event
-                            .get("creative_instance_id")?
-                            .as_str()?
-                            .to_string(),
-                        creative_set_id: event.get("creative_set_id")?.as_str()?.to_string(),
-                        campaign_id: event.get("campaign_id")?.as_str()?.to_string(),
-                        created_at_unix_micros: Some(
-                            event.get("created_at_unix_micros")?.as_i64()?,
-                        ),
-                    })
-                })
-                .collect();
-            applied += 1;
-        }
-        if let Some(pending) = state_array(state, "pending_notification_ads") {
-            let list: Vec<NotificationAdValue> = pending
-                .iter()
-                .take(4096)
-                .map(notification_ad_value_from_json)
-                .collect();
-            // مسار الاستعادة المترجم نفسه يتحقق ويرفض
-            // الأنواع الغريبة؛ الفشل يترك القائمة كما هي.
-            if self.restore_pending_notification_ads(&list).is_ok() {
-                applied += 1;
-            }
-        }
-        if let Some(language) = state_str(state, "language_code") {
-            if language.len() <= 35 {
-                self.language_code = language.to_string();
-                applied += 1;
-            }
-        }
-        if let Some(country) = state_str(state, "country_code") {
-            if country.len() <= 3 {
-                self.country_code = country.to_ascii_uppercase();
-                // الدعم يُعاد حسابه من قائمة OFAC
-                // المترجمة، لا يُزرع من الملف.
-                self.supported_region = if self.country_code.is_empty() {
-                    None
-                } else {
-                    Some(!onyx_rust_l10n::is_iso_country_code_ofac_sanctioned(
-                        &self.country_code,
-                    ))
-                };
-                applied += 1;
-            }
-        }
-        if let Some(staging) = state_bool(state, "staging_environment") {
-            self.staging_environment = staging;
-            applied += 1;
-        }
-        applied
     }
 }

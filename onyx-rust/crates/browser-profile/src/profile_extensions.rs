@@ -493,6 +493,60 @@ impl ProfileExtensions {
     }
 }
 
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+impl crate::profile_store::PersistedProfileService for ProfileExtensions {
+    const SECTION: &'static str = "extensions";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // مخطط ألوان الثيم الذي اختاره المستخدم وحالة
+        // تثبيت المكوّن المدمج وعدّاد إنشاءات مصنع
+        // التحديث؛ مصادر JSON وروابط المتجر مشتقة من
+        // الإعداد عند كل إنشاء، ولا إضافات مستخدم
+        // محفوظة في هذه الخدمة أصلًا (نواة Chromium).
+        serde_json::json!({
+            "browser_color_scheme": match self.theme_service.get_browser_color_scheme() {
+                BrowserColorScheme::System => "system",
+                BrowserColorScheme::Light => "light",
+                BrowserColorScheme::Dark => "dark",
+            },
+            "brave_extension_installed": self.brave_extension_installed,
+            "update_factory_creations": self.update_factory_creations,
+            "client_base_initializations": self.client_base.initialized,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_bool, state_str, state_u64};
+        let mut applied = 0;
+        if let Some(scheme) = state_str(state, "browser_color_scheme") {
+            self.theme_service.set_browser_color_scheme(match scheme {
+                "light" => BrowserColorScheme::Light,
+                "dark" => BrowserColorScheme::Dark,
+                _ => BrowserColorScheme::System,
+            });
+            applied += 1;
+        }
+        if let Some(installed) = state_bool(state, "brave_extension_installed") {
+            self.brave_extension_installed = installed;
+            applied += 1;
+        }
+        if let Some(count) = state_u64(state, "update_factory_creations") {
+            if let Ok(count) = u32::try_from(count) {
+                self.update_factory_creations = count;
+                applied += 1;
+            }
+        }
+        if let Some(count) = state_u64(state, "client_base_initializations") {
+            if let Ok(count) = u32::try_from(count) {
+                self.client_base.initialized = count;
+                applied += 1;
+            }
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,59 +625,5 @@ mod tests {
             UpdateBraveExtensionDecision::ReturnDisabledBySwitch
         );
         assert!(!service.brave_extension_installed());
-    }
-}
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-impl crate::profile_store::PersistedProfileService for ProfileExtensions {
-    const SECTION: &'static str = "extensions";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // مخطط ألوان الثيم الذي اختاره المستخدم وحالة
-        // تثبيت المكوّن المدمج وعدّاد إنشاءات مصنع
-        // التحديث؛ مصادر JSON وروابط المتجر مشتقة من
-        // الإعداد عند كل إنشاء، ولا إضافات مستخدم
-        // محفوظة في هذه الخدمة أصلًا (نواة Chromium).
-        serde_json::json!({
-            "browser_color_scheme": match self.theme_service.get_browser_color_scheme() {
-                BrowserColorScheme::System => "system",
-                BrowserColorScheme::Light => "light",
-                BrowserColorScheme::Dark => "dark",
-            },
-            "brave_extension_installed": self.brave_extension_installed,
-            "update_factory_creations": self.update_factory_creations,
-            "client_base_initializations": self.client_base.initialized,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_bool, state_str, state_u64};
-        let mut applied = 0;
-        if let Some(scheme) = state_str(state, "browser_color_scheme") {
-            self.theme_service.set_browser_color_scheme(match scheme {
-                "light" => BrowserColorScheme::Light,
-                "dark" => BrowserColorScheme::Dark,
-                _ => BrowserColorScheme::System,
-            });
-            applied += 1;
-        }
-        if let Some(installed) = state_bool(state, "brave_extension_installed") {
-            self.brave_extension_installed = installed;
-            applied += 1;
-        }
-        if let Some(count) = state_u64(state, "update_factory_creations") {
-            if let Ok(count) = u32::try_from(count) {
-                self.update_factory_creations = count;
-                applied += 1;
-            }
-        }
-        if let Some(count) = state_u64(state, "client_base_initializations") {
-            if let Ok(count) = u32::try_from(count) {
-                self.client_base.initialized = count;
-                applied += 1;
-            }
-        }
-        applied
     }
 }

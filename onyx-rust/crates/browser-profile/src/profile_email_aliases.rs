@@ -939,6 +939,129 @@ impl ProfileEmailAliases {
     }
 }
 
+thread_local! {
+    /// خدمة بروفايل على خيط الواجهة: حدودها المترجمة `Rc`
+    /// فلا تدخل حالة `Send` العامة في `LinkedCrates`.
+    static SERVICE: RefCell<ProfileEmailAliases> = RefCell::new(ProfileEmailAliases::default());
+}
+
+/// وصول خدمة خيط الواجهة من `LinkedCrates`/المضيف.
+pub fn with_service<R>(f: impl FnOnce(&mut ProfileEmailAliases) -> R) -> R {
+    SERVICE.with(|service| f(&mut service.borrow_mut()))
+}
+
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileEmailAliases;
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+fn email_pref_value_to_json(value: &PrefValue) -> serde_json::Value {
+    match value {
+        PrefValue::Boolean(value) => serde_json::Value::Bool(*value),
+        PrefValue::String(value) => serde_json::Value::String(value.clone()),
+        PrefValue::List(items) => {
+            serde_json::Value::Array(items.iter().map(email_pref_value_to_json).collect())
+        }
+        PrefValue::Dict(dict) => serde_json::Value::Object(
+            dict.iter()
+                .map(|(key, value)| (key.clone(), email_pref_value_to_json(value)))
+                .collect(),
+        ),
+        PrefValue::Other => serde_json::Value::Null,
+    }
+}
+
+fn email_pref_value_from_json(value: &serde_json::Value) -> PrefValue {
+    match value {
+        serde_json::Value::Bool(value) => PrefValue::Boolean(*value),
+        serde_json::Value::String(value) => PrefValue::String(value.clone()),
+        serde_json::Value::Array(items) => PrefValue::List(
+            items
+                .iter()
+                .take(100_000)
+                .map(email_pref_value_from_json)
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => {
+            let mut dict = DictValue::new();
+            for (key, child) in map.iter().take(100_000) {
+                dict.set(key.clone(), email_pref_value_from_json(child));
+            }
+            PrefValue::Dict(dict)
+        }
+        _ => PrefValue::Other,
+    }
+}
+
+impl crate::profile_store::PersistedProfileService for ProfileEmailAliases {
+    const SECTION: &'static str = "email_aliases";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // prefs (منها الأسماء المخزنة محليًا) وعينات
+        // histograms ومجموع الأسبوع وعدّادات البوابة.
+        // حالة المصادقة/البريد جلسة حساب لا تُحفظ،
+        // ولا توكن عندنا أصلًا.
+        serde_json::json!({
+            "prefs": self.export_user_prefs().iter()
+                .map(|(name, value)| (name.clone(), email_pref_value_to_json(value)))
+                .collect::<serde_json::Map<_, _>>(),
+            "histogram_samples": self.histogram.samples.borrow().clone(),
+            "weekly_sum": *self.weekly.sum.borrow(),
+            "settings_opened": self.settings_opened,
+            "max_aliases_count": self.observer_state.borrow().max_aliases_count,
+            "blocked_requests": self.request_gate.blocked_requests,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_array, state_bool, state_object, state_u64};
+        let mut applied = 0;
+        if let Some(prefs) = state_object(state, "prefs") {
+            let values: BTreeMap<String, PrefValue> = prefs
+                .iter()
+                .take(4096)
+                .map(|(name, value)| (name.clone(), email_pref_value_from_json(value)))
+                .collect();
+            applied += values.len();
+            self.import_user_prefs(values);
+        }
+        if let Some(samples) = state_array(state, "histogram_samples") {
+            *self.histogram.samples.borrow_mut() = samples
+                .iter()
+                .take(100_000)
+                .filter_map(|sample| {
+                    let pair = sample.as_array()?;
+                    Some((
+                        pair.first()?.as_str()?.to_string(),
+                        i32::try_from(pair.get(1)?.as_i64()?).ok()?,
+                    ))
+                })
+                .collect();
+            applied += 1;
+        }
+        if let Some(sum) = state_u64(state, "weekly_sum") {
+            *self.weekly.sum.borrow_mut() = sum;
+            applied += 1;
+        }
+        if let Some(opened) = state_bool(state, "settings_opened") {
+            self.settings_opened = opened;
+            applied += 1;
+        }
+        if state.get("max_aliases_count").is_some() {
+            self.observer_state.borrow_mut().max_aliases_count =
+                state_u64(state, "max_aliases_count").and_then(|value| u32::try_from(value).ok());
+            applied += 1;
+        }
+        if let Some(blocked) = state_u64(state, "blocked_requests") {
+            if let Ok(blocked) = usize::try_from(blocked) {
+                self.request_gate.blocked_requests = blocked;
+                applied += 1;
+            }
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1117,128 +1240,5 @@ mod tests {
         assert!(profile
             .export_user_prefs()
             .contains_key(pref_names::CACHED_ALIASES));
-    }
-}
-
-thread_local! {
-    /// خدمة بروفايل على خيط الواجهة: حدودها المترجمة `Rc`
-    /// فلا تدخل حالة `Send` العامة في `LinkedCrates`.
-    static SERVICE: RefCell<ProfileEmailAliases> = RefCell::new(ProfileEmailAliases::default());
-}
-
-/// وصول خدمة خيط الواجهة من `LinkedCrates`/المضيف.
-pub fn with_service<R>(f: impl FnOnce(&mut ProfileEmailAliases) -> R) -> R {
-    SERVICE.with(|service| f(&mut service.borrow_mut()))
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileEmailAliases;
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-fn email_pref_value_to_json(value: &PrefValue) -> serde_json::Value {
-    match value {
-        PrefValue::Boolean(value) => serde_json::Value::Bool(*value),
-        PrefValue::String(value) => serde_json::Value::String(value.clone()),
-        PrefValue::List(items) => {
-            serde_json::Value::Array(items.iter().map(email_pref_value_to_json).collect())
-        }
-        PrefValue::Dict(dict) => serde_json::Value::Object(
-            dict.iter()
-                .map(|(key, value)| (key.clone(), email_pref_value_to_json(value)))
-                .collect(),
-        ),
-        PrefValue::Other => serde_json::Value::Null,
-    }
-}
-
-fn email_pref_value_from_json(value: &serde_json::Value) -> PrefValue {
-    match value {
-        serde_json::Value::Bool(value) => PrefValue::Boolean(*value),
-        serde_json::Value::String(value) => PrefValue::String(value.clone()),
-        serde_json::Value::Array(items) => PrefValue::List(
-            items
-                .iter()
-                .take(100_000)
-                .map(email_pref_value_from_json)
-                .collect(),
-        ),
-        serde_json::Value::Object(map) => {
-            let mut dict = DictValue::new();
-            for (key, child) in map.iter().take(100_000) {
-                dict.set(key.clone(), email_pref_value_from_json(child));
-            }
-            PrefValue::Dict(dict)
-        }
-        _ => PrefValue::Other,
-    }
-}
-
-impl crate::profile_store::PersistedProfileService for ProfileEmailAliases {
-    const SECTION: &'static str = "email_aliases";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // prefs (منها الأسماء المخزنة محليًا) وعينات
-        // histograms ومجموع الأسبوع وعدّادات البوابة.
-        // حالة المصادقة/البريد جلسة حساب لا تُحفظ،
-        // ولا توكن عندنا أصلًا.
-        serde_json::json!({
-            "prefs": self.export_user_prefs().iter()
-                .map(|(name, value)| (name.clone(), email_pref_value_to_json(value)))
-                .collect::<serde_json::Map<_, _>>(),
-            "histogram_samples": self.histogram.samples.borrow().clone(),
-            "weekly_sum": *self.weekly.sum.borrow(),
-            "settings_opened": self.settings_opened,
-            "max_aliases_count": self.observer_state.borrow().max_aliases_count,
-            "blocked_requests": self.request_gate.blocked_requests,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_array, state_bool, state_object, state_u64};
-        let mut applied = 0;
-        if let Some(prefs) = state_object(state, "prefs") {
-            let values: BTreeMap<String, PrefValue> = prefs
-                .iter()
-                .take(4096)
-                .map(|(name, value)| (name.clone(), email_pref_value_from_json(value)))
-                .collect();
-            applied += values.len();
-            self.import_user_prefs(values);
-        }
-        if let Some(samples) = state_array(state, "histogram_samples") {
-            *self.histogram.samples.borrow_mut() = samples
-                .iter()
-                .take(100_000)
-                .filter_map(|sample| {
-                    let pair = sample.as_array()?;
-                    Some((
-                        pair.first()?.as_str()?.to_string(),
-                        i32::try_from(pair.get(1)?.as_i64()?).ok()?,
-                    ))
-                })
-                .collect();
-            applied += 1;
-        }
-        if let Some(sum) = state_u64(state, "weekly_sum") {
-            *self.weekly.sum.borrow_mut() = sum;
-            applied += 1;
-        }
-        if let Some(opened) = state_bool(state, "settings_opened") {
-            self.settings_opened = opened;
-            applied += 1;
-        }
-        if state.get("max_aliases_count").is_some() {
-            self.observer_state.borrow_mut().max_aliases_count =
-                state_u64(state, "max_aliases_count").and_then(|value| u32::try_from(value).ok());
-            applied += 1;
-        }
-        if let Some(blocked) = state_u64(state, "blocked_requests") {
-            if let Ok(blocked) = usize::try_from(blocked) {
-                self.request_gate.blocked_requests = blocked;
-                applied += 1;
-            }
-        }
-        applied
     }
 }

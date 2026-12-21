@@ -537,6 +537,85 @@ impl Default for ProfilePermissions {
     }
 }
 
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+impl crate::profile_store::PersistedProfileService for ProfilePermissions {
+    const SECTION: &'static str = "permissions";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // القرارات المعلَّمة دائمة فقط؛ قرارات الجلسة
+        // والحوار الجاري لا تُحفظ، وبروفايل
+        // off-the-record لا يحفظ شيئًا إطلاقًا.
+        let decisions: Vec<serde_json::Value> = if self.config.off_the_record {
+            Vec::new()
+        } else {
+            self.saved_decisions
+                .iter()
+                .filter(|(_, decision)| decision.persistent)
+                .map(|((kind, origin), decision)| {
+                    serde_json::json!({
+                        "content_settings_type": kind,
+                        "origin": origin,
+                        "setting": match decision.setting {
+                            ProfilePermissionSetting::Default => "default",
+                            ProfilePermissionSetting::Allow => "allow",
+                            ProfilePermissionSetting::Block => "block",
+                            ProfilePermissionSetting::Ask => "ask",
+                            ProfilePermissionSetting::SessionOnly => "session_only",
+                        },
+                    })
+                })
+                .collect()
+        };
+        serde_json::json!({ "decisions": decisions })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::state_array;
+        if self.config.off_the_record {
+            return 0;
+        }
+        let Some(decisions) = state_array(state, "decisions") else {
+            return 0;
+        };
+        let mut applied = 0;
+        for entry in decisions.iter().take(4096) {
+            let (Some(kind), Some(origin), Some(setting)) = (
+                entry
+                    .get("content_settings_type")
+                    .and_then(serde_json::Value::as_i64),
+                entry.get("origin").and_then(serde_json::Value::as_str),
+                entry.get("setting").and_then(serde_json::Value::as_str),
+            ) else {
+                continue;
+            };
+            let Ok(kind) = i32::try_from(kind) else {
+                continue;
+            };
+            if origin.is_empty() || origin.len() > 2048 {
+                continue;
+            }
+            let setting = match setting {
+                "default" => ProfilePermissionSetting::Default,
+                "allow" => ProfilePermissionSetting::Allow,
+                "block" => ProfilePermissionSetting::Block,
+                "ask" => ProfilePermissionSetting::Ask,
+                // session_only لا يُستعاد دائمًا بطبيعته.
+                _ => continue,
+            };
+            self.saved_decisions.insert(
+                (kind, origin.to_string()),
+                SavedDecision {
+                    setting,
+                    persistent: true,
+                },
+            );
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -783,84 +862,5 @@ mod tests {
         let (google, open_ai) = service.on_navigation("https://example.com");
         assert_eq!(google.setting, ProfilePermissionSetting::Ask);
         assert_eq!(open_ai.setting, ProfilePermissionSetting::Block);
-    }
-}
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-impl crate::profile_store::PersistedProfileService for ProfilePermissions {
-    const SECTION: &'static str = "permissions";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // القرارات المعلَّمة دائمة فقط؛ قرارات الجلسة
-        // والحوار الجاري لا تُحفظ، وبروفايل
-        // off-the-record لا يحفظ شيئًا إطلاقًا.
-        let decisions: Vec<serde_json::Value> = if self.config.off_the_record {
-            Vec::new()
-        } else {
-            self.saved_decisions
-                .iter()
-                .filter(|(_, decision)| decision.persistent)
-                .map(|((kind, origin), decision)| {
-                    serde_json::json!({
-                        "content_settings_type": kind,
-                        "origin": origin,
-                        "setting": match decision.setting {
-                            ProfilePermissionSetting::Default => "default",
-                            ProfilePermissionSetting::Allow => "allow",
-                            ProfilePermissionSetting::Block => "block",
-                            ProfilePermissionSetting::Ask => "ask",
-                            ProfilePermissionSetting::SessionOnly => "session_only",
-                        },
-                    })
-                })
-                .collect()
-        };
-        serde_json::json!({ "decisions": decisions })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::state_array;
-        if self.config.off_the_record {
-            return 0;
-        }
-        let Some(decisions) = state_array(state, "decisions") else {
-            return 0;
-        };
-        let mut applied = 0;
-        for entry in decisions.iter().take(4096) {
-            let (Some(kind), Some(origin), Some(setting)) = (
-                entry
-                    .get("content_settings_type")
-                    .and_then(serde_json::Value::as_i64),
-                entry.get("origin").and_then(serde_json::Value::as_str),
-                entry.get("setting").and_then(serde_json::Value::as_str),
-            ) else {
-                continue;
-            };
-            let Ok(kind) = i32::try_from(kind) else {
-                continue;
-            };
-            if origin.is_empty() || origin.len() > 2048 {
-                continue;
-            }
-            let setting = match setting {
-                "default" => ProfilePermissionSetting::Default,
-                "allow" => ProfilePermissionSetting::Allow,
-                "block" => ProfilePermissionSetting::Block,
-                "ask" => ProfilePermissionSetting::Ask,
-                // session_only لا يُستعاد دائمًا بطبيعته.
-                _ => continue,
-            };
-            self.saved_decisions.insert(
-                (kind, origin.to_string()),
-                SavedDecision {
-                    setting,
-                    persistent: true,
-                },
-            );
-            applied += 1;
-        }
-        applied
     }
 }

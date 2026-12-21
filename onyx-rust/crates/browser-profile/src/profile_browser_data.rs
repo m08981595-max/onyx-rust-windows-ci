@@ -547,137 +547,6 @@ impl ProfileBrowserData {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn profile_init_and_manager_decisions() {
-        let mut service = ProfileBrowserData::new(ProfileBrowserDataConfig {
-            is_new_profile: true,
-            ai_chat_agent_profile_build_enabled: true,
-            tor_build_enabled: true,
-            ..Default::default()
-        });
-        let outcome = service.init_profile_user_prefs();
-        assert_eq!(outcome.default_search_version, K_BRAVE_CURRENT_DATA_VERSION);
-        assert_eq!(
-            outcome.cookie_controls_default,
-            Some(CookieControlsMode::BlockThirdParty)
-        );
-        assert!(outcome
-            .steps
-            .contains(&InitProfileUserPrefsStep::SetDefaultSearchVersion));
-        assert_eq!(service.number_of_profiles(3, true), 2);
-        assert_eq!(
-            service.load_profile_decision("Tor Profile"),
-            LoadProfileDecision::RejectLegacyTorProfile
-        );
-        assert!(!service.set_profile_as_last_used_delegates(true));
-        assert!(service.is_allowed_profile_path(false, true));
-        let actions = service.migrate_https_upgrade_settings(
-            true,
-            true,
-            true,
-            false,
-            false,
-            false,
-            HttpsUpgradeControlType::Default,
-        );
-        assert_eq!(
-            actions,
-            vec![
-                HttpsMigrationAction::SetUpgradeBlock,
-                HttpsMigrationAction::SetHttpsOnlyModeEnabled(false),
-                HttpsMigrationAction::SetHttpsUpgradeSettingsMigrated(false),
-            ]
-        );
-        assert!(
-            service
-                .record_initial_p3a_decision(false, false, true)
-                .record_shields_settings
-        );
-        assert!(service
-            .do_final_init_steps(true, false, false, false, false, true, true, false)
-            .contains(&DoFinalInitStep::ProfileMiscMetricsService));
-    }
-
-    #[test]
-    fn avatar_bookmarks_downloads_and_history() {
-        let mut service = ProfileBrowserData::default();
-        let avatar = service.start_avatar_download(2);
-        assert!(avatar.image_is_empty && avatar.key.is_empty());
-        assert_eq!(
-            service.guest_avatar_icon(),
-            GuestAvatarIcon::UserMenuGuestIcon
-        );
-        assert_eq!(
-            service.bookmark_row_display_pref(),
-            BookmarkRowDisplayPref::Compact
-        );
-        assert_eq!(service.request_bookmark_import_export(), (1, 1));
-        let decision = service.android_download_decision(
-            "image/png",
-            true,
-            OfflineItemVisibility::default(),
-            false,
-            false,
-            false,
-        );
-        assert!(decision.can_auto_open);
-        assert!(decision.visible_to_user);
-        assert!(decision.use_no_dynamic_search_bar_background);
-        assert_eq!(
-            service.history_sync_preconditions(true),
-            (
-                PreconditionState::PreconditionsMet,
-                PreconditionState::PreconditionsMet
-            )
-        );
-        let renderer = service.renderer_updater_snapshot(false);
-        assert_eq!(renderer.service_name, "BraveRendererUpdater");
-        assert!(renderer.created_with_browser_context);
-    }
-
-    #[test]
-    fn session_navigation_save_and_restore() {
-        let mut service = ProfileBrowserData::new(ProfileBrowserDataConfig {
-            containers_build_enabled: true,
-            containers_feature_enabled: true,
-            ..Default::default()
-        });
-        let navigation = SerializedNavigation {
-            virtual_url: "brave://settings".into(),
-            encoded_page_state: "state".into(),
-            ..Default::default()
-        };
-        let decision = service.save_session_navigation(
-            navigation.clone(),
-            Some("container-key".into()),
-            Some("container:".into()),
-        );
-        assert!(matches!(
-            decision,
-            SerializeNavigationDecision::SaveContainerStoragePartitionKey { .. }
-        ));
-        assert_eq!(
-            service.sanitize_page_state_decision(&service.session_navigations()[0], "state"),
-            SanitizePageStateDecision::PrefixContainerPageState
-        );
-        let (restored, remove_prefix, set_key) = service.restore_session_navigation(
-            navigation,
-            Some(RestoredContainerUrl {
-                url_prefix_length: 0,
-                url: "chrome://settings".into(),
-                storage_partition_key: "container-key".into(),
-            }),
-        );
-        assert_eq!(restored.virtual_url, "chrome://settings");
-        assert!(remove_prefix);
-        assert!(set_key);
-    }
-}
-
 // ------------------------------------------- حفظ دائم (موجة 9-B)
 
 impl crate::profile_store::PersistedProfileService for ProfileBrowserData {
@@ -882,5 +751,136 @@ impl crate::profile_store::PersistedProfileService for ProfileBrowserData {
             }
         }
         applied
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_init_and_manager_decisions() {
+        let mut service = ProfileBrowserData::new(ProfileBrowserDataConfig {
+            is_new_profile: true,
+            ai_chat_agent_profile_build_enabled: true,
+            tor_build_enabled: true,
+            ..Default::default()
+        });
+        let outcome = service.init_profile_user_prefs();
+        assert_eq!(outcome.default_search_version, K_BRAVE_CURRENT_DATA_VERSION);
+        assert_eq!(
+            outcome.cookie_controls_default,
+            Some(CookieControlsMode::BlockThirdParty)
+        );
+        assert!(outcome
+            .steps
+            .contains(&InitProfileUserPrefsStep::SetDefaultSearchVersion));
+        assert_eq!(service.number_of_profiles(3, true), 2);
+        assert_eq!(
+            service.load_profile_decision("Tor Profile"),
+            LoadProfileDecision::RejectLegacyTorProfile
+        );
+        assert!(!service.set_profile_as_last_used_delegates(true));
+        assert!(service.is_allowed_profile_path(false, true));
+        let actions = service.migrate_https_upgrade_settings(
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            HttpsUpgradeControlType::Default,
+        );
+        assert_eq!(
+            actions,
+            vec![
+                HttpsMigrationAction::SetUpgradeBlock,
+                HttpsMigrationAction::SetHttpsOnlyModeEnabled(false),
+                HttpsMigrationAction::SetHttpsUpgradeSettingsMigrated(false),
+            ]
+        );
+        assert!(
+            service
+                .record_initial_p3a_decision(false, false, true)
+                .record_shields_settings
+        );
+        assert!(service
+            .do_final_init_steps(true, false, false, false, false, true, true, false)
+            .contains(&DoFinalInitStep::ProfileMiscMetricsService));
+    }
+
+    #[test]
+    fn avatar_bookmarks_downloads_and_history() {
+        let mut service = ProfileBrowserData::default();
+        let avatar = service.start_avatar_download(2);
+        assert!(avatar.image_is_empty && avatar.key.is_empty());
+        assert_eq!(
+            service.guest_avatar_icon(),
+            GuestAvatarIcon::UserMenuGuestIcon
+        );
+        assert_eq!(
+            service.bookmark_row_display_pref(),
+            BookmarkRowDisplayPref::Compact
+        );
+        assert_eq!(service.request_bookmark_import_export(), (1, 1));
+        let decision = service.android_download_decision(
+            "image/png",
+            true,
+            OfflineItemVisibility::default(),
+            false,
+            false,
+            false,
+        );
+        assert!(decision.can_auto_open);
+        assert!(decision.visible_to_user);
+        assert!(decision.use_no_dynamic_search_bar_background);
+        assert_eq!(
+            service.history_sync_preconditions(true),
+            (
+                PreconditionState::PreconditionsMet,
+                PreconditionState::PreconditionsMet
+            )
+        );
+        let renderer = service.renderer_updater_snapshot(false);
+        assert_eq!(renderer.service_name, "BraveRendererUpdater");
+        assert!(renderer.created_with_browser_context);
+    }
+
+    #[test]
+    fn session_navigation_save_and_restore() {
+        let mut service = ProfileBrowserData::new(ProfileBrowserDataConfig {
+            containers_build_enabled: true,
+            containers_feature_enabled: true,
+            ..Default::default()
+        });
+        let navigation = SerializedNavigation {
+            virtual_url: "brave://settings".into(),
+            encoded_page_state: "state".into(),
+            ..Default::default()
+        };
+        let decision = service.save_session_navigation(
+            navigation.clone(),
+            Some("container-key".into()),
+            Some("container:".into()),
+        );
+        assert!(matches!(
+            decision,
+            SerializeNavigationDecision::SaveContainerStoragePartitionKey { .. }
+        ));
+        assert_eq!(
+            service.sanitize_page_state_decision(&service.session_navigations()[0], "state"),
+            SanitizePageStateDecision::PrefixContainerPageState
+        );
+        let (restored, remove_prefix, set_key) = service.restore_session_navigation(
+            navigation,
+            Some(RestoredContainerUrl {
+                url_prefix_length: 0,
+                url: "chrome://settings".into(),
+                storage_partition_key: "container-key".into(),
+            }),
+        );
+        assert_eq!(restored.virtual_url, "chrome://settings");
+        assert!(remove_prefix);
+        assert!(set_key);
     }
 }

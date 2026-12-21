@@ -412,6 +412,45 @@ fn validate_room_id(raw: &str) -> Option<String> {
     Some(room_id.to_string())
 }
 
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+impl crate::profile_store::PersistedProfileService for ProfileTalk {
+    const SECTION: &'static str = "talk";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // موافقة المستخدم ونقطة خادمنا وعدّاد الجلسات؛
+        // الجلسة النشطة والأحداث حالة جلسة، وإعدادات
+        // البناء/Tor من المضيف عند كل إنشاء.
+        serde_json::json!({
+            "user_opted_in": self.user_opted_in,
+            "own_server_endpoint": self.own_server_endpoint,
+            "sessions_prepared": self.sessions_prepared,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_bool, state_u64};
+        let mut applied = 0;
+        if let Some(opted_in) = state_bool(state, "user_opted_in") {
+            self.user_opted_in = opted_in;
+            applied += 1;
+        }
+        if let Some(endpoint) = state.get("own_server_endpoint") {
+            // إعادة تحقق كاملة: ملف مُلاعب به لا يزرع
+            // وجهة Brave أو غير https.
+            self.own_server_endpoint = endpoint
+                .as_str()
+                .and_then(|raw| validate_own_server_endpoint(raw).ok());
+            applied += 1;
+        }
+        if let Some(count) = state_u64(state, "sessions_prepared") {
+            self.sessions_prepared = count;
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,44 +656,5 @@ mod tests {
             Err(ProfileTalkError::ProfileClosed)
         );
         assert_eq!(service.drain_events().len(), 1);
-    }
-}
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-impl crate::profile_store::PersistedProfileService for ProfileTalk {
-    const SECTION: &'static str = "talk";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // موافقة المستخدم ونقطة خادمنا وعدّاد الجلسات؛
-        // الجلسة النشطة والأحداث حالة جلسة، وإعدادات
-        // البناء/Tor من المضيف عند كل إنشاء.
-        serde_json::json!({
-            "user_opted_in": self.user_opted_in,
-            "own_server_endpoint": self.own_server_endpoint,
-            "sessions_prepared": self.sessions_prepared,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_bool, state_u64};
-        let mut applied = 0;
-        if let Some(opted_in) = state_bool(state, "user_opted_in") {
-            self.user_opted_in = opted_in;
-            applied += 1;
-        }
-        if let Some(endpoint) = state.get("own_server_endpoint") {
-            // إعادة تحقق كاملة: ملف مُلاعب به لا يزرع
-            // وجهة Brave أو غير https.
-            self.own_server_endpoint = endpoint
-                .as_str()
-                .and_then(|raw| validate_own_server_endpoint(raw).ok());
-            applied += 1;
-        }
-        if let Some(count) = state_u64(state, "sessions_prepared") {
-            self.sessions_prepared = count;
-            applied += 1;
-        }
-        applied
     }
 }

@@ -1281,6 +1281,288 @@ pub fn snapshot() -> ProfileHistoryEmbeddingsSnapshot {
     with_service(|service| service.snapshot())
 }
 
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileHistoryEmbeddings;
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+impl crate::profile_store::PersistedProfileService for ProfileHistoryEmbeddings {
+    const SECTION: &'static str = "history_embeddings";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // صفوف الزيارات المخزنة (رابط/عنوان/مقاطع/
+        // تضمينات) وبيانات المضمّن الوصفية وحالة تهيئة
+        // القاعدة وعدّادات/عينات المقاييس. بيانات
+        // بروفايل حساسة (سجل تصفح) في ملف 0600.
+        // البحث المعلّق وبذرة الجلسة وإعدادات المضيف
+        // وحالة الإغلاق ذاكرية؛ لا SQLite ولا نموذج
+        // تضمين يُدّعى هنا.
+        serde_json::json!({
+            "visits": self.stored.values().take(1000).map(|visit| {
+                serde_json::json!({
+                    "url_id": visit.data.url_id,
+                    "visit_id": visit.data.visit_id,
+                    "visit_time_micros": visit.data.visit_time.micros(),
+                    "last_visit_micros": visit.last_visit.micros(),
+                    "url": visit.url,
+                    "title": visit.title,
+                    "passages": visit.data.passages.passages.iter()
+                        .take(200).collect::<Vec<_>>(),
+                    "embeddings": visit.data.passage_embeddings.iter()
+                        .take(200).map(|embedding| {
+                            embedding.as_ref().map(|embedding| {
+                                serde_json::json!({
+                                    "word_count": embedding.word_count,
+                                    "data": embedding.embedding.get_data()
+                                        .iter().take(4096).collect::<Vec<_>>(),
+                                })
+                            })
+                        }).collect::<Vec<_>>(),
+                })
+            }).collect::<Vec<_>>(),
+            "embedder_metadata": self.sql.embedder_metadata.as_ref().map(|meta| {
+                serde_json::json!({
+                    "model_version": meta.model_version,
+                    "output_size": meta.output_size,
+                    "input_window_size": meta.input_window_size,
+                    "search_score_threshold": meta.search_score_threshold,
+                })
+            }),
+            "db_init_status": self.sql.db_init_status.map(|status| match status {
+                InitStatus::InitOk => "ok",
+                InitStatus::InitFailure => "failure",
+            }),
+            "has_encryptor": self.sql.has_encryptor,
+            "next_job_id": self.next_job_id,
+            "session_sequence": self.session_sequence,
+            "query_filtered_samples": self.query_filtered_samples.iter()
+                .take(4096).map(|sample| *sample as i32).collect::<Vec<_>>(),
+            "database_initialized_samples":
+                self.database_initialized_samples.iter()
+                    .take(4096).collect::<Vec<_>>(),
+            "last_completion_metrics": self.last_completion_metrics.as_ref()
+                .map(|metrics| serde_json::json!({
+                    "num_urls_discarded_for_low_score":
+                        metrics.num_urls_discarded_for_low_score,
+                    "num_urls_added_by_word_match":
+                        metrics.num_urls_added_by_word_match,
+                    "num_urls_kept_by_word_match":
+                        metrics.num_urls_kept_by_word_match,
+                    "num_urls_matched": metrics.num_urls_matched,
+                })),
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{
+            state_array, state_bool, state_f64, state_i64, state_str, state_u64,
+        };
+        let mut applied = 0;
+        if let Some(visits) = state_array(state, "visits") {
+            let mut stored = BTreeMap::new();
+            let mut vectors = VectorDatabaseInMemory::new();
+            let mut vector_dim: Option<usize> = None;
+            let mut vectors_started = false;
+            for visit in visits.iter().take(1000) {
+                let (Some(url_id), Some(url)) =
+                    (state_i64(visit, "url_id"), state_str(visit, "url"))
+                else {
+                    continue;
+                };
+                if url.len() > 8192 {
+                    continue;
+                }
+                let passages: Vec<String> = state_array(visit, "passages")
+                    .map(|items| {
+                        items
+                            .iter()
+                            .take(200)
+                            .filter_map(serde_json::Value::as_str)
+                            .filter(|text| text.len() <= 65_536)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let embeddings: Vec<Option<PassageEmbedding>> = state_array(visit, "embeddings")
+                    .map(|items| {
+                        items
+                            .iter()
+                            .take(200)
+                            .map(|item| {
+                                if item.is_null() {
+                                    return None;
+                                }
+                                let data: Vec<f32> = item
+                                    .get("data")
+                                    .and_then(serde_json::Value::as_array)
+                                    .map(|values| {
+                                        values
+                                            .iter()
+                                            .take(4096)
+                                            .filter_map(serde_json::Value::as_f64)
+                                            .filter(|v| v.is_finite())
+                                            .map(|v| v as f32)
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                if data.is_empty() {
+                                    return None;
+                                }
+                                Some(PassageEmbedding::new(
+                                    Embedding::new(data),
+                                    item.get("word_count")
+                                        .and_then(serde_json::Value::as_u64)
+                                        .and_then(|v| usize::try_from(v).ok())
+                                        .unwrap_or(0),
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if passages.len() != embeddings.len() {
+                    continue;
+                }
+                let mut data = UrlData::new(
+                    url_id,
+                    state_i64(visit, "visit_id").unwrap_or(0),
+                    Time::from_micros(state_i64(visit, "visit_time_micros").unwrap_or(0)),
+                );
+                data.passages.passages = passages;
+                data.passage_embeddings = embeddings;
+                // قاعدة المتجهات تؤكد تساوي الأبعاد بـ
+                // assert؛ لا نغذّيها ما قد يوقف العملية
+                // من ملف مُلاعب به، والصف يبقى في المرآة.
+                let dims: Vec<usize> = data
+                    .passage_embeddings
+                    .iter()
+                    .flatten()
+                    .map(|embedding| embedding.embedding.get_data().len())
+                    .collect();
+                let first_present = data
+                    .passage_embeddings
+                    .first()
+                    .is_some_and(|embedding| embedding.is_some());
+                let uniform = dims.iter().all(|dim| Some(*dim) == dims.first().copied());
+                let compatible = uniform
+                    && match (vectors_started, vector_dim, dims.first()) {
+                        (false, _, _) => true,
+                        (true, Some(expected), Some(dim)) => first_present && *dim == expected,
+                        (true, Some(_), None) => true,
+                        (true, None, Some(_)) => false,
+                        (true, None, None) => true,
+                    };
+                if compatible {
+                    if !vectors_started {
+                        vector_dim = dims.first().copied();
+                        vectors_started = true;
+                    }
+                    vectors.add_url_data(data.clone());
+                }
+                stored.insert(
+                    url_id,
+                    StoredVisit {
+                        url: url.to_string(),
+                        title: state_str(visit, "title").unwrap_or_default().to_string(),
+                        last_visit: Time::from_micros(
+                            state_i64(visit, "last_visit_micros").unwrap_or(0),
+                        ),
+                        data,
+                    },
+                );
+            }
+            applied += stored.len();
+            self.stored = stored;
+            self.vectors = vectors;
+        }
+        if let Some(meta) = state.get("embedder_metadata") {
+            self.sql.embedder_metadata = if meta.is_null() {
+                None
+            } else {
+                match (
+                    state_i64(meta, "model_version"),
+                    state_u64(meta, "output_size").and_then(|v| usize::try_from(v).ok()),
+                    state_u64(meta, "input_window_size").and_then(|v| u32::try_from(v).ok()),
+                ) {
+                    (Some(model_version), Some(output_size), Some(input_window_size)) => {
+                        Some(EmbedderMetadata {
+                            model_version,
+                            output_size,
+                            input_window_size,
+                            search_score_threshold: state_f64(meta, "search_score_threshold"),
+                        })
+                    }
+                    _ => None,
+                }
+            };
+            applied += 1;
+        }
+        if let Some(status) = state.get("db_init_status") {
+            self.sql.db_init_status = match status.as_str() {
+                Some("ok") => Some(InitStatus::InitOk),
+                Some("failure") => Some(InitStatus::InitFailure),
+                _ => None,
+            };
+            applied += 1;
+        }
+        if let Some(has_encryptor) = state_bool(state, "has_encryptor") {
+            self.sql.has_encryptor = has_encryptor;
+            applied += 1;
+        }
+        if let Some(next) = state_u64(state, "next_job_id") {
+            self.next_job_id = next.max(1);
+            applied += 1;
+        }
+        if let Some(sequence) = state_u64(state, "session_sequence") {
+            self.session_sequence = sequence;
+            applied += 1;
+        }
+        if let Some(samples) = state_array(state, "query_filtered_samples") {
+            self.query_filtered_samples = samples
+                .iter()
+                .take(4096)
+                .filter_map(serde_json::Value::as_i64)
+                .filter_map(|value| match value {
+                    0 => Some(QueryFiltered::NotFiltered),
+                    1 => Some(QueryFiltered::FilteredNotAscii),
+                    2 => Some(QueryFiltered::FilteredPhraseMatch),
+                    3 => Some(QueryFiltered::FilteredTermMatch),
+                    4 => Some(QueryFiltered::FilteredOneWordHashMatch),
+                    5 => Some(QueryFiltered::FilteredTwoWordHashMatch),
+                    _ => None,
+                })
+                .collect();
+            applied += 1;
+        }
+        if let Some(samples) = state_array(state, "database_initialized_samples") {
+            self.database_initialized_samples = samples
+                .iter()
+                .take(4096)
+                .filter_map(serde_json::Value::as_bool)
+                .collect();
+            applied += 1;
+        }
+        if let Some(metrics) = state.get("last_completion_metrics") {
+            let field = |key: &str| {
+                state_u64(metrics, key)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .unwrap_or(0)
+            };
+            self.last_completion_metrics = if metrics.is_null() {
+                None
+            } else {
+                Some(SearchCompletionMetrics {
+                    num_urls_discarded_for_low_score: field("num_urls_discarded_for_low_score"),
+                    num_urls_added_by_word_match: field("num_urls_added_by_word_match"),
+                    num_urls_kept_by_word_match: field("num_urls_kept_by_word_match"),
+                    num_urls_matched: field("num_urls_matched"),
+                })
+            };
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1579,287 +1861,5 @@ mod tests {
         ));
         let begun = service.begin_search("rust browser".to_string(), 10, None, Vec::new(), None);
         assert_eq!(begun.gate, HistoryEmbeddingsGate::Shutdown);
-    }
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileHistoryEmbeddings;
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-impl crate::profile_store::PersistedProfileService for ProfileHistoryEmbeddings {
-    const SECTION: &'static str = "history_embeddings";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // صفوف الزيارات المخزنة (رابط/عنوان/مقاطع/
-        // تضمينات) وبيانات المضمّن الوصفية وحالة تهيئة
-        // القاعدة وعدّادات/عينات المقاييس. بيانات
-        // بروفايل حساسة (سجل تصفح) في ملف 0600.
-        // البحث المعلّق وبذرة الجلسة وإعدادات المضيف
-        // وحالة الإغلاق ذاكرية؛ لا SQLite ولا نموذج
-        // تضمين يُدّعى هنا.
-        serde_json::json!({
-            "visits": self.stored.values().take(1000).map(|visit| {
-                serde_json::json!({
-                    "url_id": visit.data.url_id,
-                    "visit_id": visit.data.visit_id,
-                    "visit_time_micros": visit.data.visit_time.micros(),
-                    "last_visit_micros": visit.last_visit.micros(),
-                    "url": visit.url,
-                    "title": visit.title,
-                    "passages": visit.data.passages.passages.iter()
-                        .take(200).collect::<Vec<_>>(),
-                    "embeddings": visit.data.passage_embeddings.iter()
-                        .take(200).map(|embedding| {
-                            embedding.as_ref().map(|embedding| {
-                                serde_json::json!({
-                                    "word_count": embedding.word_count,
-                                    "data": embedding.embedding.get_data()
-                                        .iter().take(4096).collect::<Vec<_>>(),
-                                })
-                            })
-                        }).collect::<Vec<_>>(),
-                })
-            }).collect::<Vec<_>>(),
-            "embedder_metadata": self.sql.embedder_metadata.as_ref().map(|meta| {
-                serde_json::json!({
-                    "model_version": meta.model_version,
-                    "output_size": meta.output_size,
-                    "input_window_size": meta.input_window_size,
-                    "search_score_threshold": meta.search_score_threshold,
-                })
-            }),
-            "db_init_status": self.sql.db_init_status.map(|status| match status {
-                InitStatus::InitOk => "ok",
-                InitStatus::InitFailure => "failure",
-            }),
-            "has_encryptor": self.sql.has_encryptor,
-            "next_job_id": self.next_job_id,
-            "session_sequence": self.session_sequence,
-            "query_filtered_samples": self.query_filtered_samples.iter()
-                .take(4096).map(|sample| *sample as i32).collect::<Vec<_>>(),
-            "database_initialized_samples":
-                self.database_initialized_samples.iter()
-                    .take(4096).collect::<Vec<_>>(),
-            "last_completion_metrics": self.last_completion_metrics.as_ref()
-                .map(|metrics| serde_json::json!({
-                    "num_urls_discarded_for_low_score":
-                        metrics.num_urls_discarded_for_low_score,
-                    "num_urls_added_by_word_match":
-                        metrics.num_urls_added_by_word_match,
-                    "num_urls_kept_by_word_match":
-                        metrics.num_urls_kept_by_word_match,
-                    "num_urls_matched": metrics.num_urls_matched,
-                })),
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{
-            state_array, state_bool, state_f64, state_i64, state_str, state_u64,
-        };
-        let mut applied = 0;
-        if let Some(visits) = state_array(state, "visits") {
-            let mut stored = BTreeMap::new();
-            let mut vectors = VectorDatabaseInMemory::new();
-            let mut vector_dim: Option<usize> = None;
-            let mut vectors_started = false;
-            for visit in visits.iter().take(1000) {
-                let (Some(url_id), Some(url)) =
-                    (state_i64(visit, "url_id"), state_str(visit, "url"))
-                else {
-                    continue;
-                };
-                if url.len() > 8192 {
-                    continue;
-                }
-                let passages: Vec<String> = state_array(visit, "passages")
-                    .map(|items| {
-                        items
-                            .iter()
-                            .take(200)
-                            .filter_map(serde_json::Value::as_str)
-                            .filter(|text| text.len() <= 65_536)
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let embeddings: Vec<Option<PassageEmbedding>> = state_array(visit, "embeddings")
-                    .map(|items| {
-                        items
-                            .iter()
-                            .take(200)
-                            .map(|item| {
-                                if item.is_null() {
-                                    return None;
-                                }
-                                let data: Vec<f32> = item
-                                    .get("data")
-                                    .and_then(serde_json::Value::as_array)
-                                    .map(|values| {
-                                        values
-                                            .iter()
-                                            .take(4096)
-                                            .filter_map(serde_json::Value::as_f64)
-                                            .filter(|v| v.is_finite())
-                                            .map(|v| v as f32)
-                                            .collect()
-                                    })
-                                    .unwrap_or_default();
-                                if data.is_empty() {
-                                    return None;
-                                }
-                                Some(PassageEmbedding::new(
-                                    Embedding::new(data),
-                                    item.get("word_count")
-                                        .and_then(serde_json::Value::as_u64)
-                                        .and_then(|v| usize::try_from(v).ok())
-                                        .unwrap_or(0),
-                                ))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if passages.len() != embeddings.len() {
-                    continue;
-                }
-                let mut data = UrlData::new(
-                    url_id,
-                    state_i64(visit, "visit_id").unwrap_or(0),
-                    Time::from_micros(state_i64(visit, "visit_time_micros").unwrap_or(0)),
-                );
-                data.passages.passages = passages;
-                data.passage_embeddings = embeddings;
-                // قاعدة المتجهات تؤكد تساوي الأبعاد بـ
-                // assert؛ لا نغذّيها ما قد يوقف العملية
-                // من ملف مُلاعب به، والصف يبقى في المرآة.
-                let dims: Vec<usize> = data
-                    .passage_embeddings
-                    .iter()
-                    .flatten()
-                    .map(|embedding| embedding.embedding.get_data().len())
-                    .collect();
-                let first_present = data
-                    .passage_embeddings
-                    .first()
-                    .is_some_and(|embedding| embedding.is_some());
-                let uniform = dims.iter().all(|dim| Some(*dim) == dims.first().copied());
-                let compatible = uniform
-                    && match (vectors_started, vector_dim, dims.first()) {
-                        (false, _, _) => true,
-                        (true, Some(expected), Some(dim)) => first_present && *dim == expected,
-                        (true, Some(_), None) => true,
-                        (true, None, Some(_)) => false,
-                        (true, None, None) => true,
-                    };
-                if compatible {
-                    if !vectors_started {
-                        vector_dim = dims.first().copied();
-                        vectors_started = true;
-                    }
-                    vectors.add_url_data(data.clone());
-                }
-                stored.insert(
-                    url_id,
-                    StoredVisit {
-                        url: url.to_string(),
-                        title: state_str(visit, "title").unwrap_or_default().to_string(),
-                        last_visit: Time::from_micros(
-                            state_i64(visit, "last_visit_micros").unwrap_or(0),
-                        ),
-                        data,
-                    },
-                );
-            }
-            applied += stored.len();
-            self.stored = stored;
-            self.vectors = vectors;
-        }
-        if let Some(meta) = state.get("embedder_metadata") {
-            self.sql.embedder_metadata = if meta.is_null() {
-                None
-            } else {
-                match (
-                    state_i64(meta, "model_version"),
-                    state_u64(meta, "output_size").and_then(|v| usize::try_from(v).ok()),
-                    state_u64(meta, "input_window_size").and_then(|v| u32::try_from(v).ok()),
-                ) {
-                    (Some(model_version), Some(output_size), Some(input_window_size)) => {
-                        Some(EmbedderMetadata {
-                            model_version,
-                            output_size,
-                            input_window_size,
-                            search_score_threshold: state_f64(meta, "search_score_threshold"),
-                        })
-                    }
-                    _ => None,
-                }
-            };
-            applied += 1;
-        }
-        if let Some(status) = state.get("db_init_status") {
-            self.sql.db_init_status = match status.as_str() {
-                Some("ok") => Some(InitStatus::InitOk),
-                Some("failure") => Some(InitStatus::InitFailure),
-                _ => None,
-            };
-            applied += 1;
-        }
-        if let Some(has_encryptor) = state_bool(state, "has_encryptor") {
-            self.sql.has_encryptor = has_encryptor;
-            applied += 1;
-        }
-        if let Some(next) = state_u64(state, "next_job_id") {
-            self.next_job_id = next.max(1);
-            applied += 1;
-        }
-        if let Some(sequence) = state_u64(state, "session_sequence") {
-            self.session_sequence = sequence;
-            applied += 1;
-        }
-        if let Some(samples) = state_array(state, "query_filtered_samples") {
-            self.query_filtered_samples = samples
-                .iter()
-                .take(4096)
-                .filter_map(serde_json::Value::as_i64)
-                .filter_map(|value| match value {
-                    0 => Some(QueryFiltered::NotFiltered),
-                    1 => Some(QueryFiltered::FilteredNotAscii),
-                    2 => Some(QueryFiltered::FilteredPhraseMatch),
-                    3 => Some(QueryFiltered::FilteredTermMatch),
-                    4 => Some(QueryFiltered::FilteredOneWordHashMatch),
-                    5 => Some(QueryFiltered::FilteredTwoWordHashMatch),
-                    _ => None,
-                })
-                .collect();
-            applied += 1;
-        }
-        if let Some(samples) = state_array(state, "database_initialized_samples") {
-            self.database_initialized_samples = samples
-                .iter()
-                .take(4096)
-                .filter_map(serde_json::Value::as_bool)
-                .collect();
-            applied += 1;
-        }
-        if let Some(metrics) = state.get("last_completion_metrics") {
-            let field = |key: &str| {
-                state_u64(metrics, key)
-                    .and_then(|v| usize::try_from(v).ok())
-                    .unwrap_or(0)
-            };
-            self.last_completion_metrics = if metrics.is_null() {
-                None
-            } else {
-                Some(SearchCompletionMetrics {
-                    num_urls_discarded_for_low_score: field("num_urls_discarded_for_low_score"),
-                    num_urls_added_by_word_match: field("num_urls_added_by_word_match"),
-                    num_urls_kept_by_word_match: field("num_urls_kept_by_word_match"),
-                    num_urls_matched: field("num_urls_matched"),
-                })
-            };
-            applied += 1;
-        }
-        applied
     }
 }

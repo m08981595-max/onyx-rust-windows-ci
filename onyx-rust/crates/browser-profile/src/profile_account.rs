@@ -1445,6 +1445,93 @@ pub fn record_first_run_referral_check(promo_code_file_contents: Option<&str>) -
     })
 }
 
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileAccount;
+
+/// وصول لخدمة خيط الواجهة (للحفظ الدائم وأحداث المضيف).
+pub fn with_service<R>(f: impl FnOnce(&mut ProfileAccount) -> R) -> R {
+    SERVICE.with(|s| f(&mut s.borrow_mut()))
+}
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+impl crate::profile_store::PersistedProfileService for ProfileAccount {
+    const SECTION: &'static str = "account";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // prefs غير القاموسية فقط (منطقي/عدد/نص كرمز
+        // الإحالة). قواميس حالة الحساب وSKU تحمل توكنات
+        // مصادقة/خدمة واعتماد SKU: أسرار لا تُكتب على
+        // القرص أبدًا وتبقى ذاكرية حتى مخزن مشفّر خاص؛
+        // أسماؤها فقط تخرج للشفافية. بيئة SKU ونتيجة
+        // آخر طلب حالة مشتقة/جلسة لا تُحفظ.
+        fn export_prefs(values: BTreeMap<String, Value>) -> (serde_json::Value, Vec<String>) {
+            let mut exported = serde_json::Map::new();
+            let mut excluded_dicts = Vec::new();
+            for (name, value) in values {
+                match value {
+                    Value::Bool(value) => {
+                        exported.insert(name, serde_json::Value::Bool(value));
+                    }
+                    Value::Int(value) => {
+                        exported.insert(name, serde_json::Value::from(value));
+                    }
+                    Value::String(value) => {
+                        exported.insert(name, serde_json::Value::String(value));
+                    }
+                    Value::Dict(_) => excluded_dicts.push(name),
+                }
+            }
+            (serde_json::Value::Object(exported), excluded_dicts)
+        }
+        let (profile_prefs, mut excluded) = export_prefs(self.export_profile_prefs());
+        let (local_state_prefs, excluded_local) = export_prefs(self.export_local_state_prefs());
+        excluded.extend(excluded_local);
+        serde_json::json!({
+            "profile_prefs": profile_prefs,
+            "local_state_prefs": local_state_prefs,
+            "dict_prefs_excluded_as_secrets": excluded,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::state_object;
+        let mut applied = 0;
+        for (key, prefs) in [
+            ("profile_prefs", &mut self.profile_prefs),
+            ("local_state_prefs", &mut self.local_state_prefs),
+        ] {
+            if let Some(values) = state_object(state, key) {
+                let mut import = BTreeMap::new();
+                for (name, value) in values.iter().take(1024) {
+                    if !prefs.is_registered(name) {
+                        continue;
+                    }
+                    // قاموس وارد يُرفض دائمًا: لا توكنات
+                    // من ملف، مهما ادّعى.
+                    let converted = match value {
+                        serde_json::Value::Bool(value) => Some(Value::Bool(*value)),
+                        serde_json::Value::String(value) if value.len() <= 8192 => {
+                            Some(Value::String(value.clone()))
+                        }
+                        serde_json::Value::Number(number) => number
+                            .as_i64()
+                            .and_then(|value| i32::try_from(value).ok())
+                            .map(Value::Int),
+                        _ => None,
+                    };
+                    if let Some(converted) = converted {
+                        import.insert(name.clone(), converted);
+                    }
+                }
+                applied += import.len();
+                prefs.import_user_values(import);
+            }
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1836,92 +1923,5 @@ mod tests {
         ] {
             assert!(restored.pref_is_registered(path), "{path}");
         }
-    }
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileAccount;
-
-/// وصول لخدمة خيط الواجهة (للحفظ الدائم وأحداث المضيف).
-pub fn with_service<R>(f: impl FnOnce(&mut ProfileAccount) -> R) -> R {
-    SERVICE.with(|s| f(&mut s.borrow_mut()))
-}
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-impl crate::profile_store::PersistedProfileService for ProfileAccount {
-    const SECTION: &'static str = "account";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // prefs غير القاموسية فقط (منطقي/عدد/نص كرمز
-        // الإحالة). قواميس حالة الحساب وSKU تحمل توكنات
-        // مصادقة/خدمة واعتماد SKU: أسرار لا تُكتب على
-        // القرص أبدًا وتبقى ذاكرية حتى مخزن مشفّر خاص؛
-        // أسماؤها فقط تخرج للشفافية. بيئة SKU ونتيجة
-        // آخر طلب حالة مشتقة/جلسة لا تُحفظ.
-        fn export_prefs(values: BTreeMap<String, Value>) -> (serde_json::Value, Vec<String>) {
-            let mut exported = serde_json::Map::new();
-            let mut excluded_dicts = Vec::new();
-            for (name, value) in values {
-                match value {
-                    Value::Bool(value) => {
-                        exported.insert(name, serde_json::Value::Bool(value));
-                    }
-                    Value::Int(value) => {
-                        exported.insert(name, serde_json::Value::from(value));
-                    }
-                    Value::String(value) => {
-                        exported.insert(name, serde_json::Value::String(value));
-                    }
-                    Value::Dict(_) => excluded_dicts.push(name),
-                }
-            }
-            (serde_json::Value::Object(exported), excluded_dicts)
-        }
-        let (profile_prefs, mut excluded) = export_prefs(self.export_profile_prefs());
-        let (local_state_prefs, excluded_local) = export_prefs(self.export_local_state_prefs());
-        excluded.extend(excluded_local);
-        serde_json::json!({
-            "profile_prefs": profile_prefs,
-            "local_state_prefs": local_state_prefs,
-            "dict_prefs_excluded_as_secrets": excluded,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::state_object;
-        let mut applied = 0;
-        for (key, prefs) in [
-            ("profile_prefs", &mut self.profile_prefs),
-            ("local_state_prefs", &mut self.local_state_prefs),
-        ] {
-            if let Some(values) = state_object(state, key) {
-                let mut import = BTreeMap::new();
-                for (name, value) in values.iter().take(1024) {
-                    if !prefs.is_registered(name) {
-                        continue;
-                    }
-                    // قاموس وارد يُرفض دائمًا: لا توكنات
-                    // من ملف، مهما ادّعى.
-                    let converted = match value {
-                        serde_json::Value::Bool(value) => Some(Value::Bool(*value)),
-                        serde_json::Value::String(value) if value.len() <= 8192 => {
-                            Some(Value::String(value.clone()))
-                        }
-                        serde_json::Value::Number(number) => number
-                            .as_i64()
-                            .and_then(|value| i32::try_from(value).ok())
-                            .map(Value::Int),
-                        _ => None,
-                    };
-                    if let Some(converted) = converted {
-                        import.insert(name.clone(), converted);
-                    }
-                }
-                applied += import.len();
-                prefs.import_user_values(import);
-            }
-        }
-        applied
     }
 }

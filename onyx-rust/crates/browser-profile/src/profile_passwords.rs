@@ -668,6 +668,54 @@ pub fn with_service<R>(f: impl FnOnce(&mut ProfilePasswords) -> R) -> R {
     SERVICE.with(|service| f(&mut service.borrow_mut()))
 }
 
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfilePasswords;
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+impl crate::profile_store::PersistedProfileService for ProfilePasswords {
+    const SECTION: &'static str = "passwords";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // حدّ أمني صريح: مدخلات كلمات المرور (أسماء
+        // مستخدمين وكلمات مرور) لا تُصدَّر أبدًا وتبقى
+        // ذاكرية حتى مخزن مشفّر خاص. الدائم هنا فقط
+        // أصول «لا تحفظ أبدًا» وعدّاد الإشعارات المؤجلة.
+        // بروفايل off-the-record لا يحفظ شيئًا.
+        if self.config.off_the_record {
+            return serde_json::json!({ "off_the_record": true });
+        }
+        serde_json::json!({
+            "never_save_origins": self.exceptions,
+            "delayed_refreshes_run": self.delayed_refreshes_run.get(),
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_string_list, state_u64};
+        if self.config.off_the_record {
+            return 0;
+        }
+        let mut applied = 0;
+        if let Some(origins) = state_string_list(state, "never_save_origins", 10_000) {
+            let mut deduped: Vec<String> = Vec::new();
+            for origin in origins {
+                if origin.len() <= 2048 && !deduped.contains(&origin) {
+                    deduped.push(origin);
+                }
+            }
+            applied += deduped.len();
+            self.exceptions = deduped;
+        }
+        if let Some(count) = state_u64(state, "delayed_refreshes_run") {
+            self.delayed_refreshes_run
+                .set(usize::try_from(count).unwrap_or(usize::MAX));
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,53 +918,5 @@ mod tests {
         assert_eq!(service.pending_delayed_count(), 0);
         assert_eq!(service.last_announced_counts(), (None, None));
         assert!(!service.remove_observer(id));
-    }
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfilePasswords;
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-impl crate::profile_store::PersistedProfileService for ProfilePasswords {
-    const SECTION: &'static str = "passwords";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // حدّ أمني صريح: مدخلات كلمات المرور (أسماء
-        // مستخدمين وكلمات مرور) لا تُصدَّر أبدًا وتبقى
-        // ذاكرية حتى مخزن مشفّر خاص. الدائم هنا فقط
-        // أصول «لا تحفظ أبدًا» وعدّاد الإشعارات المؤجلة.
-        // بروفايل off-the-record لا يحفظ شيئًا.
-        if self.config.off_the_record {
-            return serde_json::json!({ "off_the_record": true });
-        }
-        serde_json::json!({
-            "never_save_origins": self.exceptions,
-            "delayed_refreshes_run": self.delayed_refreshes_run.get(),
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_string_list, state_u64};
-        if self.config.off_the_record {
-            return 0;
-        }
-        let mut applied = 0;
-        if let Some(origins) = state_string_list(state, "never_save_origins", 10_000) {
-            let mut deduped: Vec<String> = Vec::new();
-            for origin in origins {
-                if origin.len() <= 2048 && !deduped.contains(&origin) {
-                    deduped.push(origin);
-                }
-            }
-            applied += deduped.len();
-            self.exceptions = deduped;
-        }
-        if let Some(count) = state_u64(state, "delayed_refreshes_run") {
-            self.delayed_refreshes_run
-                .set(usize::try_from(count).unwrap_or(usize::MAX));
-            applied += 1;
-        }
-        applied
     }
 }

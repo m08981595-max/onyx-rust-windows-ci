@@ -1156,6 +1156,274 @@ pub fn with_service<R>(f: impl FnOnce(&mut ProfileUi) -> R) -> R {
     SERVICE.with(|service| f(&mut service.borrow_mut()))
 }
 
+/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
+pub type ServiceType = ProfileUi;
+
+// ------------------------------------------- حفظ دائم (موجة 9-B)
+
+fn ui_dict_to_json(value: &DictValue) -> serde_json::Value {
+    match value {
+        DictValue::Null => serde_json::Value::Null,
+        DictValue::Bool(v) => serde_json::json!(v),
+        DictValue::Int(v) => serde_json::json!(v),
+        DictValue::Double(v) if v.is_finite() => serde_json::json!(v),
+        DictValue::Double(_) => serde_json::Value::Null,
+        DictValue::String(v) => serde_json::json!(v),
+        DictValue::List(items) => {
+            serde_json::Value::Array(items.iter().map(ui_dict_to_json).collect())
+        }
+        DictValue::Dict(pairs) => serde_json::Value::Object(
+            pairs
+                .iter()
+                .map(|(key, item)| (key.clone(), ui_dict_to_json(item)))
+                .collect(),
+        ),
+    }
+}
+
+fn ui_dict_from_json(value: &serde_json::Value, depth: usize) -> Option<DictValue> {
+    if depth > 32 {
+        return None;
+    }
+    Some(match value {
+        serde_json::Value::Null => DictValue::Null,
+        serde_json::Value::Bool(v) => DictValue::Bool(*v),
+        serde_json::Value::Number(number) => {
+            if let Some(int) = number.as_i64().and_then(|v| i32::try_from(v).ok()) {
+                DictValue::Int(int)
+            } else {
+                let double = number.as_f64().filter(|v| v.is_finite())?;
+                DictValue::Double(double)
+            }
+        }
+        serde_json::Value::String(v) => {
+            if v.len() > 65_536 {
+                return None;
+            }
+            DictValue::String(v.clone())
+        }
+        serde_json::Value::Array(items) => DictValue::List(
+            items
+                .iter()
+                .take(4096)
+                .filter_map(|item| ui_dict_from_json(item, depth + 1))
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => DictValue::Dict(
+            map.iter()
+                .take(4096)
+                .filter_map(|(key, item)| {
+                    ui_dict_from_json(item, depth + 1).map(|converted| (key.clone(), converted))
+                })
+                .collect(),
+        ),
+    })
+}
+
+impl crate::profile_store::PersistedProfileService for ProfileUi {
+    const SECTION: &'static str = "ui";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        // خلفية NTP المخصصة (صورة/لون/عشوائي/مفضلة)،
+        // بيانات الخلفيات المحلية، prefs إفصاح
+        // takeover، عدّاد عروض التبويب الجديد وعدّادات
+        // المراقب وحملات sponsored المحلية. أحداث
+        // الجلسة وحالة الإغلاق وعدّاد view_counter
+        // الداخلي (بلا واجهة استعادة) وعدد البروفايلات
+        // المشتركة sponsored (بلا واجهة ضبط) ذاكرية.
+        serde_json::json!({
+            "custom_background": {
+                "image_enabled": self.delegate.custom_image_enabled,
+                "image_url": self.delegate.custom_image_url,
+                "image_local_file_path": self.delegate.custom_image_local_file_path,
+                "color_enabled": self.delegate.color_enabled,
+                "color": self.delegate.color,
+                "random": self.delegate.random,
+                "preferred": self.delegate.preferred_background.as_ref().map(|dict| {
+                    dict.entries().iter()
+                        .map(|(key, value)| (key.clone(), ui_dict_to_json(value)))
+                        .collect::<serde_json::Map<_, _>>()
+                }),
+            },
+            "background_data": self.background_data.as_ref().map(|data| {
+                serde_json::json!({
+                    "url_prefix": data.url_prefix,
+                    "backgrounds": data.backgrounds.iter().take(1024).map(|bg| {
+                        serde_json::json!({
+                            "file_path": bg.file_path,
+                            "author": bg.author,
+                            "link": bg.link,
+                        })
+                    }).collect::<Vec<_>>(),
+                })
+            }),
+            "disclosure": {
+                "rewards_enabled": self.disclosure.rewards_enabled,
+                "infobar_remaining_display_count":
+                    self.disclosure.infobar_remaining_display_count,
+            },
+            "new_tab_views": self.new_tab_views,
+            "observer": {
+                "background_images_updates": self.observer.background_images_updates,
+                "sponsored_content_updates": self.observer.sponsored_content_updates,
+                "deprecated_sponsored_content_updates":
+                    self.observer.deprecated_sponsored_content_updates,
+                "sponsored_sites_updates": self.observer.sponsored_sites_updates,
+            },
+            "sponsored_campaigns": self.sponsored_campaigns.iter().take(256)
+                .map(|campaign| {
+                    campaign.creatives.iter().take(256)
+                        .map(|creative| creative.file_path.clone())
+                        .collect::<Vec<_>>()
+                }).collect::<Vec<_>>(),
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::{state_array, state_bool, state_i64, state_str, state_u64};
+        let mut applied = 0;
+        if let Some(bg) = state.get("custom_background") {
+            if let Some(value) = state_bool(bg, "image_enabled") {
+                self.delegate.custom_image_enabled = value;
+                applied += 1;
+            }
+            for (key, field) in [
+                ("image_url", &mut self.delegate.custom_image_url),
+                (
+                    "image_local_file_path",
+                    &mut self.delegate.custom_image_local_file_path,
+                ),
+                ("color", &mut self.delegate.color),
+            ] {
+                if let Some(value) = state_str(bg, key) {
+                    if value.len() <= 8192 {
+                        *field = value.to_string();
+                        applied += 1;
+                    }
+                }
+            }
+            if let Some(value) = state_bool(bg, "color_enabled") {
+                self.delegate.color_enabled = value;
+                applied += 1;
+            }
+            if let Some(value) = state_bool(bg, "random") {
+                self.delegate.random = value;
+                applied += 1;
+            }
+            if let Some(preferred) = bg.get("preferred") {
+                self.delegate.preferred_background = match preferred {
+                    serde_json::Value::Object(map) => {
+                        let mut dict = OrderedDict::new();
+                        for (key, value) in map.iter().take(4096) {
+                            if let Some(converted) = ui_dict_from_json(value, 0) {
+                                dict.set_in_place(key, converted);
+                            }
+                        }
+                        Some(dict)
+                    }
+                    _ => None,
+                };
+                applied += 1;
+            }
+        }
+        if let Some(data) = state.get("background_data") {
+            self.background_data = if data.is_null() {
+                None
+            } else {
+                let backgrounds = state_array(data, "backgrounds")
+                    .map(|items| {
+                        items
+                            .iter()
+                            .take(1024)
+                            .filter_map(|item| {
+                                Some(onyx_rust_ui::ntp_data::Background {
+                                    file_path: state_str(item, "file_path")?.to_string(),
+                                    author: state_str(item, "author")
+                                        .unwrap_or_default()
+                                        .to_string(),
+                                    link: state_str(item, "link").unwrap_or_default().to_string(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(NtpBackgroundImagesData {
+                    backgrounds,
+                    url_prefix: state_str(data, "url_prefix")
+                        .unwrap_or_default()
+                        .to_string(),
+                })
+            };
+            applied += 1;
+        }
+        if let Some(disclosure) = state.get("disclosure") {
+            if let Some(value) = state_bool(disclosure, "rewards_enabled") {
+                self.disclosure.rewards_enabled = value;
+                applied += 1;
+            }
+            if let Some(value) = state_i64(disclosure, "infobar_remaining_display_count")
+                .and_then(|v| i32::try_from(v).ok())
+            {
+                self.disclosure.infobar_remaining_display_count = value;
+                applied += 1;
+            }
+        }
+        if let Some(views) = state_u64(state, "new_tab_views") {
+            self.new_tab_views = views;
+            applied += 1;
+        }
+        if let Some(observer) = state.get("observer") {
+            for (key, field) in [
+                (
+                    "background_images_updates",
+                    &mut self.observer.background_images_updates,
+                ),
+                (
+                    "sponsored_content_updates",
+                    &mut self.observer.sponsored_content_updates,
+                ),
+                (
+                    "deprecated_sponsored_content_updates",
+                    &mut self.observer.deprecated_sponsored_content_updates,
+                ),
+                (
+                    "sponsored_sites_updates",
+                    &mut self.observer.sponsored_sites_updates,
+                ),
+            ] {
+                if let Some(count) = state_u64(observer, key) {
+                    *field = count;
+                    applied += 1;
+                }
+            }
+        }
+        if let Some(campaigns) = state_array(state, "sponsored_campaigns") {
+            self.sponsored_campaigns = campaigns
+                .iter()
+                .take(256)
+                .filter_map(|campaign| {
+                    let creatives = campaign.as_array()?;
+                    Some(SponsoredCampaign {
+                        creatives: creatives
+                            .iter()
+                            .take(256)
+                            .filter_map(serde_json::Value::as_str)
+                            .filter(|path| path.len() <= 8192)
+                            .map(|path| {
+                                onyx_rust_ui::ntp_sponsored_content_util::SponsoredCreative {
+                                    file_path: path.to_string(),
+                                }
+                            })
+                            .collect(),
+                    })
+                })
+                .collect();
+            applied += 1;
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1518,273 +1786,5 @@ mod tests {
             service.stack_widget_state().removed_stack_widgets,
             vec![StackWidget::Rewards]
         );
-    }
-}
-
-/// نوع خدمة خيط الواجهة لمنسّق الحفظ الدائم (موجة 9-B).
-pub type ServiceType = ProfileUi;
-
-// ------------------------------------------- حفظ دائم (موجة 9-B)
-
-fn ui_dict_to_json(value: &DictValue) -> serde_json::Value {
-    match value {
-        DictValue::Null => serde_json::Value::Null,
-        DictValue::Bool(v) => serde_json::json!(v),
-        DictValue::Int(v) => serde_json::json!(v),
-        DictValue::Double(v) if v.is_finite() => serde_json::json!(v),
-        DictValue::Double(_) => serde_json::Value::Null,
-        DictValue::String(v) => serde_json::json!(v),
-        DictValue::List(items) => {
-            serde_json::Value::Array(items.iter().map(ui_dict_to_json).collect())
-        }
-        DictValue::Dict(pairs) => serde_json::Value::Object(
-            pairs
-                .iter()
-                .map(|(key, item)| (key.clone(), ui_dict_to_json(item)))
-                .collect(),
-        ),
-    }
-}
-
-fn ui_dict_from_json(value: &serde_json::Value, depth: usize) -> Option<DictValue> {
-    if depth > 32 {
-        return None;
-    }
-    Some(match value {
-        serde_json::Value::Null => DictValue::Null,
-        serde_json::Value::Bool(v) => DictValue::Bool(*v),
-        serde_json::Value::Number(number) => {
-            if let Some(int) = number.as_i64().and_then(|v| i32::try_from(v).ok()) {
-                DictValue::Int(int)
-            } else {
-                let double = number.as_f64().filter(|v| v.is_finite())?;
-                DictValue::Double(double)
-            }
-        }
-        serde_json::Value::String(v) => {
-            if v.len() > 65_536 {
-                return None;
-            }
-            DictValue::String(v.clone())
-        }
-        serde_json::Value::Array(items) => DictValue::List(
-            items
-                .iter()
-                .take(4096)
-                .filter_map(|item| ui_dict_from_json(item, depth + 1))
-                .collect(),
-        ),
-        serde_json::Value::Object(map) => DictValue::Dict(
-            map.iter()
-                .take(4096)
-                .filter_map(|(key, item)| {
-                    ui_dict_from_json(item, depth + 1).map(|converted| (key.clone(), converted))
-                })
-                .collect(),
-        ),
-    })
-}
-
-impl crate::profile_store::PersistedProfileService for ProfileUi {
-    const SECTION: &'static str = "ui";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        // خلفية NTP المخصصة (صورة/لون/عشوائي/مفضلة)،
-        // بيانات الخلفيات المحلية، prefs إفصاح
-        // takeover، عدّاد عروض التبويب الجديد وعدّادات
-        // المراقب وحملات sponsored المحلية. أحداث
-        // الجلسة وحالة الإغلاق وعدّاد view_counter
-        // الداخلي (بلا واجهة استعادة) وعدد البروفايلات
-        // المشتركة sponsored (بلا واجهة ضبط) ذاكرية.
-        serde_json::json!({
-            "custom_background": {
-                "image_enabled": self.delegate.custom_image_enabled,
-                "image_url": self.delegate.custom_image_url,
-                "image_local_file_path": self.delegate.custom_image_local_file_path,
-                "color_enabled": self.delegate.color_enabled,
-                "color": self.delegate.color,
-                "random": self.delegate.random,
-                "preferred": self.delegate.preferred_background.as_ref().map(|dict| {
-                    dict.entries().iter()
-                        .map(|(key, value)| (key.clone(), ui_dict_to_json(value)))
-                        .collect::<serde_json::Map<_, _>>()
-                }),
-            },
-            "background_data": self.background_data.as_ref().map(|data| {
-                serde_json::json!({
-                    "url_prefix": data.url_prefix,
-                    "backgrounds": data.backgrounds.iter().take(1024).map(|bg| {
-                        serde_json::json!({
-                            "file_path": bg.file_path,
-                            "author": bg.author,
-                            "link": bg.link,
-                        })
-                    }).collect::<Vec<_>>(),
-                })
-            }),
-            "disclosure": {
-                "rewards_enabled": self.disclosure.rewards_enabled,
-                "infobar_remaining_display_count":
-                    self.disclosure.infobar_remaining_display_count,
-            },
-            "new_tab_views": self.new_tab_views,
-            "observer": {
-                "background_images_updates": self.observer.background_images_updates,
-                "sponsored_content_updates": self.observer.sponsored_content_updates,
-                "deprecated_sponsored_content_updates":
-                    self.observer.deprecated_sponsored_content_updates,
-                "sponsored_sites_updates": self.observer.sponsored_sites_updates,
-            },
-            "sponsored_campaigns": self.sponsored_campaigns.iter().take(256)
-                .map(|campaign| {
-                    campaign.creatives.iter().take(256)
-                        .map(|creative| creative.file_path.clone())
-                        .collect::<Vec<_>>()
-                }).collect::<Vec<_>>(),
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::{state_array, state_bool, state_i64, state_str, state_u64};
-        let mut applied = 0;
-        if let Some(bg) = state.get("custom_background") {
-            if let Some(value) = state_bool(bg, "image_enabled") {
-                self.delegate.custom_image_enabled = value;
-                applied += 1;
-            }
-            for (key, field) in [
-                ("image_url", &mut self.delegate.custom_image_url),
-                (
-                    "image_local_file_path",
-                    &mut self.delegate.custom_image_local_file_path,
-                ),
-                ("color", &mut self.delegate.color),
-            ] {
-                if let Some(value) = state_str(bg, key) {
-                    if value.len() <= 8192 {
-                        *field = value.to_string();
-                        applied += 1;
-                    }
-                }
-            }
-            if let Some(value) = state_bool(bg, "color_enabled") {
-                self.delegate.color_enabled = value;
-                applied += 1;
-            }
-            if let Some(value) = state_bool(bg, "random") {
-                self.delegate.random = value;
-                applied += 1;
-            }
-            if let Some(preferred) = bg.get("preferred") {
-                self.delegate.preferred_background = match preferred {
-                    serde_json::Value::Object(map) => {
-                        let mut dict = OrderedDict::new();
-                        for (key, value) in map.iter().take(4096) {
-                            if let Some(converted) = ui_dict_from_json(value, 0) {
-                                dict.set_in_place(key, converted);
-                            }
-                        }
-                        Some(dict)
-                    }
-                    _ => None,
-                };
-                applied += 1;
-            }
-        }
-        if let Some(data) = state.get("background_data") {
-            self.background_data = if data.is_null() {
-                None
-            } else {
-                let backgrounds = state_array(data, "backgrounds")
-                    .map(|items| {
-                        items
-                            .iter()
-                            .take(1024)
-                            .filter_map(|item| {
-                                Some(onyx_rust_ui::ntp_data::Background {
-                                    file_path: state_str(item, "file_path")?.to_string(),
-                                    author: state_str(item, "author")
-                                        .unwrap_or_default()
-                                        .to_string(),
-                                    link: state_str(item, "link").unwrap_or_default().to_string(),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Some(NtpBackgroundImagesData {
-                    backgrounds,
-                    url_prefix: state_str(data, "url_prefix")
-                        .unwrap_or_default()
-                        .to_string(),
-                })
-            };
-            applied += 1;
-        }
-        if let Some(disclosure) = state.get("disclosure") {
-            if let Some(value) = state_bool(disclosure, "rewards_enabled") {
-                self.disclosure.rewards_enabled = value;
-                applied += 1;
-            }
-            if let Some(value) = state_i64(disclosure, "infobar_remaining_display_count")
-                .and_then(|v| i32::try_from(v).ok())
-            {
-                self.disclosure.infobar_remaining_display_count = value;
-                applied += 1;
-            }
-        }
-        if let Some(views) = state_u64(state, "new_tab_views") {
-            self.new_tab_views = views;
-            applied += 1;
-        }
-        if let Some(observer) = state.get("observer") {
-            for (key, field) in [
-                (
-                    "background_images_updates",
-                    &mut self.observer.background_images_updates,
-                ),
-                (
-                    "sponsored_content_updates",
-                    &mut self.observer.sponsored_content_updates,
-                ),
-                (
-                    "deprecated_sponsored_content_updates",
-                    &mut self.observer.deprecated_sponsored_content_updates,
-                ),
-                (
-                    "sponsored_sites_updates",
-                    &mut self.observer.sponsored_sites_updates,
-                ),
-            ] {
-                if let Some(count) = state_u64(observer, key) {
-                    *field = count;
-                    applied += 1;
-                }
-            }
-        }
-        if let Some(campaigns) = state_array(state, "sponsored_campaigns") {
-            self.sponsored_campaigns = campaigns
-                .iter()
-                .take(256)
-                .filter_map(|campaign| {
-                    let creatives = campaign.as_array()?;
-                    Some(SponsoredCampaign {
-                        creatives: creatives
-                            .iter()
-                            .take(256)
-                            .filter_map(serde_json::Value::as_str)
-                            .filter(|path| path.len() <= 8192)
-                            .map(|path| {
-                                onyx_rust_ui::ntp_sponsored_content_util::SponsoredCreative {
-                                    file_path: path.to_string(),
-                                }
-                            })
-                            .collect(),
-                    })
-                })
-                .collect();
-            applied += 1;
-        }
-        applied
     }
 }
