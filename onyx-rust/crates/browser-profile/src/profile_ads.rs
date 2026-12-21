@@ -1396,6 +1396,7 @@ fn validate_subdivision_code(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile_store::PersistedProfileService;
 
     fn enable_both(service: &mut ProfileAds) {
         // موجة 18ب: أهلية الإشعار تشترط انضمام
@@ -1719,7 +1720,6 @@ mod tests {
 
     #[test]
     fn wave10_ads_units_have_profile_consumer() {
-        use crate::profile_store::PersistedProfileService;
         let mut service = ProfileAds::default();
         // نوع تأكيد محفوظ: صالح ومجهول typed.
         assert_eq!(
