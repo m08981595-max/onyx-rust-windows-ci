@@ -4,4 +4,4 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Brave News في صفحة التبويب الجديد — تُرجم locales_helper (لغات الناشرين/المجموعة الجشعة/التفعيل الافتراضي) وبقية المكوّن لم تُترجم بعد"
+description = "Brave News في صفحة التبويب الجديد — تُرجمت عشرون وحدة نقية (locales_helper/pref_names/p3a_pref_names/features/switches/subscriptions_snapshot/feed_sampling/types/peeking_card/signal_calculator/feed_generation_info/html_parsing + موجة 12 brave_news_mojom/channel_migrator/channels_controller/combined_feed_parsing/publishers_parsing/feed_building + موجة 13أ initialization_promise/brave_news_p3a) وبقية المكوّن لم تُترجم بعد"

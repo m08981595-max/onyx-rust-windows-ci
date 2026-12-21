@@ -1,0 +1,7 @@
+[package]
+name = "onyx-rust-l10n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "l10n: القطع الناقصة فقط أثناء ربط Wallet/Ads/Rewards (موجة 15ج) — locale_subtag_info/locale_subtag_parser_util/ofac_sanction_util من components/l10n/common، بقية المكوّن لم تُترجم"
