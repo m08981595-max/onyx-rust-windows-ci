@@ -328,8 +328,7 @@ fn wave15b_panel_data_ffi_and_token_parse() {
     // TSV، وتحليل token المضيف يرفض الصفري/الفاسد.
     use std::ffi::CString;
     let site = CString::new("wave15b-panel.example").unwrap();
-    let reset = unsafe { onyx_reset_site_count(site.as_ptr()) };
-    let _ = reset;
+    unsafe { onyx_reset_site_count(site.as_ptr()) };
     let url = CString::new("https://ads.example/a.js").unwrap();
     assert_eq!(
         unsafe { onyx_note_blocked_kind(site.as_ptr(), url.as_ptr(), 0) },
