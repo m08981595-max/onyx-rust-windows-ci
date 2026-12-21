@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn push_size_and_bytes() {
         let mut stream = BtcLikeSerializerStream::new();
-        stream.push_size_and_bytes(&vec![0xab; 10]);
+        stream.push_size_and_bytes(&[0xab; 10]);
         assert_eq!(stream.data().len(), 11);
         assert_eq!(to_hex_unprefixed(&stream.data()[..1]).to_uppercase(), "0A");
         assert!(stream.data()[1..].iter().all(|c| *c == 0xab));
