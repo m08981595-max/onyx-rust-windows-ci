@@ -64,11 +64,27 @@ def make_assets():
     jpeg = io.BytesIO()
     Image.new("RGB", (32, 32), (240, 200, 0)).save(
         jpeg, "JPEG", quality=95)
+    # CORE-GAPS VIS2FR-10: WebP متحرك أول إطار برتقالي
+    # وثانٍ أزرق — المعروض الأول وحده كما تبويب ساكن.
+    webp_anim = io.BytesIO()
+    Image.new("RGB", (32, 32), (255, 128, 0)).save(
+        webp_anim, "WEBP", save_all=True,
+        append_images=[Image.new("RGB", (32, 32), (0, 0, 255))],
+        duration=500, loop=0, quality=90)
+    # CORE-GAPS: SVG بـuse لمجموعة defs + clipPath دائري
+    # + currentColor — أخضر مقصوص بدائرة.
+    svg_use = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"'
+               b' color="#00c853"><defs>'
+               b'<clipPath id="c"><circle cx="16" cy="16" r="16"/></clipPath>'
+               b'<g id="i"><rect width="32" height="32"'
+               b' fill="currentColor" clip-path="url(#c)"/></g></defs>'
+               b'<use href="#i"/></svg>')
     return (gif.getvalue(), webp.getvalue(),
-            webp_lossless.getvalue(), svg, jpeg.getvalue())
+            webp_lossless.getvalue(), svg, jpeg.getvalue(),
+            webp_anim.getvalue(), svg_use)
 
 
-GIF, WEBP, WEBP_LL, SVG, JPEG = make_assets()
+GIF, WEBP, WEBP_LL, SVG, JPEG, WEBP_ANIM, SVG_USE = make_assets()
 GETS = []
 
 
@@ -91,7 +107,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         kind = {"gif": (GIF, "image/gif"), "webp": (WEBP, "image/webp"),
                 "svg": (SVG, "image/svg+xml"),
                 "webpll": (WEBP_LL, "image/webp"),
-                "jpeg": (JPEG, "image/jpeg")}
+                "jpeg": (JPEG, "image/jpeg"),
+                "webpanim": (WEBP_ANIM, "image/webp"),
+                "svguse": (SVG_USE, "image/svg+xml")}
         name = getattr(self.server, "vis2_kind", "gif")
         data, ctype = kind[name]
         if self.path == "/page":
@@ -254,7 +272,8 @@ def main():
     # خادم لكل أصل بمنفذ مستقل على 127.0.0.1 (ربط
     # 127.0.0.2..4 لا يصله خادم مربوط بـ127.0.0.1 وحده).
     servers = {}
-    for kind_name in ("gif", "webp", "svg", "webpll", "jpeg"):
+    for kind_name in ("gif", "webp", "svg", "webpll", "jpeg",
+                      "webpanim", "svguse"):
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         srv.vis2_kind = kind_name
         servers[kind_name] = srv
@@ -288,58 +307,57 @@ def main():
         check("tabops window+group", ok, app.buf[-300:])
         path = app.shot("01-tabs-group-ar.png")
         im = pixels(path)
-        # شريط داكن عبر صفوف متعددة لا صف عينة واحد
-        # (VIS2R-06).
-        strip = [im.getpixel((x, y)) for y in (7, 22, 43)
+        # توأم Brave: شريط تبويبات #dee1e6 ارتفاع 40
+        # وتولبار أبيض، نشط أبيض، رقاقة مجموعة بلونها
+        # الدقيق #5f6368 بحجمها الأصلي 142x40 تقريبًا
+        # (SUSPMR-03؛ كانت 103x29 بمقياس 0.72). لون
+        # الرقاقة يطابق أيقونات التولبار فالكشف بأطول
+        # مقطع متصل في صفوف الشريط وحده لا صندوق اللون
+        # في الشريط+التولبار.
+        strip = [im.getpixel((x, y)) for y in (7, 22, 38)
                  for x in range(60, 1220, 7)]
-        light = sum(1 for r, g, b in strip if r + g + b > 560)
-        check("tab strip dark, not light vs dark toolbar",
-              light / len(strip) < 0.08,
-              "light=%.3f" % (light / len(strip)))
-        # VIS2R-01: ملء النشط لون تولبار دقيق #463a20
-        # (TAB_ACTIVE_BG بجناحين) لا kPill ولا عدّاد
-        # تسامح يعدّ kButtonBg كل التبويبات. fixture
-        # tabops نشطه ضيق، فالعدد بمئات لا آلاف حبة
-        # كاملة (تلك في test-hardening بصندوق وقوس).
-        # هوية الكروم الحالية: نشط بتدرج داكن وحد ذهبي
-        # بمقياس 0.72؛ سطحه أفتح من الشريط في صف أسفل
-        # العنوان. (كان ملء #b3965d قبل الهوية الداكنة.)
-        def _active(c):
-            return (c[0] >= 26 and c[1] >= 23 and c[2] >= 19
-                    and c[0] - c[2] <= 10 and c[0] >= c[1] >= c[2])
-        _best, _start = (0, 0), None
-        for _x in range(W + 1):
-            if _x < W and _active(im.getpixel((_x, 55))):
-                if _start is None:
-                    _start = _x
-            elif _start is not None:
-                if _x - _start > _best[0]:
-                    _best = (_x - _start, _start)
-                _start = None
-        active_w, active_x0 = _best
+        strip_bg = sum(1 for c in strip
+                       if c == (0xDE, 0xE1, 0xE6)) / len(strip)
+        check("tab strip Brave dee1e6 surface",
+              strip_bg > 0.45, "strip_bg=%.3f" % strip_bg)
+        def _longest(y, pred):
+            best, start = (0, 0), None
+            for x in range(W + 1):
+                if x < W and pred(im.getpixel((x, y))):
+                    if start is None:
+                        start = x
+                elif start is not None:
+                    if x - start > best[0]:
+                        best = (x - start, start)
+                    start = None
+            return best
+        active_w, active_x0 = _longest(
+            30, lambda c: c == (255, 255, 255))
         active_count = sum(
-            1 for _y in range(20, 65)
+            1 for _y in range(4, 40)
             for _x in range(active_x0, active_x0 + active_w)
-            if _active(im.getpixel((_x, _y))))
+            if im.getpixel((_x, _y)) == (255, 255, 255))
         if EXPECT == "after":
-            check("active tab dark gradient surface in strip",
+            check("active tab white Brave surface in strip",
                   active_count > 3000 and active_w >= 150,
                   "count=%d x0=%d w=%d" % (active_count, active_x0,
                                            active_w))
         else:
             note("active surface before", (active_count, active_w))
-        # VIS2R-03: رقاقة ممتلئة بلونها الدقيق #5f6368
-        # خلف النص أيضًا، وبلا لوح ثيم kButtonBg داخل
-        # صندوقها (النص Pango على لون الرقاقة).
+        chip_w, chip_x0 = max(
+            (_longest(y, lambda c: c == (0x5F, 0x63, 0x68))
+             for y in range(40)), key=lambda t: t[0])
         chip = color_bbox(
-            im, lambda c: c == (0x5F, 0x63, 0x68), (0, 0, W, 72))
+            im, lambda c: c == (0x5F, 0x63, 0x68),
+            (max(0, chip_x0 - 4), 0, chip_x0 + chip_w + 4, 40))
         plate = count_color(
             im, lambda c: c == (0x34, 0x2A, 0x16),
-            (chip[1], 0, chip[2] + 1, 72)) if chip[0] else -1
+            (chip[1], 0, chip[2] + 1, 40)) if chip[0] else -1
         if EXPECT == "after":
             check("group chip exact colour behind text, no theme plate",
-                  chip[0] > 1000 and plate == 0
-                  and chip[2] - chip[1] + 1 >= 100,
+                  chip[0] > 3000 and plate == 0
+                  and chip[2] - chip[1] + 1 >= 130
+                  and chip[4] - chip[3] + 1 >= 34,
                   "chip=%s plate=%d" % (chip, plate))
         else:
             note("group chip exact px/plate before", (chip, plate))
@@ -369,11 +387,15 @@ def main():
         # المجدول في هذه البيئة، فالأصل الواحد أصدق).
         for idx, (name, pred) in enumerate([
                 ("gif", lambda c: c[0] > 200 and c[1] < 90 and c[2] > 200),
-                ("webp", lambda c: c[0] < 90 and c[1] > 150 and c[2] > 170),
+                ("webp", lambda c: c[0] < 20 and c[1] > 180 and c[2] > 200),
                 ("svg", lambda c: c[0] < 90 and c[1] > 150 and c[2] < 130),
-                ("webpll", lambda c: c[0] < 90 and c[1] > 150 and c[2] > 170),
+                ("webpll", lambda c: c[0] < 20 and c[1] > 180 and c[2] > 200),
                 ("jpeg", lambda c: c[0] > 220 and 170 < c[1] < 220
-                 and c[2] < 40)]):
+                 and c[2] < 40),
+                ("webpanim", lambda c: c[0] > 240 and 100 < c[1] < 160
+                 and c[2] < 80),
+                ("svguse", lambda c: c[0] < 90 and c[1] > 150
+                 and c[2] < 130)]):
             profile = BASE + "/fav" + name
             fixture(profile)
             app = Launch(display, profile,
@@ -383,7 +405,7 @@ def main():
             app.wait_for(["FAVICON_SET"], timeout=20)
             path = app.shot("03-favicons-%s-ar.png" % name, settle=3.0)
             im = pixels(path)
-            fbox = color_bbox(im, pred, (0, 0, W, 72))
+            fbox = color_bbox(im, pred, (0, 0, W, 40))
             if EXPECT == "after":
                 # VIS2R-02: صندوق 16×16 بنسبة 1:1 لا
                 # شريط 8×16؛ SVG فيه دائرة بيضاء فعدد
@@ -393,7 +415,7 @@ def main():
                 check("%s favicon 16x16 box in tab strip" % name,
                       ok and fbox[0] > 120
                       and fbox[2] - fbox[1] + 1 == 16
-                      and 15 <= fbox[4] - fbox[3] + 1 <= 16,
+                      and fbox[4] - fbox[3] + 1 == 16,
                       "box=%s gets=%s" % (fbox, GETS[-4:]))
             else:
                 note("%s favicon box before" % name, fbox)
@@ -416,13 +438,21 @@ def main():
             path = app.shot(name, settle=6.0)
             if name.startswith("04"):
                 im = pixels(path)
-                # آخر صف قائمة (خروج) داخل النافذة: سطح قائمة
-                # داكن في أسفل يسار RTL فوق حافة النافذة.
-                bottom = count_color(
-                    im, lambda c: 20 < c[0] < 70 and 15 < c[1] < 60
-                    and c[2] < 50, (10, H - 60, 334, H - 8))
-                check("menu bottom row inside window", bottom > 3000,
-                      "px=%d" % bottom)
+                # آخر صف قائمة (خروج) داخل النافذة: سطح
+                # القائمة الفاتح وحبر نصه في أسفل يسار RTL
+                # فوق حافة النافذة. (المسند القديم عدّ سطحًا
+                # داكنًا فأحمر px=0 وقائمة بيضاء مرسومة
+                # كاملة في لقطة 2026-12-21؛ هذا يقيس الصف
+                # نفسه لا خلفية الصفحة خلفه.)
+                bottom_light = count_color(
+                    im, lambda c: min(c) > 230,
+                    (10, H - 60, 334, H - 8))
+                bottom_ink = count_color(
+                    im, lambda c: max(c) < 90,
+                    (10, H - 60, 334, H - 8))
+                check("menu bottom row inside window",
+                      bottom_light > 10000 and bottom_ink > 100,
+                      "light=%d ink=%d" % (bottom_light, bottom_ink))
             # عنوان تبويب الإعدادات يُفحص في الجلسة بعد الإيقاف.
             logs.append(app.stop())
             if name.startswith("06"):
@@ -434,6 +464,55 @@ def main():
                           "الإعدادات" in body, body[:200])
                 else:
                     note("settings session title before", body[:120])
+        # S900DR-06: نقر حي بماوس XTest على مفتاح
+        # customize الأول (show_clock) لا تنقّل رابط:
+        # مركز أول عنقود نص رابط في عمود الروابط من
+        # اللقطة نفسها، ثم SETTING_SET وبروفايل محفوظ.
+        profile = BASE + "/customize"
+        fixture(profile)
+        app = Launch(display, profile,
+                     ["--tabs=1", "--url=onyx://customize"])
+        app.wait_for(["WINDOW_SHOWN", "LOAD_END"], timeout=50)
+        path = app.shot("08-customize-ar.png", settle=5.0)
+        im = pixels(path)
+        bands = []
+        band = None
+        for y in range(120, 380):
+            xs = [x for x in range(240, 660)
+                  if min(im.getpixel((x, y))) > 180]
+            if len(xs) >= 8:
+                if band is None:
+                    band = [y, y, xs]
+                else:
+                    band[1] = y
+                    band[2].extend(xs)
+            elif band is not None:
+                bands.append(band)
+                band = None
+        if band is not None:
+            bands.append(band)
+        click_ok = False
+        click_at = None
+        if bands:
+            y0, y1, xs = bands[0]
+            click_at = (sum(xs) // len(xs), (y0 + y1) // 2)
+            mouse.move(*click_at); time.sleep(0.4)
+            mouse.button(True); time.sleep(0.25)
+            mouse.button(False)
+            click_ok = app.wait_for(
+                ["SETTING_SET show_clock=false"], timeout=20)
+        logs.append(app.stop())
+        prof = ""
+        prof_path = os.path.join(profile, "profile.txt")
+        if os.path.exists(prof_path):
+            prof = open(prof_path, encoding="utf-8",
+                        errors="replace").read()
+        check("customize toggle live click (XTest) persists",
+              click_ok and "show_clock=false" in prof,
+              "click=%s bands=%s profile=%s" % (
+                  click_at,
+                  [(b[0], b[1], len(b[2])) for b in bands[:4]],
+                  prof[:200]))
     finally:
         xvfb.terminate()
         for srv in servers.values():

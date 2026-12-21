@@ -52,6 +52,12 @@
 
 #![forbid(unsafe_code)]
 
+/// قرارات كوكيز الطلب/الردّ (`Set-Cookie` أيضًا) — موجة 14د.
+pub mod cookies;
+/// Farbling البصمة بحقن JS مقابلنا المحلي — موجة 14د.
+pub mod farbling;
+/// سجل لوحة Shields لتبويب (عدّادات وتفاصيل) — موجة 14د.
+pub mod panel;
 /// مسح قواعد Shields وعدّاداتها (`brave_shield_utils`) — موجة ثانية.
 pub mod rules;
 /// قرارات Shields لكل موقع (`brave_shields_utils`) — موجة ثانية.

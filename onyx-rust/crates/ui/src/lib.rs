@@ -24,10 +24,35 @@
 //!   النقي → [`ntp_service`].
 //! - `browser/wallpapers/` عدا مزوّد New Tab Takeover →
 //!   [`ntp_wallpapers`]: المزوّدون الأربعة والـselector والـutil.
+//! - `browser/sponsored_content/ntp_sponsored_content_source_
+//!   util.{h,cc}` → [`ntp_sponsored_content_util`]: حارس مسار
+//!   طلب المحتوى المموّل ضد تجاوز المسار، محلي فقط.
+//! - `browser/sponsored_content/new_tab_takeover/new_tab_
+//!   takeover_{infobar,disclosure_tooltip}_util.{h,cc}` →
+//!   [`new_tab_takeover_disclosure`]: قرارا الإفصاح وعدّادهما
+//!   المشترك كما في الأصل حرفيًا.
+//! - `brave_new_tab_ui/helpers/colorUtil.ts` (موجة 10 C) →
+//!   [`ntp_color_util`]: تحليل لون الخلفية وإضاءته
+//!   النسبية ونسبة التباين وقابلية القراءة باختبارات
+//!   الأصل، بكاش/عتبة حالة صريحة.
+//! - `browser/view_counter_service.{h,cc}` (موجة 11ب) →
+//!   [`view_counter_service`]: قلب قرارات عدّاد
+//!   المشاهدات (إظهار الخلفية/الاستيلاء، توازن تسجيل
+//!   المكوّن، هيستوجرامات P3A) بآثار typed للمضيف.
+//! - `brave_new_tab_ui` شبكة المواقع/مكدس الودجت
+//!   (موجة 10 C) → [`ntp_grid_stack`]: أنواع الأفعال
+//!   وحالة الشبكة وتخزينها وreducerاها بآثار typed
+//!   للمضيف، بلا Redux ولا تخزين متصفح هنا.
+//! - `browser/sponsored_content/new_tab_takeover/
+//!   ntp_sponsored_content_data.{h,cc}` (موجة 14أ) →
+//!   [`ntp_sponsored_content_data`]: تحليل حملات/
+//!   creatives وتصفية ملفات مفقودة وحراس مسار،
+//!   محلي فقط وجلب المكوّن بوابته خدمتنا.
 //!
 //! بقية الواجهة لم تُترجم بعد ولا يُدّعى غير ذلك: بقية
-//! `ntp_background_images` (المحتوى المموّل ومواقعه ومصادره،
-//! `view_counter_service`، مثبّت المكوّن، خدمة الخلفية
+//! `ntp_background_images` (بيانات المحتوى المموّل ومواقعه
+//! ومصادره عدا حارس المسار وعدّاد الإفصاح،
+//! مثبّت المكوّن، خدمة الخلفية
 //! المخصصة، الـmojom)، و`browser/ui/` و`ui/` كاملتين
 //! (نوافذ وتبويبات وأشرطة أدوات ورسم). سيرفرات صور/مكوّنات
 //! Brave ليست في السورس وتحتاج مقابلًا عندنا (بند 6)؛ حدود
@@ -36,9 +61,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod new_tab_takeover_disclosure;
 pub mod ntp_browser;
+pub mod ntp_color_util;
 pub mod ntp_common;
 pub mod ntp_data;
+pub mod ntp_grid_stack;
 pub mod ntp_service;
+pub mod ntp_sponsored_content_data;
+pub mod ntp_sponsored_content_util;
 pub mod ntp_wallpapers;
 pub mod view_counter_model;
+pub mod view_counter_service;

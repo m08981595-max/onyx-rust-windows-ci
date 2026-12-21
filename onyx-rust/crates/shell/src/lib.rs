@@ -1,95 +1,79 @@
-//! هيكل ONYX RUST الشغال — شريحة النواة الأولى (قرار عبد الله
-//! 2026-12-17 22:25 Cairo، SPEC-AR.md بند 22): نبني تطبيقنا
-//! بالنواة Rust المنسوخة ونكمل من عندنا، نفس Brave شكلًا
-//! واستعمالًا بأقل وأفضل، والأولوية متصفح شغال يُقاس جنب Brave
-//! بدري.
+//! هيكل ONYX RUST الشغال — طبقة المضيف (`shell`) وحدها:
+//! واجهة C ABI لمضيف CEF ([`ffi`]) ونافذة العارض المؤقت
+//! (`main.rs`). منطق المتصفح كله في طبقة `browser/` على
+//! نمط Brave (`onyx-rust-browser`، فوق `browser-ui` و
+//! `browser-profile`) ويُعاد تصديره هنا بنفس أسماء الوحدات
+//! فتبقى مسارات `onyx_rust_shell::<module>` كما هي بلا كسر.
 //!
-//! ما هنا: منطق هيكل كامل ومختبر — حالة تبويبات وتنقّل
-//! ([`browser`])، تفسير شريط العنوان ([`omnibox`])، صفحة بداية
-//! بهوية سوداء وبيضاء ([`start_page`]/[`theme`]) — يعيد استعمال
-//! مكوّنات النواة المنسوخة (`onyx-rust-shields` لحالة الحماية
-//! الافتراضية، و`onyx-rust-settings` لمنطق شريط الإشارات) دون
-//! تعديلها. النافذة نفسها في `main.rs` عارض مؤقت فوق هذا المنطق.
-//!
-//! ما ليس هنا صراحة: ربط محرك Chromium (عرض صفحات الويب،
-//! الشبكة، الإضافات) لم يتم بعد؛ التنقّل لرابط ويب يُحسم ويُحفظ
-//! في التاريخ لكن الصفحة لا تُعرض حتى يُربط المحرك. التفاصيل
-//! وحدود الإثبات في `docs/CORE-SLICE1-AR.md`.
+//! ما ليس هنا صراحة: ربط محرك Chromium عند مضيف CEF
+//! (`cef-host/`)، والمنطق المختبر خلف حدود FFI في طبقة
+//! browser. التفاصيل وحدود الإثبات في `docs/CORE-SLICE1-AR.md`.
 
 #![deny(unsafe_code)]
 
-/// TEAM15-SHELL: سطح حفظ قاموس `brave.account.state`
-/// بمقارنة `AccountStatePrefs` في مصدر Brave.
-pub mod account_state;
-pub mod brave_layout;
-pub mod browser;
-/// TEAM16-CEF-FFI: قرارات بحث/Talk/حساب للمضيف
-/// الحي CEF من النماذج/البوابات الحالية، بموافقة
-/// وفشل مغلق (`docs/TEAM16-CEF-FFI-AR.md`).
-pub mod cef_ffi;
-/// حلّال CNAME حي محلي (DNS سلكي للنظام، كاش غير
-/// حاجب) لمسار طلبات stage7 — حدوده في الملف نفسه.
-pub mod cname_dns;
-pub mod data_stage4;
-pub mod engine;
-pub mod extensions_stage5;
-pub mod favicon_raster;
+pub use onyx_rust_browser::account_state;
+pub use onyx_rust_browser::boundary_core;
+pub use onyx_rust_browser::brave_layout;
+pub use onyx_rust_browser::browser;
+pub use onyx_rust_browser::cef_ffi;
+pub use onyx_rust_browser::cname_dns;
+pub use onyx_rust_browser::data_stage4;
+pub use onyx_rust_browser::engine;
+pub use onyx_rust_browser::extensions_stage5;
+pub use onyx_rust_browser::favicon_raster;
+/// واجهة C ABI الثابتة لمضيف CEF: رموز `onyx_*` فوق منطق
+/// طبقة browser المختبر، بلا مرآة منطق ثانية هنا.
 pub mod ffi;
-/// TEAM10-GATES: بوابات CDM/تهديد/محفظة/PDF/جلب
-/// بتنفيذ محلي حقيقي وبوابات صريحة مختبرة
-/// (`docs/TEAM10-GATES-AR.md`).
-pub mod gates;
-/// TEAM11-HOST-GATES: توصيل بوابات TEAM10 بالمضيف
-/// الحي — حقن محفظة EIP-1193/6963 بموافقة أصل،
-/// وحدود DRM/PDF/تهديد/جلب محلية صريحة
-/// (`docs/TEAM11-HOST-GATES-AR.md`).
-pub mod host_gates;
-/// TEAM8-HOST-SURFACES: أسطح قرار/حالة للجسور التي
-/// بقيت بلا سطح مضيف في TEAM7-FINAL-VERIFY
-/// (DRM/PDF/تهديد/محفظة/عمر أذونات/خبيثة/مكوّنات/
-/// prefs خاص/PSST) ببوابات صريحة، بلا ادعاء تنفيذ
-/// CEF/Windows (`docs/TEAM8-HOST-SURFACES-AR.md`).
-pub mod host_surfaces;
-/// TEAM7-INTEGRATION: وحدة التكامل الواحدة
-/// (LinkRuntime + OwnServices) بمستدعين حيين من
-/// المضيف C++ عبر FFI ومن صفحة الخدمات.
-pub mod integration;
-/// TEAM7-LINK: مستدعون تشغيليون للكريتات الثمانية عشر
-/// التي كانت خارج shell (LINK-01) ولجسور LINK-04،
-/// بحدود الخدمات/المضيف الصريحة في
-/// `docs/TEAM7-LINK-AR.md`.
-pub mod link_bridges;
-pub mod link_crates;
-pub mod omnibox;
-pub mod pages_stage45;
-pub mod pages_stage6;
-pub mod pages_stage7;
-/// TEAM12-PDF: قرار PDF بمعاني Brave/Chromium حرفيًا
-/// (فتح/تنزيل/بحث/تنقل/طباعة) بهوية ONYX
-/// (`docs/TEAM12-PDF-AR.md`).
-pub mod pdf_viewer;
-pub mod profile;
-/// TEAM15-SHELL: حقول/بوابات خدمات TEAM14 من بروفايل
-/// shell الحي إلى نماذج `crates/services` نفسها.
-pub mod service_fields;
-pub mod shields_engine;
-/// حكم نمو PSS لsoak (H5) بحد صارم — وحدة Sol مراجعة.
-pub mod soak_pss;
-pub mod stage6;
-pub mod stage6_core;
-pub mod stage7_core;
-pub mod start_page;
-pub mod theme;
-pub mod vault;
-pub mod visual_parity;
-/// TEAM12-WALLET: توقيع/RPC/حقن إطار فرعي آمن
-/// لمزوّد المحفظة بقواعد Brave (`docs/TEAM12-WALLET-AR.md`).
-pub mod wallet_signing;
-pub mod wallet_stage5;
+pub use onyx_rust_browser::gates;
+pub use onyx_rust_browser::host_gates;
+pub use onyx_rust_browser::host_surfaces;
+pub use onyx_rust_browser::integration;
+pub use onyx_rust_browser::link_bridges;
+pub use onyx_rust_browser::link_crates;
+pub use onyx_rust_browser::omnibox;
+pub use onyx_rust_browser::pages_stage45;
+pub use onyx_rust_browser::pages_stage6;
+pub use onyx_rust_browser::pages_stage7;
+pub use onyx_rust_browser::pdf_viewer;
+pub use onyx_rust_browser::profile;
+pub use onyx_rust_browser::profile_account;
+pub use onyx_rust_browser::profile_ads;
+pub use onyx_rust_browser::profile_browser_data;
+pub use onyx_rust_browser::profile_component_updater;
+pub use onyx_rust_browser::profile_containers;
+pub use onyx_rust_browser::profile_content_settings;
+pub use onyx_rust_browser::profile_email_aliases;
+pub use onyx_rust_browser::profile_extensions;
+pub use onyx_rust_browser::profile_history_embeddings;
+pub use onyx_rust_browser::profile_local_ai;
+pub use onyx_rust_browser::profile_media;
+pub use onyx_rust_browser::profile_misc_metrics;
+pub use onyx_rust_browser::profile_p3a;
+pub use onyx_rust_browser::profile_passwords;
+pub use onyx_rust_browser::profile_permissions;
+pub use onyx_rust_browser::profile_psst;
+pub use onyx_rust_browser::profile_remaining;
+pub use onyx_rust_browser::profile_search;
+pub use onyx_rust_browser::profile_security;
+pub use onyx_rust_browser::profile_serp_metrics;
+pub use onyx_rust_browser::profile_talk;
+pub use onyx_rust_browser::profile_ui;
+pub use onyx_rust_browser::profile_wave7;
+pub use onyx_rust_browser::profile_web_discovery;
+pub use onyx_rust_browser::service_fields;
+pub use onyx_rust_browser::shields_engine;
+pub use onyx_rust_browser::soak_pss;
+pub use onyx_rust_browser::stage6;
+pub use onyx_rust_browser::stage6_core;
+pub use onyx_rust_browser::stage7_core;
+pub use onyx_rust_browser::start_page;
+pub use onyx_rust_browser::theme;
+pub use onyx_rust_browser::vault;
+pub use onyx_rust_browser::visual_parity;
+pub use onyx_rust_browser::wallet_signing;
+pub use onyx_rust_browser::wallet_stage5;
 
-pub use browser::{BrowserState, HistoryEntry, Tab, TabId};
-pub use host_surfaces::HostSurfaces;
-pub use integration::Integration;
-pub use link_bridges::LinkRuntime;
-pub use link_crates::LinkedCrates;
-pub use omnibox::{resolve_input, InternalPage, NavigationTarget};
+pub use onyx_rust_browser::{
+    resolve_input, BoundaryCore, BrowserState, HistoryEntry, HostSurfaces, Integration,
+    InternalPage, LinkRuntime, LinkedCrates, NavigationTarget, Tab, TabId,
+};
