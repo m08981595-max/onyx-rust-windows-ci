@@ -341,8 +341,7 @@ fn wave15b_panel_data_ffi_and_token_parse() {
         2
     );
     let mut buf = vec![0 as c_char; 1024];
-    let n =
-        unsafe { onyx_shields_panel_data(site.as_ptr(), buf.as_mut_ptr(), buf.len() as c_int) };
+    let n = unsafe { onyx_shields_panel_data(site.as_ptr(), buf.as_mut_ptr(), buf.len() as c_int) };
     assert!(n > 0);
     let tsv = String::from_utf8_lossy(
         &buf[..n as usize]

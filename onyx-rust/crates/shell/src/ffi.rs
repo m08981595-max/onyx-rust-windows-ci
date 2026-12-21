@@ -40,6 +40,12 @@ pub use visual::*;
 pub use wallet::*;
 
 #[cfg(test)]
+pub(crate) use crate::boundary_core::BoundaryCore;
+#[cfg(test)]
+pub(crate) use crate::cname_dns::SystemCnameResolver;
+#[cfg(test)]
+pub(crate) use crate::engine::{EngineBoundary, EngineRequest, EngineTabId, RequestDecision};
+#[cfg(test)]
 use common::{alloc_out, write_out};
 #[cfg(test)]
 use link::parse_farbling_token_hex;
@@ -49,12 +55,6 @@ use pages::{body_with_host_private, INTERNAL_POST_BODY_MAX};
 pub(crate) use std::ffi::{c_char, c_int, CStr};
 #[cfg(test)]
 pub(crate) use std::time::{Duration, Instant};
-#[cfg(test)]
-pub(crate) use crate::boundary_core::BoundaryCore;
-#[cfg(test)]
-pub(crate) use crate::cname_dns::SystemCnameResolver;
-#[cfg(test)]
-pub(crate) use crate::engine::{EngineBoundary, EngineRequest, EngineTabId, RequestDecision};
 
 #[cfg(test)]
 mod tests_a;

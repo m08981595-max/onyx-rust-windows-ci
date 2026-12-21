@@ -128,8 +128,7 @@ fn shields_decide_full_ffi_redirect_rewrite_unknown() {
     assert!(len > 0 && body.len() == len as usize, "{len} {body:?}");
     assert_eq!(mime, "application/javascript");
     assert_eq!(name, "noop.js");
-    let (code, _, rewritten, _, _) =
-        call("https://news.example/a?utm_source=x&id=7", &document);
+    let (code, _, rewritten, _, _) = call("https://news.example/a?utm_source=x&id=7", &document);
     assert_eq!(code, 3);
     assert_eq!(rewritten, "https://news.example/a?id=7");
     let (code, _, _, _, name) = call("https://odd.example/x.js", &script);

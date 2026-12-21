@@ -2,7 +2,6 @@ use std::ffi::{c_char, c_int};
 
 use super::common::{alloc_out, cstr, write_out};
 
-
 fn wallet_meta(outcome: &crate::host_gates::WalletHostOutcome) -> String {
     format!(
         "action\t{}\ngate\t{}\nreason\t{}\norigin\t{}\nmethod\t{}\npending_id\t{}\nbrowser_id\t{}\n",
