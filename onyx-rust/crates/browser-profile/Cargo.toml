@@ -1,0 +1,49 @@
+[package]
+name = "onyx-rust-browser-profile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "طبقة browser/profile في ONYX RUST: خدمات البروفايل على نمط browser/ في Brave، منفصلة عن shell"
+
+[dependencies]
+serde_json = "=1.0.157"
+onyx-rust-account = { path = "../account" }
+onyx-rust-ads = { path = "../ads" }
+onyx-rust-ai-chat = { path = "../ai-chat" }
+onyx-rust-browser-data = { path = "../browser-data" }
+onyx-rust-containers = { path = "../containers" }
+onyx-rust-content-settings-core = { path = "../content-settings-core" }
+onyx-rust-cosmetic-filters = { path = "../cosmetic-filters" }
+onyx-rust-email-aliases = { path = "../email-aliases" }
+onyx-rust-extensions = { path = "../extensions" }
+onyx-rust-history-embeddings = { path = "../history-embeddings" }
+onyx-rust-l10n = { path = "../l10n" }
+onyx-rust-local-ai = { path = "../local-ai" }
+onyx-rust-media = { path = "../media" }
+onyx-rust-misc-metrics = { path = "../misc-metrics" }
+onyx-rust-news = { path = "../news" }
+onyx-rust-p3a = { path = "../p3a" }
+onyx-rust-passwords-core = { path = "../passwords-core" }
+onyx-rust-permissions = { path = "../permissions" }
+onyx-rust-playlist = { path = "../playlist" }
+# profile_wave7 يستدعي privacy في كود إنتاج (GPC)؛ كانت
+# dev-dependency فقط فكان بناء lib وحده يفشل (wave7).
+onyx-rust-privacy = { path = "../privacy" }
+onyx-rust-psst = { path = "../psst" }
+onyx-rust-rewards = { path = "../rewards" }
+onyx-rust-search = { path = "../search" }
+onyx-rust-security = { path = "../security" }
+onyx-rust-serp-metrics = { path = "../serp-metrics" }
+onyx-rust-shields = { path = "../shields" }
+onyx-rust-speedreader = { path = "../speedreader" }
+onyx-rust-talk = { path = "../talk" }
+onyx-rust-tor = { path = "../tor" }
+onyx-rust-translate = { path = "../translate" }
+onyx-rust-ui = { path = "../ui" }
+onyx-rust-updater = { path = "../updater" }
+onyx-rust-wallet = { path = "../wallet" }
+onyx-rust-web-discovery = { path = "../web-discovery" }
+
+[dev-dependencies]
+onyx-rust-updater = { path = "../updater", features = ["test-support"] }
