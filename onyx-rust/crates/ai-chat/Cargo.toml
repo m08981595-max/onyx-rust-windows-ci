@@ -4,4 +4,4 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "مساعد الذكاء الاصطناعي Leo — تُرجم منطق core/common النقي (أعلام بناء/ثوابت/features/prefs/روابط) وبقية المكوّن وخدمة النماذج لم تُترجم بعد (عميل فقط؛ السيرفر ليس في السورس)"
+description = "مساعد ONYX RUST — تُرجم منطق core/common النقي (أعلام بناء/ثوابت/features/prefs/روابط/تخصيصات وذاكرة ومهارات/yt_util + موجة 13أ browser_types/browser_constants/browser_utils) وبقية المكوّن وخدمة النماذج لم تُترجم بعد (عميل فقط؛ السيرفر ليس في السورس)"

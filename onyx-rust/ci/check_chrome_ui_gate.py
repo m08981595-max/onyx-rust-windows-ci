@@ -86,7 +86,12 @@ def check_source(header: Path, host: Path | None, failures: list[str]) -> None:
         if not host.is_file():
             failures.append(f"source: host source missing: {host}")
         else:
+            # stage7 host was split into multiple translation units
+            # (stage7_*.cc/.h); scan the whole unit set beside --host.
             host_text = host.read_text(encoding="utf-8", errors="replace")
+            for sibling in sorted(host.parent.glob("stage7_*")):
+                if sibling != host and sibling.suffix in (".cc", ".h"):
+                    host_text += sibling.read_text(encoding="utf-8", errors="replace")
             if '#include "chrome_ui_html.h"' not in host_text:
                 failures.append(f'source: {host} does not #include "chrome_ui_html.h"')
             if "onyx::chrome_ui::kHtml" not in host_text:

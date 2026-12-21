@@ -4,4 +4,4 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Ads: ست وحدات core نقية مترجمة حرفيًا ومختبرة (ads_util/environment/ads_constants/pref_names/features/locale_util) — بقية المكوّن لم تُترجم بعد"
+description = "Ads: سبع وعشرون وحدة core نقية مترجمة حرفيًا ومختبرة (ads_util/environment/ads_constants/pref_names/features/locale_util/ad_info/ad_type/notification_ad_value_util/once_closure_task_queue/supported_subdivisions/confirmation_type/condition_matcher/exclusion_rule_util + موجة 11أ split_vector_util/calendar_util/http_status_code_util/subdivision_util/string_strip_util/time_constraint_util/account_util + موجة 13أ brave_ads_mojom_db/database_column_util/database_table_util/database_transaction_util/random_util/string_conversions_util) — بقية المكوّن لم تُترجم بعد"

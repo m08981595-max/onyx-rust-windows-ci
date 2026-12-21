@@ -236,13 +236,22 @@ pub struct EngineStats {
     /// قواعد إجرائية `:has-text` مقبولة.
     pub procedural_rules: usize,
     /// scriptlets مقبولة صيغةً بلا تنفيذ عندنا (المنفذ:
-    /// set-constant/noeval) — ظاهرة لا صامتة.
+    /// set-constant/noeval/json-prune) — ظاهرة لا صامتة.
     pub unsupported_scriptlet_rules: usize,
 }
 
 /// scriptlets تُنفّذ فعلًا في حقن Shields؛ غيرها يُعدّ
 /// في [`EngineStats::unsupported_scriptlet_rules`].
-pub const SUPPORTED_SCRIPTLETS: &[&str] = &["set-constant", "set", "noeval"];
+/// الأسماء واجهة قواعد ABP/uBO العامة؛ التنفيذ مكتوب
+/// عندنا (MPL-2.0) لا منسوخ من uBlock Origin (GPLv3) —
+/// القرار والأثر في `docs/ADBLOCK-SHIELDS-AR.md`.
+pub const SUPPORTED_SCRIPTLETS: &[&str] = &[
+    "set-constant",
+    "set",
+    "noeval",
+    "json-prune",
+    "json-prune-fetch-response",
+];
 
 #[derive(Debug, Default, Clone)]
 pub struct Engine {

@@ -1912,12 +1912,117 @@ name = "onyx-rust-ai-chat"
 version = "0.1.1"
 
 [[package]]
-name = "onyx-rust-app"
+name = "onyx-rust-browser"
 version = "0.1.1"
+dependencies = [
+ "hmac",
+ "onyx-rust-account",
+ "onyx-rust-ads",
+ "onyx-rust-ai-chat",
+ "onyx-rust-browser-profile",
+ "onyx-rust-browser-ui",
+ "onyx-rust-containers",
+ "onyx-rust-content-settings-core",
+ "onyx-rust-cosmetic-filters",
+ "onyx-rust-email-aliases",
+ "onyx-rust-extensions",
+ "onyx-rust-history-embeddings",
+ "onyx-rust-l10n",
+ "onyx-rust-local-ai",
+ "onyx-rust-media",
+ "onyx-rust-misc-metrics",
+ "onyx-rust-news",
+ "onyx-rust-p3a",
+ "onyx-rust-permissions",
+ "onyx-rust-playlist",
+ "onyx-rust-psst",
+ "onyx-rust-rewards",
+ "onyx-rust-search",
+ "onyx-rust-serp-metrics",
+ "onyx-rust-services",
+ "onyx-rust-settings",
+ "onyx-rust-shields",
+ "onyx-rust-speedreader",
+ "onyx-rust-sync",
+ "onyx-rust-talk",
+ "onyx-rust-tor",
+ "onyx-rust-translate",
+ "onyx-rust-ui",
+ "onyx-rust-updater",
+ "onyx-rust-wallet",
+ "onyx-rust-web-discovery",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "onyx-rust-browser-data"
 version = "0.1.1"
+
+[[package]]
+name = "onyx-rust-browser-profile"
+version = "0.1.1"
+dependencies = [
+ "onyx-rust-account",
+ "onyx-rust-ads",
+ "onyx-rust-ai-chat",
+ "onyx-rust-browser-data",
+ "onyx-rust-containers",
+ "onyx-rust-content-settings-core",
+ "onyx-rust-cosmetic-filters",
+ "onyx-rust-email-aliases",
+ "onyx-rust-extensions",
+ "onyx-rust-history-embeddings",
+ "onyx-rust-l10n",
+ "onyx-rust-local-ai",
+ "onyx-rust-media",
+ "onyx-rust-misc-metrics",
+ "onyx-rust-news",
+ "onyx-rust-p3a",
+ "onyx-rust-passwords-core",
+ "onyx-rust-permissions",
+ "onyx-rust-playlist",
+ "onyx-rust-privacy",
+ "onyx-rust-psst",
+ "onyx-rust-rewards",
+ "onyx-rust-search",
+ "onyx-rust-security",
+ "onyx-rust-serp-metrics",
+ "onyx-rust-shields",
+ "onyx-rust-speedreader",
+ "onyx-rust-talk",
+ "onyx-rust-tor",
+ "onyx-rust-translate",
+ "onyx-rust-ui",
+ "onyx-rust-updater",
+ "onyx-rust-wallet",
+ "onyx-rust-web-discovery",
+ "serde_json",
+]
+
+[[package]]
+name = "onyx-rust-browser-ui"
+version = "0.1.1"
+dependencies = [
+ "chacha20poly1305",
+ "hmac",
+ "onyx-rust-adblock",
+ "onyx-rust-browser-data",
+ "onyx-rust-extensions",
+ "onyx-rust-media",
+ "onyx-rust-passwords-core",
+ "onyx-rust-permissions",
+ "onyx-rust-privacy",
+ "onyx-rust-security",
+ "onyx-rust-shields",
+ "onyx-rust-updater",
+ "onyx-rust-wallet",
+ "onyx-rust-win-host",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "onyx-rust-containers"
@@ -1941,6 +2046,10 @@ version = "0.1.1"
 
 [[package]]
 name = "onyx-rust-history-embeddings"
+version = "0.1.1"
+
+[[package]]
+name = "onyx-rust-l10n"
 version = "0.1.1"
 
 [[package]]
@@ -1973,10 +2082,6 @@ dependencies = [
  "onyx-rust-shields",
  "onyx-rust-vpn",
 ]
-
-[[package]]
-name = "onyx-rust-passwords"
-version = "0.1.1"
 
 [[package]]
 name = "onyx-rust-passwords-core"
@@ -2049,7 +2154,10 @@ dependencies = [
  "onyx-rust-adblock",
  "onyx-rust-ads",
  "onyx-rust-ai-chat",
+ "onyx-rust-browser",
  "onyx-rust-browser-data",
+ "onyx-rust-browser-profile",
+ "onyx-rust-browser-ui",
  "onyx-rust-containers",
  "onyx-rust-content-settings-core",
  "onyx-rust-cosmetic-filters",
@@ -2082,6 +2190,7 @@ dependencies = [
  "onyx-rust-updater",
  "onyx-rust-wallet",
  "onyx-rust-web-discovery",
+ "onyx-rust-win-host",
  "rusqlite",
  "serde_json",
  "sha2",

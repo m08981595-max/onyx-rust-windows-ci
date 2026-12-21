@@ -1,0 +1,52 @@
+[package]
+name = "onyx-rust-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "طبقة browser/ في ONYX RUST على نمط Brave: صفحات داخلية وبوابات وخدمات بروفايل وربط مكوّنات، منفصلة عن shell (المضيف/FFI/النافذة)"
+
+[dependencies]
+onyx-rust-browser-ui = { path = "../browser-ui" }
+onyx-rust-browser-profile = { path = "../browser-profile" }
+onyx-rust-settings = { path = "../settings" }
+onyx-rust-shields = { path = "../shields" }
+onyx-rust-ui = { path = "../ui" }
+onyx-rust-account = { path = "../account" }
+onyx-rust-ads = { path = "../ads" }
+onyx-rust-ai-chat = { path = "../ai-chat" }
+onyx-rust-containers = { path = "../containers" }
+onyx-rust-content-settings-core = { path = "../content-settings-core" }
+onyx-rust-cosmetic-filters = { path = "../cosmetic-filters" }
+onyx-rust-email-aliases = { path = "../email-aliases" }
+onyx-rust-extensions = { path = "../extensions" }
+onyx-rust-history-embeddings = { path = "../history-embeddings" }
+onyx-rust-l10n = { path = "../l10n" }
+onyx-rust-local-ai = { path = "../local-ai" }
+onyx-rust-media = { path = "../media" }
+onyx-rust-misc-metrics = { path = "../misc-metrics" }
+onyx-rust-news = { path = "../news" }
+onyx-rust-p3a = { path = "../p3a" }
+onyx-rust-permissions = { path = "../permissions" }
+onyx-rust-playlist = { path = "../playlist" }
+onyx-rust-psst = { path = "../psst" }
+onyx-rust-rewards = { path = "../rewards" }
+onyx-rust-search = { path = "../search" }
+onyx-rust-serp-metrics = { path = "../serp-metrics" }
+onyx-rust-services = { path = "../services" }
+onyx-rust-speedreader = { path = "../speedreader" }
+onyx-rust-sync = { path = "../sync" }
+onyx-rust-talk = { path = "../talk" }
+onyx-rust-tor = { path = "../tor" }
+onyx-rust-translate = { path = "../translate" }
+onyx-rust-updater = { path = "../updater" }
+onyx-rust-wallet = { path = "../wallet" }
+onyx-rust-web-discovery = { path = "../web-discovery" }
+serde_json = "=1.0.157"
+sha2 = "=0.11.3"
+hmac = "=0.13.0"
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+
+[dev-dependencies]
+onyx-rust-browser-ui = { path = "../browser-ui", features = ["test-support"] }
+onyx-rust-updater = { path = "../updater", features = ["test-support"] }

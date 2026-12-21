@@ -19,10 +19,34 @@
 //!   `utils_unittest.cc` و`leo_workspace_util_unittest.cc`
 //!   وحالات الملفات نفسها. (`pref_names_unittest.cc` في الأصل
 //!   هيكل اختبار فارغ بلا أي حالة، فلا تغطية تُدّعى منه.)
+//! - `core/common/prefs.{h,cc}` → [`prefs`]: التخصيصات
+//!   والذاكرة والمهارات في مخزن prefs محلي نقي.
+//! - `core/common/yt_util.{h,cc}` → [`yt_util`]: اختيار مسار
+//!   ترجمة يوتيوب وتجميع نص التفريغ، بلا طلب شبكة.
+//! - `core/browser/model_validator.{h,cc}` (موجة 10 C) →
+//!   [`model_validator`]: تحقق نموذج المستخدم الخاص
+//!   (حجم سياق/نقطة نهاية HTTPS أو localhost أو IP خاص
+//!   بعلم صريح) باختبارات الأصل، بلا وجهة Brave.
+//! - `core/browser/tools/tool_input_properties.{h,cc}` و
+//!   `tool_utils.{h,cc}` (موجة 10 C) →
+//!   [`tool_input_properties`]: بناة مخطط مدخلات الأدوات
+//!   وكتل محتوى نص/صورة باختبارات الأصل.
+//! - `core/common/proto_conversion.{h,cc}` (موجة 11ب) →
+//!   [`proto_conversion`]: تحويل أحداث مصادر الويب/
+//!   البحث الداخلي/استعمال الأداة والمهارات بين شكل
+//!   الواجهة وشكل التخزين باختبارات الأصل.
+//! - موجة 13أ: `core/browser/types.h` وتعدادات
+//!   الـmojom المستعملة → [`browser_types`]، و
+//!   `core/browser/constants.{h,cc}` →
+//!   [`browser_constants`] (بلا روابط Brave)، وقلب
+//!   `core/browser/utils.{h,cc}` النقي →
+//!   [`browser_utils`] (بلا وجهة/مفتاح Brave).
+//! - موجة 14أ: `core/browser/skills_metrics` →
+//!   [`skills_metrics`] (قياسات مهارات محلية بلا إرسال).
 //!
 //! بقية المكوّن لم تُترجم بعد ولا يُدّعى غير ذلك: بقية
-//! `core/common` (`prefs` و`proto_conversion` و`yt_util`
-//! والـmojom)، و`core/browser` (الخدمة والنماذج والمحادثات
+//! `core/common` (`proto_conversion` والـmojom)،
+//! و`core/browser` (الخدمة والنماذج والمحادثات
 //! والأدوات والمزامنة)، و`content` و`renderer` وواجهة
 //! `resources` و`ios`. خدمة النماذج وسيرفراتها ليست في
 //! السورس أصلًا (SPEC-AR.md بند 6)؛ مقابلنا الخاص يقوم على
@@ -35,8 +59,17 @@
 
 #![forbid(unsafe_code)]
 
+pub mod browser_constants;
+pub mod browser_types;
+pub mod browser_utils;
 pub mod common;
+pub mod model_validator;
 pub mod pref_names;
+pub mod prefs;
+pub mod proto_conversion;
+pub mod skills_metrics;
+pub mod tool_input_properties;
+pub mod yt_util;
 
 pub use common::{
     conversation_url, conversation_uuid_from_path, default_build_flags,

@@ -20,10 +20,10 @@
 //! الأصل المنعكسة فقط.
 //!
 //! عيوب مطابقة صريحة في هذا الحد:
-//! - `base::Value` الكامل (null وint وdouble وlist وbinary
+//! - `base::Value` الكامل (null وdouble وlist وbinary
 //!   وغيرها) غير ممثل؛ [`Value`] فيه فقط الأنواع التي
 //!   تستعملها الوحدات المترجمة واختباراتها المنعكسة
-//!   (bool وstring وdict).
+//!   (bool وint وstring وdict).
 //! - `base::DictValue` في الأصل خريطة مرتبة بالمفتاح؛
 //!   [`DictValue`] هنا `BTreeMap` بنفس الترتيب المرئي
 //!   والمساواة، بلا ادعاء تطابق التمثيل الداخلي.
@@ -60,8 +60,15 @@ pub trait FeatureList {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Bool(bool),
+    Int(i32),
     String(String),
     Dict(DictValue),
+}
+
+impl From<i32> for Value {
+    fn from(value: i32) -> Self {
+        Value::Int(value)
+    }
 }
 
 impl From<bool> for Value {
@@ -121,6 +128,44 @@ impl DictValue {
     /// يقابل `FindDict(key)` بقدر ما تحتاجه الاختبارات.
     pub fn find_dict(&self, key: &str) -> Option<&DictValue> {
         match self.entries.get(key) {
+            Some(Value::Dict(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// يقابل `FindInt(key)`: `Some` إن وجد المفتاح وقيمته int.
+    pub fn find_int(&self, key: &str) -> Option<i32> {
+        match self.entries.get(key) {
+            Some(Value::Int(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// يقابل `Remove(key)`؛ يعيد هل كان موجودًا.
+    pub fn remove(&mut self, key: &str) -> bool {
+        self.entries.remove(key).is_some()
+    }
+
+    /// يقابل `EnsureDict(key)`: ينشئ قاموسًا فارغًا إن غاب
+    /// المفتاح أو لم يكن قاموسًا، ويعيد مرجعًا قابلًا للتعديل.
+    pub fn ensure_dict(&mut self, key: &str) -> &mut DictValue {
+        let entry = self
+            .entries
+            .entry(key.to_string())
+            .or_insert_with(|| Value::Dict(DictValue::new()));
+        if !matches!(entry, Value::Dict(_)) {
+            *entry = Value::Dict(DictValue::new());
+        }
+        match entry {
+            Value::Dict(dict) => dict,
+            _ => unreachable!("ensured above"),
+        }
+    }
+
+    /// يقابل `FindDict(key)` القابل للتعديل (كما في
+    /// `ScopedDictPrefUpdate(...)->FindDict(...)`).
+    pub fn find_dict_mut(&mut self, key: &str) -> Option<&mut DictValue> {
+        match self.entries.get_mut(key) {
             Some(Value::Dict(value)) => Some(value),
             _ => None,
         }

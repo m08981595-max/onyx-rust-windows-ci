@@ -34,9 +34,10 @@
 //! بنموذج يضبطه المستخدم (BYOM/محلي) كما في صفحة shell.
 //! اسم المساعد التجاري قرار عبد الله المعلّق في دراسة الخدمات؛
 //! العرض الحالي «مساعد ONYX RUST» من اسم المنتج نفسه لا اسم
-//! مخترع جديد. بقية `core/common`
-//! (`prefs.{h,cc}` و`proto_conversion` و`yt_util` والـmojom)
-//! وبقية `components/ai_chat/` لم تُترجم بعد.
+//! مخترع جديد. `prefs.{h,cc}` و`yt_util.{h,cc}` في
+//! [`crate::prefs`] و[`crate::yt_util`]؛ وبقية `core/common`
+//! (`proto_conversion` والـmojom) وبقية `components/ai_chat/`
+//! لم تُترجم بعد.
 //!
 //! ## حدود الربط (عيوب مطابقة صريحة، لا تمرير كأنها مطابقة)
 //! - `base::FeatureList`/`FeatureParam` (Chromium): القيم
