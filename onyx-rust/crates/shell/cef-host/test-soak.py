@@ -607,8 +607,8 @@ class HostRun:
             "pss_start_median_mb": round(statistics.median(head), 1),
             "pss_end_median_mb": round(statistics.median(tail), 1),
             "pss_max_mb": max(x[1] for x in s),
-            "pss_slope_mb_per_min": round(slope, 2),
-            "pss_slope_second_half_mb_per_min": round(half_slope, 2),
+            "pss_slope_post_warmup_mb_per_min": round(slope, 2),
+            "pss_slope_second_half_of_warmup_mb_per_min": round(half_slope, 2),
             "pss_mid_median_mb": round(statistics.median(
                 [x[1] for x in half[:max(1, len(half) // 3)]]), 1),
             "samples_raw": s,
@@ -845,15 +845,22 @@ def main():
             # load_end عينة أخيرة داخل load_samples أصلًا؛
             # إفشالها وحدها ازدواج لذروة لحظية (مقاس:
             # end=22.05 وover=0.23). تُسجل ولا تُفشل وحدها.
+            # SUSPMR-07: الذروة ونسبة التجاوز بوابتان لا
+            # تسجيل فقط؛ التجاوز >10% من العينات فوق
+            # 5× الأنوية أو ذروة فوق 10× الأنوية = تجويع
+            # يستلزم إعادة. load_end عينة داخل العينات
+            # أصلًا فتبقى مسجلة بلا ازدواج.
             load_class = ("load-starved-rerun-required"
                           if load_start > 5 * cores
-                          or load_over > 0.25
+                          or load_over > 0.10
+                          or load_max > 10 * cores
                           else "within-load-limit")
             check("main active tab pulse gap bounded",
                   tl_active[0] >= max(3, MAIN_SECONDS // 15)
                   and (tl_active[3] or 999) < 75
                   and load_start <= 5 * cores
-                  and load_over <= 0.25,
+                  and load_over <= 0.10
+                  and load_max <= 10 * cores,
                   "active=%s first_active_pulse_s=%s "
                   "loadavg_start=%s loadavg_end=%s cores=%d "
                   "load_per_core=%.2f load_class=%s"
@@ -921,47 +928,46 @@ def main():
                 return med, len(vals), procs
             win_a, n_a, procs_a = window_median(0.35, 0.50)
             win_b, n_b, procs_b = window_median(0.80, 0.95)
-            # S900CR-12: هضبة أقوى من قاع مقابل آخر:
-            # مدى وسيطات أرباع ما بعد الإحماء ونمو
-            # مبكر->متأخر، بنفس حد 120MB بلا تخفيف.
-            # نوافذ ما بعد الإحماء (35%+) فقط؛ ربع 15-35%
-            # يقيس صعود فتح التبويبات لا التسرب (مقاس:
-            # 574 مقابل ~700 لاحقًا فمدى 158 زائف).
-            quarters = [window_median(lo, hi)[0] for lo, hi in
-                        ((0.35, 0.50), (0.50, 0.65),
-                         (0.65, 0.80), (0.80, 0.95))]
-            quarters = [q for q in quarters if q is not None]
-            q_range = (max(quarters) - min(quarters)
-                       if len(quarters) == 4 else 9999)
-            early_late = (quarters[-1] - quarters[0]
-                          if len(quarters) == 4 else 9999)
-            win_growth = (win_b - win_a) if None not in (win_a, win_b) else 9999
-            raw["main_pss_windows"] = {"win_35_50_mb": win_a,
-                                       "win_80_95_mb": win_b,
-                                       "growth_mb": round(win_growth, 1),
-                                       "win_35_50_samples": n_a,
-                                       "win_80_95_samples": n_b,
-                                       "win_35_50_procs_median": procs_a,
-                                       "win_80_95_procs_median": procs_b,
-                                       "limit_mb": 120,
-                                       "quarter_medians_mb": quarters,
-                                       "quarter_range_mb":
-                                           round(q_range, 1),
-                                       "early_to_late_mb":
-                                           round(early_late, 1)}
-            # حد النمو 120MB نفسه سريعًا وكاملًا؛ نافذة
-            # بعينات <3 لا تصلح دليل هضبة فتفشل صراحة.
+            # S900CR-12 + S900DR-03 تسميات دقيقة: شرائح
+            # 15% من 35-95% ليست أرباع مدة، وفرق
+            # النافذتين 35-50 مقابل 80-95 رقم واحد لا
+            # فحصان (growth وearly-to-late مكرران حُذف
+            # تكرارهما). الميل بعد إحماء min(60ث, ربع
+            # المدة)، وميله الثاني نصف عينات ما بعد
+            # الإحماء لا نصف المدة حرفيًا. حد 120MB نفسه.
+            slices_15pct = [window_median(lo, hi)[0] for lo, hi in
+                            ((0.35, 0.50), (0.50, 0.65),
+                             (0.65, 0.80), (0.80, 0.95))]
+            slices_15pct = [q for q in slices_15pct if q is not None]
+            slice_range = (max(slices_15pct) - min(slices_15pct)
+                           if len(slices_15pct) == 4 else 9999)
+            win_diff = (win_b - win_a) if None not in (win_a, win_b) else 9999
+            raw["main_pss_windows"] = {
+                "win_35_50_mb": win_a,
+                "win_80_95_mb": win_b,
+                "win_80_95_minus_35_50_mb": round(win_diff, 1),
+                "win_35_50_samples": n_a,
+                "win_80_95_samples": n_b,
+                "win_35_50_procs_median": procs_a,
+                "win_80_95_procs_median": procs_b,
+                "limit_mb": 120,
+                "slice_15pct_medians_35_95_mb": slices_15pct,
+                "slice_15pct_range_mb": round(slice_range, 1)}
+            # حد 120MB نفسه سريعًا وكاملًا؛ نافذة بعينات
+            # <3 لا تصلح دليل هضبة فتفشل صراحة.
             check("main PSS plateau (no unbounded growth)",
-                  win_growth < 120 and n_a >= 3 and n_b >= 3
-                  and q_range < 120 and early_late < 120,
-                  "win35-50=%s(n=%d) win80-95=%s(n=%d) growth=%.1fMB "
-                  "slope_all=%s slope_2nd=%s max=%s" % (
-                      win_a, n_a, win_b, n_b, win_growth,
-                      summ.get("pss_slope_mb_per_min"),
-                      summ.get("pss_slope_second_half_mb_per_min"),
+                  win_diff < 120 and n_a >= 3 and n_b >= 3
+                  and slice_range < 120,
+                  "win35-50=%s(n=%d) win80-95=%s(n=%d) "
+                  "win_diff=%.1fMB slope_post_warmup=%s "
+                  "slope_2nd_half_of_warmup=%s max=%s" % (
+                      win_a, n_a, win_b, n_b, win_diff,
+                      summ.get("pss_slope_post_warmup_mb_per_min"),
+                      summ.get(
+                          "pss_slope_second_half_of_warmup_mb_per_min"),
                       summ.get("pss_max_mb")) +
-                  " quarters=%s q_range=%.1f early_late=%.1f"
-                  % (quarters, q_range, early_late))
+                  " slices15pct_35_95=%s slice_range=%.1f"
+                  % (slices_15pct, slice_range))
 
         if want("suspend"):
             # 2) دورات تعليق/استئناف متكررة (فتح كثير/تعليق/تنشيط)

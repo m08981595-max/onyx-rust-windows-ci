@@ -53,6 +53,20 @@ fi
   -DCEF_API_VERSION=CEF_API_VERSION_LAST -DUNICODE -D_UNICODE \
   -I"$CEF_WIN" -I"$HERE" -shared \
   "$HERE/stage7_host.cc" \
+  "$HERE/stage7_icon.cc" \
+  "$HERE/stage7_util.cc" \
+  "$HERE/stage7_pages.cc" \
+  "$HERE/stage7_popups.cc" \
+  "$HERE/stage7_fetch.cc" \
+  "$HERE/stage7_window.cc" \
+  "$HERE/stage7_tabs.cc" \
+  "$HERE/stage7_nav.cc" \
+  "$HERE/stage7_wallet.cc" \
+  "$HERE/stage7_chrome.cc" \
+  "$HERE/stage7_menus.cc" \
+  "$HERE/stage7_session.cc" \
+  "$HERE/stage7_client.cc" \
+  "$HERE/stage7_render.cc" \
   "$OBJ/libcef_dll_wrapper.a" \
   -L"$OBJ" -lcef \
   "$RUST_LIB" \

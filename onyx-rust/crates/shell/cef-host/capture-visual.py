@@ -146,7 +146,10 @@ def source_hashes(here):
     لا ملفين فقط."""
     out = {}
     shell = os.path.dirname(here)
-    for name in ("stage7_host.cc", "capture-visual.py"):
+    import glob as _glob
+    _names = sorted(os.path.basename(f) for f in _glob.glob(os.path.join(here, "stage7_*"))
+                    if f.endswith((".cc", ".h"))) + ["capture-visual.py"]
+    for name in _names:
         path = os.path.join(here, name)
         if os.path.exists(path):
             out["cef-host/" + name] = sha256_file(path)

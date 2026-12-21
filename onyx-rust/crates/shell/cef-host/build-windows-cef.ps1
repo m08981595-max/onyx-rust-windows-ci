@@ -103,7 +103,7 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $dll = Join-Path $OutputDir 'onyx-rust.dll'
 # CEF_API_VERSION_LAST matches the wrapper built with USE_SANDBOX=ON
 # and the bootstrap contract (see cef_variables.cmake).
-Invoke-Checked 'cl stage7_host.cc -> onyx-rust.dll' {
+Invoke-Checked 'cl stage7 units -> onyx-rust.dll' {
     # /utf-8: host source carries Arabic UTF-8 comments/strings;
     # MSVC's default codepage would mangle/reject them. /bigobj:
     # 18k-line host TU.
@@ -111,6 +111,20 @@ Invoke-Checked 'cl stage7_host.cc -> onyx-rust.dll' {
         /DCEF_API_VERSION=CEF_API_VERSION_LAST /DUNICODE /D_UNICODE `
         "/I$CefDir" "/I$hostDir" `
         (Join-Path $hostDir 'stage7_host.cc') `
+        (Join-Path $hostDir 'stage7_icon.cc') `
+        (Join-Path $hostDir 'stage7_util.cc') `
+        (Join-Path $hostDir 'stage7_pages.cc') `
+        (Join-Path $hostDir 'stage7_popups.cc') `
+        (Join-Path $hostDir 'stage7_fetch.cc') `
+        (Join-Path $hostDir 'stage7_window.cc') `
+        (Join-Path $hostDir 'stage7_tabs.cc') `
+        (Join-Path $hostDir 'stage7_nav.cc') `
+        (Join-Path $hostDir 'stage7_wallet.cc') `
+        (Join-Path $hostDir 'stage7_chrome.cc') `
+        (Join-Path $hostDir 'stage7_menus.cc') `
+        (Join-Path $hostDir 'stage7_session.cc') `
+        (Join-Path $hostDir 'stage7_client.cc') `
+        (Join-Path $hostDir 'stage7_render.cc') `
         $wrapper.FullName `
         (Join-Path $CefDir 'Release\libcef.lib') `
         $rustLib `

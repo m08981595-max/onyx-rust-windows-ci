@@ -11,7 +11,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 surfaces = open(os.path.join(HERE, "ui_surfaces.h")).read()
-host = open(os.path.join(HERE, "stage7_host.cc")).read()
+import glob as _glob
+host = "".join(open(f).read() for f in sorted(_glob.glob(os.path.join(HERE, "stage7_*")))
+               if f.endswith((".cc", ".h")))
 fails = []
 
 
@@ -50,7 +52,8 @@ check("no physical left/right in surfaces",
       "left:" not in surfaces and "right:" not in surfaces)
 
 # Shields: ثيم كامل قبل Show + ألوان صفوف حقيقية + ذهبي
-popup = host[host.index("class ShieldsPopup"):host.index("class GroupEditorPopup")]
+_pop = open(os.path.join(HERE, "stage7_popups.h")).read()
+popup = _pop[_pop.index("class ShieldsPopup"):_pop.index("class GroupEditorPopup")]
 check("shields ApplyOnyxTheme", "ApplyOnyxTheme(window);" in popup)
 check("theme before Show", popup.index("ApplyOnyxTheme(window);") < popup.index("window->Show();"))
 check("row color fg", "SetEnabledTextColors(fg)" in popup)

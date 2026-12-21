@@ -354,14 +354,18 @@ def main():
         decisions = owners + timeouts
         object_gets = len({g for g in GETS if g.startswith("/plain?o=")})
         appended = "objects30-appended" in BEACONS
-        if owners >= 20 and timeouts <= 10:
-            verdict = "owner-majority"
+        # SUSPMR-01: البوابة على الادعاء نفسه لا أضعف منه:
+        # بلا تعلّم مؤقّت كل object من الثلاثين يحسمه رد
+        # المالك، فowners=30 وtimeouts=0؛ أي نقص يُحمِّر
+        # ويُقرأ من التفصيل (كان >=20 و<=10).
+        if owners >= 30 and timeouts == 0:
+            verdict = "owner-all"
         elif timeouts > owners and decisions >= 20:
             verdict = "timeout-majority"
         else:
             verdict = "page-not-fully-loaded"
-        check("object owner decision majority (REGR-02)",
-              owners >= 20 and timeouts <= 10,
+        check("object owner decision all 30 (SUSPMR-01)",
+              owners >= 30 and timeouts == 0,
               "owners=%d timeouts=%d decisions=%d object_gets=%d "
               "appended=%s mains=%d verdict=%s loadavg=%s"
               % (owners, timeouts, decisions, object_gets,

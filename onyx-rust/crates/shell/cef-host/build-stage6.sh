@@ -21,6 +21,10 @@ export PATH="$HOME/.cargo/bin:$PATH"
 "$CXX" -std=c++20 -O2 -DNDEBUG \
   -I"$CEF_STD" -DWRAPPING_CEF_SHARED \
   "$HERE/stage6_host.cc" \
+  "$HERE/stage6_util.cc" \
+  "$HERE/stage6_window.cc" \
+  "$HERE/stage6_client.cc" \
+  "$HERE/stage6_render.cc" \
   "$CEF_WORK/libcef_dll_wrapper.a" \
   -L"$RUN_DIR" -lcef -Wl,-rpath,'$ORIGIN' \
   "$ROOT/target/release/libonyx_rust_shell.a" \

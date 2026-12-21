@@ -13,6 +13,10 @@
   وسيط 3 عيّنات متباعدة بعد الاستقرار.
 - استئناف تبويب معلَّق بالتفعيل وإعادة تحميله، وجلسة
   محفوظة بعلامات تعليق، وخروج نظيف بلا انهيار.
+- CORE-GAPS: لوحة التنزيلات تُفتح فعليًا (فعل اختبار
+  بنفس مسار زر التولبار) في كل جولة، وهوية chrome-aux
+  (AUX_RENDERER pid+start) تُطابق /proc وتُستبعد من
+  الثقيل بهويتها وحدها؛ مجهول يبقى محسوبًا ويُحمِّر.
 - حماية النموذج/الصوت من التعليق مثبتة في
   test-hardening.py/test-closure.py ولا تُعاد هنا.
 - SUSPENDMEM: عارض الكروم HTML يُميَّز بهوية موثوقة لا
@@ -72,7 +76,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def tree_memory(root_pid, chrome_ids=(), tab_ids=None,
-                suspended_browsers=()):
+                suspended_browsers=(), aux_ids=()):
     tab_ids = tab_ids or {}
     children = {}
     for name in os.listdir("/proc"):
@@ -136,7 +140,9 @@ def tree_memory(root_pid, chrome_ids=(), tab_ids=None,
         ident = (pid, starts[pid])
         tab_browsers = sorted(b for b, ids in tab_ids.items()
                               if ident in ids)
-        if ident in set(chrome_ids):
+        if ident in set(aux_ids):
+            kind = "chrome-aux-renderer"
+        elif ident in set(chrome_ids):
             kind = "chrome-renderer"
         elif tab_browsers:
             kind = "tab-renderer"
@@ -145,6 +151,7 @@ def tree_memory(root_pid, chrome_ids=(), tab_ids=None,
     procs.sort(reverse=True)
     sizes = [p for p, _, _, _, _ in procs]
     chrome_set = set(chrome_ids)
+    aux_set = set(aux_ids)
     present = {(pid, st) for _, pid, _, st, _ in procs}
     heavy = [(p, pid, k, st, tb) for p, pid, k, st, tb in procs
              if p >= MB * 0.8]
@@ -168,6 +175,7 @@ def tree_memory(root_pid, chrome_ids=(), tab_ids=None,
                 1 for p, pid, k, st, _ in procs
                 if p >= MB * 0.8
                 and (pid, st) not in chrome_set
+                and (pid, st) not in aux_set
                 and k not in ("browser", "utility", "gpu-process",
                               "zygote")),
             "heavy_all_processes": sum(
@@ -178,6 +186,15 @@ def tree_memory(root_pid, chrome_ids=(), tab_ids=None,
             "chrome_pss_mb": round(sum(
                 p for p, pid, _, st, _ in procs
                 if (pid, st) in chrome_set), 1),
+            "aux_processes": sum(
+                1 for _, pid, _, st, _ in procs
+                if (pid, st) in aux_set),
+            "aux_pss_mb": round(sum(
+                p for p, pid, _, st, _ in procs
+                if (pid, st) in aux_set), 1),
+            "aux_heavy": sum(
+                1 for p, pid, k, st, _ in heavy
+                if (pid, st) in aux_set),
             "chrome_heavy": sum(
                 1 for p, pid, _, st, _ in heavy
                 if (pid, st) in chrome_set),
@@ -185,7 +202,8 @@ def tree_memory(root_pid, chrome_ids=(), tab_ids=None,
                 b for _, _, _, _, tb in heavy for b in tb}),
             "heavy_unknown_processes": sum(
                 1 for p, pid, k, st, tb in heavy
-                if (pid, st) not in chrome_set and not tb
+                if (pid, st) not in chrome_set
+                and (pid, st) not in aux_set and not tb
                 and k not in ("browser", "utility", "gpu-process",
                               "zygote")),
             "suspended_identities_present": sum(
@@ -208,6 +226,11 @@ def run_once(display, port, suspend, tag):
     # تفعيل متأخر لتبويب معلَّق (استئناف) في جولة التعليق
     # فقط؛ توقيت سخي لأن الحمل المشترك يبطئ التحميل.
     activate = ["--activate-after=100:1"] if suspend else []
+    # CORE-GAPS: فتح لوحة التنزيلات دوريًا (تُغلق ذاتيًا
+    # بعد ~6ث) حتى تقع العيّنات وهي مفتوحة فعلًا؛ الفعل
+    # لا يفتح إن كانت مفتوحة فلا تبديل إغلاق.
+    panel = ["--actions-after=%d|downloads-panel|" % t
+             for t in range(14, 110, 8)]
     hold = 125 if suspend else 75
     proc = subprocess.Popen(
         [BIN, "--width=1280", "--height=800",
@@ -216,7 +239,7 @@ def run_once(display, port, suspend, tag):
          "--tabs=%d" % TABS,
          "--url-template=http://127.0.0.{i1}:%d/heavy?i={i}" % port,
          "--suspend-idle-seconds=%d" % (3 if suspend else 99999)]
-        + activate,
+        + activate + panel,
         cwd=RUN, env=env, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True)
     t0 = time.time()
@@ -245,6 +268,7 @@ def run_once(display, port, suspend, tag):
     def identities():
         # SUSPENDMEM: هويات من سجل المضيف وحده حتى الآن.
         chrome, tabs, chrome_browser = set(), {}, None
+        aux = set()  # SUSPMR-04: لوحة تنزيلات بهوية مثبتة
         suspended_browsers, active_browser = [], None
         for _, l in list(lines):
             m = re.search(r"CHROME_UI embedded=.* browser=(\d+)", l)
@@ -258,6 +282,10 @@ def run_once(display, port, suspend, tag):
                     chrome_browser = int(m.group(3))
                 elif chrome_browser != int(m.group(3)):
                     chrome.add((-1, -1))  # تعارض: يُفشل فحص الوحدة
+            m = re.search(r"AUX_RENDERER pid=(\d+) start=(-?\d+)"
+                          r" browser=(\d+)", l)
+            if m:
+                aux.add((int(m.group(1)), int(m.group(2))))
             m = re.search(r"TAB_RENDERER pid=(\d+) start=(-?\d+)"
                           r" browser=(\d+)", l)
             if m:
@@ -270,12 +298,12 @@ def run_once(display, port, suspend, tag):
             if m:
                 active_browser = int(m.group(1))
         return chrome, tabs, chrome_browser, suspended_browsers, \
-            active_browser
+            active_browser, aux
 
     expect_suspended = TABS - 1 if suspend else 0
     deadline = time.time() + 150
     while time.time() < deadline:
-        chrome_ids, tab_ids, _, _, _ = identities()
+        chrome_ids, tab_ids, _, _, _, _ = identities()
         if (count("LOAD_END") >= TABS
                 and count_re(r"TAB_SUSPENDED(?:_UNMEASURED)? index=") >= expect_suspended
                 and (not suspend
@@ -287,15 +315,29 @@ def run_once(display, port, suspend, tag):
             break
         time.sleep(0.5)
     ready_s = round(time.time() - t0, 2)
-    # استقرار: 3 عيّنات كل 3 ثوانٍ، الوسيط هو المعتمد.
+    # CORE-GAPS: انتظر هوية aux حية (لوحة مفتوحة فعلًا)
+    # قبل العيّنات، بمهلة صريحة؛ غيابها يُحمِّر الفحص.
+    # لا تكفي هوية aux تاريخية: قد تكون اللوحة أُغلقت
+    # وعملية العرض انتهت قبل العيّنات. انتظر هوية جديدة
+    # بعد الجاهزية، ثم عيّن فورًا داخل عمر اللوحة (~6ث)؛
+    # غياب هوية جديدة خلال المهلة يُحمِّر الفحص كما هو.
+    aux_baseline = set(identities()[5])
+    aux_deadline = time.time() + 40
+    while time.time() < aux_deadline and proc.poll() is None:
+        if identities()[5] - aux_baseline:
+            break
+        time.sleep(0.2)
+    aux_ready_s = round(time.time() - t0, 2)
+    # استقرار: 3 عيّنات متقاربة بعد فتح جديد مباشرة،
+    # والوسيط هو المعتمد؛ لا تخفيف لشرط حضور aux في كل عيّنة.
     samples = []
-    for _ in range(3):
-        time.sleep(3)
+    for sample_index in range(3):
+        time.sleep(0.3 if sample_index == 0 else 0.8)
         if proc.poll() is not None:
             break
-        chrome_ids, tab_ids, _, susp_b, _ = identities()
+        chrome_ids, tab_ids, _, susp_b, _, aux_ids = identities()
         samples.append(tree_memory(proc.pid, chrome_ids, tab_ids,
-                                   susp_b))
+                                   susp_b, aux_ids))
     # انتظار الاستئناف والخروج النظيف في جولة التعليق.
     exit_deadline = time.time() + hold + 60
     while proc.poll() is None and time.time() < exit_deadline:
@@ -340,13 +382,19 @@ def run_once(display, port, suspend, tag):
             and len(l.split("\t")) >= 4
             and l.split("\t")[3] == "1"),
         "loadavg1": round(os.getloadavg()[0], 2),
+        "aux_ready_s": aux_ready_s,
+        "download_panel_open": count("DOWNLOAD_PANEL open"),
         "samples": samples,
         "chrome_renderer_reports": count_re(r"CHROME_RENDERER pid="),
         "chrome_renderer_rejected": count("CHROME_RENDERER_REJECTED"),
         "renderer_identity_rejected": count(
             "RENDERER_IDENTITY_REJECTED"),
+        "rejected_lines": [l for l in out.splitlines()
+                           if "REJECTED" in l][:10],
     }
-    chrome_ids, tab_ids, chrome_browser, susp_b, active_b = identities()
+    chrome_ids, tab_ids, chrome_browser, susp_b, active_b, \
+        aux_ids = identities()
+    result["aux_identities"] = sorted(map(list, aux_ids))
     result["chrome_identities"] = sorted(map(list, chrome_ids))
     result["chrome_browser"] = chrome_browser
     result["tab_identities"] = {
@@ -462,6 +510,24 @@ def main():
               str([(x["chrome_identities"], x["chrome_browser"],
                     [s["chrome_pss_mb"] for s in x["samples"]],
                     [s["chrome_heavy"] for s in x["samples"]])
+                   for x in runs]))
+        def aux_ok(x):
+            aux = {tuple(i) for i in x["aux_identities"]}
+            chrome = {tuple(i) for i in x["chrome_identities"]}
+            tabs = {tuple(i) for ids in x["tab_identities"].values()
+                    for i in ids}
+            return (len(aux) >= x["download_panel_open"] >= 1
+                    and not (aux & chrome)
+                    and not (aux & tabs)
+                    and x["chrome_renderer_rejected"] == 0
+                    and x["renderer_identity_rejected"] == 0
+                    and all(s["aux_processes"] >= 1
+                            for s in x["samples"]))
+        check("chrome-aux downloads panel identity live every run",
+              all(aux_ok(x) for x in runs),
+              str([(x["aux_identities"], x["download_panel_open"],
+                    [s["aux_pss_mb"] for s in x["samples"]],
+                    [s["aux_processes"] for s in x["samples"]])
                    for x in runs]))
         check("suspended tab renderer identities absent",
               all(s["suspended_identities_present"] == 0

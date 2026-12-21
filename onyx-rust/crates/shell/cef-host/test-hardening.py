@@ -212,26 +212,16 @@ def main():
                 check("favicon stored bytes are png",
                       f.read(8) == b"\x89PNG\r\n\x1a\n")
         shot = os.path.join(SHOTS, "01-favicon-pill-ar.png")
-        # VIS2R-01/04: النشط ممتلئ فعلًا بلون التولبار
-        # الدقيق #463a20 (TAB_ACTIVE_BG) مميزًا عن شريط
-        # غير النشط #261f0c، بجناحين وقوس علوي مرسوم
-        # (عرض الصف العلوي أضيق من الأوسط بـ>=10)، لا
-        # عدّاد تسامح يعدّ لون ثيم كل التبويبات ولا
-        # حافة صفراء/‏kChromeHover متقادمة. مقاس على
-        # بناء TEAM21-23: ملء ~5010 بكسل y5-35، صندوق
-        # عرض 184، قمة 162 مقابل وسط 184.
-        # هوية الكروم الحالية: تبويب نشط بتدرج داكن
-        # (#24211c..#1a1816) وحد ذهبي، بمقياس كروم
-        # متجاوب 0.72 عند 1280 — لا ملء ذهبي #b3965d
-        # القديم. السطح يُقاس بأطول مقطع متصل في صف
-        # أسفل العنوان (y=55) حيث سطح النشط أفتح من
-        # الشريط، وعدد بكسلاته داخل صندوقه، وقوسه
-        # العلوي أضيق من وسطه، وبلا لوح ثيم.
+        # توأم Brave (قاعدة 2026-12-20): شريط #dee1e6
+        # ارتفاع 40، نشط أبيض #fff ارتفاع 36 بزوايا
+        # علوية 8، عرض DIP ‏240. القياس بكسل دقيق:
+        # أطول مقطع أبيض في صف أوسط (y=30) وقمته (y=6)
+        # أضيق بالزوايا، وملء أبيض داخل صندوقه، وبلا
+        # لوح ثيم داكن قديم في الشريط.
         from PIL import Image as _Im
         _im = _Im.open(shot).convert("RGB")
         def _active(c):
-            return (c[0] >= 26 and c[1] >= 23 and c[2] >= 19
-                    and c[0] - c[2] <= 10 and c[0] >= c[1] >= c[2])
+            return c == (255, 255, 255)
         def _longest(y):
             best, start = (0, 0), None
             for x in range(_im.width + 1):
@@ -243,39 +233,41 @@ def main():
                         best = (x - start, start)
                     start = None
             return best
-        mid_w, active_x0 = _longest(55)
+        mid_w, active_x0 = _longest(30)
         fill_count = sum(
-            1 for y in range(20, 65)
+            1 for y in range(4, 40)
             for x in range(active_x0, active_x0 + mid_w)
             if _active(_im.getpixel((x, y))))
         top_w = sum(1 for x in range(active_x0, active_x0 + mid_w)
-                    if _active(_im.getpixel((x, 14))))
+                    if _active(_im.getpixel((x, 4))))
         theme_plate = count_pixels(
             shot, lambda r, g, b: (r, g, b) == (0x34, 0x2A, 0x16),
-            y_min=13, y_max=66)
+            y_min=0, y_max=40)
+        strip_bg = count_pixels(
+            shot, lambda r, g, b: (r, g, b) == (0xDE, 0xE1, 0xE6),
+            y_min=0, y_max=40)
         dark = count_pixels(shot, lambda r, g, b: r < 60 and g < 60 and b < 60,
-                            y_max=66)
-        red_box = exact_color_bbox(shot, (255, 0, 0), y_max=72)
-        check("active tab dark gradient surface with "
-              "drawn top arc, no theme plate",
-              fill_count > 3000 and mid_w >= 160
-              and top_w <= mid_w - 8 and theme_plate == 0,
-              "fill_count=%d x0=%d top_w=%d mid_w=%d theme_plate=%d"
-              % (fill_count, active_x0, top_w, mid_w, theme_plate))
-        # أزرار CEF النصية بيضاء قسرًا؛ التباين المقاس هو
-        # نص/أيقونات داكنة كثيرة عليها لا باهتة (CLOSE-02).
+                            y_max=40)
+        red_box = exact_color_bbox(shot, (255, 0, 0), y_max=40)
+        check("active tab white Brave surface on dee1e6 strip, "
+              "rounded top, no theme plate",
+              fill_count > 6000 and mid_w >= 200
+              and mid_w - 40 <= top_w <= mid_w - 8
+              and theme_plate == 0 and strip_bg > 20000,
+              "fill_count=%d x0=%d top_w=%d mid_w=%d theme_plate=%d "
+              "strip_bg=%d"
+              % (fill_count, active_x0, top_w, mid_w, theme_plate,
+                 strip_bg))
         check("single tab width capped (not stretched across strip)",
-              160 <= mid_w <= 260,
+              200 <= mid_w <= 260,
               "active_width=%d" % mid_w)
-        check("tab strip dark text contrast (CLOSE-02)", dark > 800,
+        check("tab strip dark text contrast (CLOSE-02)", dark > 200,
               "dark=%d" % dark)
-        # VIS2R-02: صندوق favicon ‏16×16 بنسبة 1:1 لا
-        # شريط 8×16؛ بمقياس كروم 0.72 صف سفلي واحد
-        # يندمج فالمقاس الفعلي 16×15 بعدد 240 دقيقًا.
+        # favicon ‏16×16 DIP بنسبة 1:1 بمقياس 1.
         check("favicon red 16x16 box in strip",
-              red_box[0] >= 230
+              red_box[0] >= 240
               and red_box[2] - red_box[1] + 1 == 16
-              and 15 <= red_box[4] - red_box[3] + 1 <= 16,
+              and red_box[4] - red_box[3] + 1 == 16,
               "red_box=%s" % (red_box[:5],))
 
         # 2) إعادة تشغيل: من المخزن بلا جلب شبكي جديد.
@@ -292,11 +284,11 @@ def main():
         check("favicon ico extracted and set", "FAVICON_SET" in out)
         blue_box = exact_color_bbox(
             os.path.join(SHOTS, "02-favicon-ico-ar.png"),
-            (0, 0, 255), y_max=72)
+            (0, 0, 255), y_max=40)
         check("favicon blue 16x16 box in strip",
-              blue_box[0] >= 230
+              blue_box[0] >= 240
               and blue_box[2] - blue_box[1] + 1 == 16
-              and 15 <= blue_box[4] - blue_box[3] + 1 <= 16,
+              and blue_box[4] - blue_box[3] + 1 == 16,
               "blue_box=%s" % (blue_box[:5],))
 
         # 4) خاصة: favicon لا يكتب في بروفايل العادية.

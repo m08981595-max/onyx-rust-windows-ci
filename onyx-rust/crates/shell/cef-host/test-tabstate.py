@@ -13,6 +13,14 @@
    رابط خاص في بروفايل العادية، ومجلدات خاصة تُمحى.
 4. حدود: جلسة v2 مصنوعة بسجل >50 وانتهاء 30 يومًا
    وv1 قديمة؛ القصّ/الانتهاء معلنان والتبويب يفتح.
+5. CORE-GAPS TABR-06: جلسة بسجل فيه POST ورابط مكرر؛
+   رجوع/تقدم مضيف يتخطى POST بسجل صريح ويرجع لأقرب
+   مكرر بتمريره، لا GET صامت لهدف POST.
+6. CORE-GAPS TABR-08: تنقّل حي 55 صفحة؛ مرآة السجل
+   تُقصّ ل50 بلا تجاوز slice_len ورجوع بعدها صحيح.
+7. CORE-GAPS TABR-09: إغلاق مدير نوافذ حقيقي
+   (WM_DELETE_WINDOW عبر X11) يحفظ الجلسة ويخرج نظيفًا
+   قبل مهلة hold، لا تجاوز لحفظ الجلسة.
 
 لا محتوى نماذج ولا أسرار في الحالة المحفوظة، ولا
 ادعاء توأم/أسرع. البيئة: ONYX_BIN أو ONYX_STAGE7_BIN.
@@ -88,6 +96,85 @@ def fresh_profile(tag):
     with open(os.path.join(profile, "profile.txt"), "w") as f:
         f.write("version=1\nlanguage=en\n")
     return profile
+
+
+def wm_delete(display):
+    """إرسال WM_DELETE_WINDOW لنافذة التطبيق عبر X11.
+
+    يجد أكبر نافذة في شجرة الجذر ويرسل ClientMessage
+    WM_PROTOCOLS/WM_DELETE_WINDOW كما مدير نوافذ حقيقي.
+    يعيد True إن أُرسل.
+    """
+    import ctypes
+    x11 = ctypes.CDLL("libX11.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    dpy = x11.XOpenDisplay(display.encode())
+    if not dpy:
+        return False
+    dpy = ctypes.c_void_p(dpy)
+    root = x11.XDefaultRootWindow(dpy)
+
+    def children(win):
+        r, parent = ctypes.c_ulong(), ctypes.c_ulong()
+        kids, n = ctypes.POINTER(ctypes.c_ulong)(), ctypes.c_uint()
+        if not x11.XQueryTree(dpy, ctypes.c_ulong(win), ctypes.byref(r),
+                              ctypes.byref(parent), ctypes.byref(kids),
+                              ctypes.byref(n)):
+            return []
+        out = [kids[i] for i in range(n.value)]
+        if kids:
+            x11.XFree(kids)
+        return out
+
+    def geometry(win):
+        r = ctypes.c_ulong()
+        x, y = ctypes.c_int(), ctypes.c_int()
+        w, h, bw, depth = (ctypes.c_uint(), ctypes.c_uint(),
+                           ctypes.c_uint(), ctypes.c_uint())
+        if not x11.XGetGeometry(dpy, ctypes.c_ulong(win), ctypes.byref(r),
+                                ctypes.byref(x), ctypes.byref(y),
+                                ctypes.byref(w), ctypes.byref(h),
+                                ctypes.byref(bw), ctypes.byref(depth)):
+            return (0, 0)
+        return (w.value, h.value)
+
+    # نافذة التطبيق 1279x799 فعليًا في Xvfb (مقاس) لا
+    # 1280x800 حرفيًا؛ أكبر نافذة هي الهدف.
+    target, best = None, 0
+    stack = children(root)
+    seen = 0
+    while stack and seen < 200:
+        win = stack.pop()
+        seen += 1
+        w, h = geometry(win)
+        if w * h > best and w >= 1000 and h >= 600:
+            target, best = win, w * h
+        stack.extend(children(win))
+    if target is None:
+        return False
+    wm_protocols = x11.XInternAtom(dpy, b"WM_PROTOCOLS", False)
+    wm_delete_atom = x11.XInternAtom(dpy, b"WM_DELETE_WINDOW", False)
+
+    class XClientMessage(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong),
+                    ("send_event", ctypes.c_int),
+                    ("display", ctypes.c_void_p),
+                    ("window", ctypes.c_ulong),
+                    ("message_type", ctypes.c_ulong),
+                    ("format", ctypes.c_int),
+                    ("data", ctypes.c_long * 5)]
+
+    ev = XClientMessage()
+    ev.type = 33  # ClientMessage
+    ev.window = target
+    ev.message_type = wm_protocols
+    ev.format = 32
+    ev.data[0] = wm_delete_atom
+    ev.data[1] = 0  # CurrentTime
+    x11.XSendEvent(dpy, ctypes.c_ulong(target), False, 0,
+                   ctypes.byref(ev))
+    x11.XFlush(dpy)
+    return True
 
 
 def main():
@@ -328,6 +415,112 @@ def main():
               "TABSTATE_SESSION_TRIMMED" in out_g and m
               and int(m.group(1)) < 50 and code_g == 0,
               "entries=%s" % (m.group(1) if m else None))
+        # 7) CORE-GAPS TABR-06: POST في السجل + رابط مكرر.
+        # سجل: dup(100) -> postpage(POST) -> mid(300) ->
+        # dup(900) الحالي. رجوع: mid، رجوع: يتخطى POST إلى
+        # dup بتمرير 100 (لا 900)، تقدم: يتخطى POST إلى
+        # mid، تقدم: dup بتمرير 900 (الأقرب للحالي).
+        profile9 = fresh_profile("tabr06")
+        lines = ["onyx-session-v2\tclean=1\tactive=0",
+                 "%s/dup\tdup\t0\t0\t0\t\t0\t-1" % base,
+                 "nav\t0\t3\t%d" % now,
+                 "nave\t0\t%s/dup\tdup\t0\t100\t0" % base,
+                 "nave\t0\t%s/postpage\tpostpage\t0\t0\t1" % base,
+                 "nave\t0\t%s/mid\tmid\t0\t300\t0" % base,
+                 "nave\t0\t%s/dup\tdup\t0\t900\t0" % base]
+        with open(os.path.join(profile9, "session.txt"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+        code_9, out_9 = run_host(
+            display, profile9,
+            ["--actions-after=10|extract-scroll|",
+             "--actions-after=14|back|",
+             "--actions-after=22|extract-scroll|",
+             "--actions-after=26|back|",
+             "--actions-after=34|extract-scroll|",
+             "--actions-after=38|forward|",
+             "--actions-after=46|extract-scroll|",
+             "--actions-after=50|forward|",
+             "--actions-after=58|extract-scroll|"],
+            hold=66)
+        states_9 = scroll_states(out_9)
+        print("tabr06 states:", states_9, flush=True)
+        seq9 = [("/dup", 900), ("/mid", 300), ("/dup", 100),
+                ("/mid", 300), ("/dup", 900)]
+        check("tabr06: host back/forward skips POST, nearest dup",
+              len(states_9) >= 5
+              and all(states_9[i][1] == seq9[i][0]
+                      and abs(states_9[i][0] - seq9[i][1]) <= 60
+                      for i in range(5))
+              and "TABSTATE_HOST_BACK_SKIPPED_POST" in out_9
+              and "TABSTATE_HOST_FORWARD_SKIPPED_POST" in out_9
+              and code_9 == 0 and "EXIT clean" in out_9,
+              str(states_9))
+
+        # 8) CORE-GAPS TABR-08: قصّ حي عند 50 أثناء تنقّل
+        # فعلي (لا جلسة مصنوعة): 55 تنقّلًا كل ثانيتين.
+        profile10 = fresh_profile("tabr08")
+        actions10 = ["--actions-after=%d|navigate|%s/p%d"
+                     % (6 + 2 * k, base, k) for k in range(1, 55)]
+        actions10 += ["--actions-after=122|back|",
+                      "--actions-after=130|extract-scroll|"]
+        code_10, out_10 = run_host(
+            display, profile10,
+            ["--no-restore", "--tabs=1", "--url=" + base + "/p0"]
+            + actions10, hold=138)
+        captured = [int(m.group(1)) for m in re.finditer(
+            r"TABSTATE_CAPTURED tab=0 entries=(\d+)", out_10)]
+        states_10 = scroll_states(out_10)
+        sess10 = ""
+        try:
+            with open(os.path.join(profile10, "session.txt")) as f:
+                sess10 = f.read()
+        except Exception:
+            pass
+        print("tabr08 captured max:", max(captured or [0]),
+              "states:", states_10, flush=True)
+        check("tabr08: live nav mirror capped at 50, back ok",
+              captured and max(captured) == 50
+              and sess10.count("\nnave\t") == 50
+              and "/p54" in sess10 and "/p0" not in sess10
+              and states_10 and states_10[-1][1] == "/p53"
+              and code_10 == 0 and "EXIT clean" in out_10,
+              "max=%s nave=%d states=%s"
+              % (max(captured or [0]), sess10.count("\nnave\t"),
+                 states_10))
+
+        # 9) CORE-GAPS TABR-09: WM_DELETE حقيقي عبر X11.
+        profile11 = fresh_profile("tabr09")
+        env11 = dict(os.environ, ONYX_ALLOW_NO_SANDBOX="1",
+                     DISPLAY=display)
+        proc11 = subprocess.Popen(
+            [BIN, "--width=1280", "--height=800",
+             "--profile-dir=" + profile11, "--lang=en",
+             "--hold-seconds=180", "--no-restore", "--tabs=1",
+             "--url=" + base + "/wmpage"],
+            cwd=RUN, env=env11, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True)
+        time.sleep(14)
+        sent11 = wm_delete(display)
+        try:
+            out_11, _ = proc11.communicate(timeout=45)
+            exited_early = True
+        except subprocess.TimeoutExpired:
+            proc11.kill()
+            out_11, _ = proc11.communicate()
+            exited_early = False
+        sess11 = ""
+        try:
+            with open(os.path.join(profile11, "session.txt")) as f:
+                sess11 = f.read()
+        except Exception:
+            pass
+        check("tabr09: WM close saves session, clean early exit",
+              sent11 and exited_early and proc11.returncode == 0
+              and "WINDOW_CLOSE_VIA_WM" in out_11
+              and "EXIT clean" in out_11 and "/wmpage" in sess11,
+              "sent=%s early=%s rc=%s sess=%s"
+              % (sent11, exited_early, proc11.returncode,
+                 sess11[:160]))
     finally:
         xvfb.terminate()
         server.shutdown()

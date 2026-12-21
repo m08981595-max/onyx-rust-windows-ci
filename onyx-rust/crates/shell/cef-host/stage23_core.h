@@ -191,9 +191,9 @@ struct Profile {
   bool bookmarks_bar_always = false;  // شريط إشارات دائم لا NTP فقط
   bool vertical_tabs = false;
   bool vertical_collapsed = false;    // عمودية أيقونات فقط
-  bool sidebar_on = false;
+  bool sidebar_on = true;  // WAVE11-UI: Brave افتراضيًا On
   bool ask_download_path = false;     // سؤال مكان الحفظ كل تنزيل
-  bool show_shortcuts = true;         // بلاطات NTP
+  bool show_shortcuts = false;        // WAVE11-UI: Brave طازج بلا بلاطات؛ تُفعَّل من المظهر
   int suspend_idle_minutes = 0;       // 0 = افتراضي وضع الذاكرة
   std::string startup = "ntp";
   std::string download_dir;
