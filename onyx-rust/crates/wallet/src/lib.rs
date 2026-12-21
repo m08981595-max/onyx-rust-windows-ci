@@ -73,10 +73,10 @@
 
 pub mod bech32;
 pub mod bitcoin_utils;
-pub mod cardano_address;
 pub mod brave_wallet_constants;
 pub mod brave_wallet_types;
 pub mod btc_like_serializer_stream;
+pub mod cardano_address;
 pub mod encoding_utils;
 pub mod eth_abi_utils;
 pub mod eth_address;
