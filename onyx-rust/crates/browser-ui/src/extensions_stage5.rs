@@ -488,95 +488,6 @@ impl ExtensionRegistry {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MANIFEST: &str = r#"{
-        "manifest_version": 3,
-        "name": "Onyx Test Blocker",
-        "version": "1.2",
-        "description": "test",
-        "permissions": ["storage", "tabs"],
-        "host_permissions": ["*://*/*"],
-        "background": {"service_worker": "bg.js"},
-        "action": {"default_popup": "pop.html"},
-        "content_scripts": [{
-            "matches": ["*://*.example.com/*"],
-            "js": ["content.js"],
-            "run_at": "document_start"
-        }]
-    }"#;
-
-    #[test]
-    fn parse_and_registry_and_injection_selection() {
-        let ext = parse_manifest(MANIFEST, "/tmp/ext1").unwrap();
-        assert_eq!(ext.id.len(), 32);
-        assert!(ext.id.chars().all(|c| ('a'..='p').contains(&c)));
-        assert!(ext.has_background && ext.has_popup);
-        assert_eq!(sensitive_permissions(&ext), vec!["tabs", "all_sites"]);
-        let mut reg = ExtensionRegistry::default();
-        assert_eq!(reg.install(ext.clone()), Ok(()));
-        assert_eq!(
-            reg.scripts_for_url("https://www.example.com/page"),
-            vec![("/tmp/ext1".to_string(), "content.js".to_string())]
-        );
-        assert!(reg.scripts_for_url("https://other.org/").is_empty());
-        assert!(reg.set_enabled(&ext.id, false));
-        assert!(reg.scripts_for_url("https://www.example.com/").is_empty());
-        let round = ExtensionRegistry::parse_paths(&reg.serialize());
-        assert_eq!(round, vec![("/tmp/ext1".to_string(), false)]);
-        assert!(reg.remove(&ext.id));
-    }
-
-    #[test]
-    fn manifest_validation_and_mv2_hosts() {
-        assert_eq!(
-            parse_manifest(r#"{"manifest_version":1,"name":"x"}"#, "/p"),
-            Err(ExtensionError::UnsupportedManifestVersion(1))
-        );
-        let mv2 = parse_manifest(
-            r#"{"manifest_version":2,"name":"x","permissions":["tabs","https://*/*"]}"#,
-            "/p",
-        )
-        .unwrap();
-        assert_eq!(mv2.permissions, vec!["tabs"]);
-        assert_eq!(mv2.host_permissions, vec!["https://*/*"]);
-        assert!(parse_manifest("not json", "/p").is_err());
-    }
-
-    #[test]
-    fn match_patterns() {
-        assert!(match_pattern_matches(
-            "*://*.example.com/*",
-            "https://a.example.com/x"
-        ));
-        assert!(match_pattern_matches(
-            "*://*.example.com/*",
-            "http://example.com/"
-        ));
-        assert!(!match_pattern_matches(
-            "*://*.example.com/*",
-            "https://badexample.com/"
-        ));
-        assert!(match_pattern_matches("<all_urls>", "https://x.org/"));
-        assert!(!match_pattern_matches("https://x.org/*", "http://x.org/"));
-        // S45-09: منفذ في النمط، query في الرابط، * وسط المسار.
-        assert!(match_pattern_matches(
-            "https://x.org:8443/a/*/c",
-            "https://x.org:8443/a/b/c?z=1"
-        ));
-        assert!(match_pattern_matches(
-            "https://x.org/exact",
-            "https://x.org/exact?q=1"
-        ));
-        assert!(!match_pattern_matches(
-            "https://x.org/a/*/c",
-            "https://x.org/a/b/d"
-        ));
-    }
-}
-
-#[cfg(test)]
 mod bridge_tests {
     use super::*;
 
@@ -667,5 +578,94 @@ mod bridge_tests {
         assert!(!component_update_may_run(true, false));
         assert!(component_update_may_run(true, true));
         assert!(component_update_may_run(false, false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MANIFEST: &str = r#"{
+        "manifest_version": 3,
+        "name": "Onyx Test Blocker",
+        "version": "1.2",
+        "description": "test",
+        "permissions": ["storage", "tabs"],
+        "host_permissions": ["*://*/*"],
+        "background": {"service_worker": "bg.js"},
+        "action": {"default_popup": "pop.html"},
+        "content_scripts": [{
+            "matches": ["*://*.example.com/*"],
+            "js": ["content.js"],
+            "run_at": "document_start"
+        }]
+    }"#;
+
+    #[test]
+    fn parse_and_registry_and_injection_selection() {
+        let ext = parse_manifest(MANIFEST, "/tmp/ext1").unwrap();
+        assert_eq!(ext.id.len(), 32);
+        assert!(ext.id.chars().all(|c| ('a'..='p').contains(&c)));
+        assert!(ext.has_background && ext.has_popup);
+        assert_eq!(sensitive_permissions(&ext), vec!["tabs", "all_sites"]);
+        let mut reg = ExtensionRegistry::default();
+        assert_eq!(reg.install(ext.clone()), Ok(()));
+        assert_eq!(
+            reg.scripts_for_url("https://www.example.com/page"),
+            vec![("/tmp/ext1".to_string(), "content.js".to_string())]
+        );
+        assert!(reg.scripts_for_url("https://other.org/").is_empty());
+        assert!(reg.set_enabled(&ext.id, false));
+        assert!(reg.scripts_for_url("https://www.example.com/").is_empty());
+        let round = ExtensionRegistry::parse_paths(&reg.serialize());
+        assert_eq!(round, vec![("/tmp/ext1".to_string(), false)]);
+        assert!(reg.remove(&ext.id));
+    }
+
+    #[test]
+    fn manifest_validation_and_mv2_hosts() {
+        assert_eq!(
+            parse_manifest(r#"{"manifest_version":1,"name":"x"}"#, "/p"),
+            Err(ExtensionError::UnsupportedManifestVersion(1))
+        );
+        let mv2 = parse_manifest(
+            r#"{"manifest_version":2,"name":"x","permissions":["tabs","https://*/*"]}"#,
+            "/p",
+        )
+        .unwrap();
+        assert_eq!(mv2.permissions, vec!["tabs"]);
+        assert_eq!(mv2.host_permissions, vec!["https://*/*"]);
+        assert!(parse_manifest("not json", "/p").is_err());
+    }
+
+    #[test]
+    fn match_patterns() {
+        assert!(match_pattern_matches(
+            "*://*.example.com/*",
+            "https://a.example.com/x"
+        ));
+        assert!(match_pattern_matches(
+            "*://*.example.com/*",
+            "http://example.com/"
+        ));
+        assert!(!match_pattern_matches(
+            "*://*.example.com/*",
+            "https://badexample.com/"
+        ));
+        assert!(match_pattern_matches("<all_urls>", "https://x.org/"));
+        assert!(!match_pattern_matches("https://x.org/*", "http://x.org/"));
+        // S45-09: منفذ في النمط، query في الرابط، * وسط المسار.
+        assert!(match_pattern_matches(
+            "https://x.org:8443/a/*/c",
+            "https://x.org:8443/a/b/c?z=1"
+        ));
+        assert!(match_pattern_matches(
+            "https://x.org/exact",
+            "https://x.org/exact?q=1"
+        ));
+        assert!(!match_pattern_matches(
+            "https://x.org/a/*/c",
+            "https://x.org/a/b/d"
+        ));
     }
 }

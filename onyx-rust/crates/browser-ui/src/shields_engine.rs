@@ -1913,246 +1913,6 @@ impl From<onyx_rust_shields::panel::PanelCounters> for BlockCounters {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn engine() -> FilterEngine {
-        let mut e = FilterEngine::default();
-        e.add_list(
-            "||tracker.example^\n@@||tracker.example/allowed^\n\
-             ||ads.example^$third-party,script\n\
-             ||important.example^$important\n@@||important.example^\n\
-             /ads/banner*\n##.ad-box\nexample.com##.promo\nexample.com#@#.promo\n\
-             example.com##+js(set-constant, adBlocked, true)\n",
-        );
-        e
-    }
-
-    #[test]
-    fn network_block_exception_important() {
-        let e = engine();
-        let fp = "https://site.example/page";
-        assert!(e.should_block(
-            "https://tracker.example/x.js",
-            fp,
-            ResourceType::Script,
-            AdBlockMode::Standard
-        ));
-        assert!(!e.should_block(
-            "https://tracker.example/allowed/x.js",
-            fp,
-            ResourceType::Script,
-            AdBlockMode::Standard
-        ));
-        assert!(e.should_block(
-            "https://important.example/x.js",
-            fp,
-            ResourceType::Script,
-            AdBlockMode::Standard
-        ));
-        assert!(!e.should_block(
-            "https://tracker.example/x.js",
-            fp,
-            ResourceType::Script,
-            AdBlockMode::Allow
-        ));
-    }
-
-    #[test]
-    fn third_party_and_type_options() {
-        let e = engine();
-        assert!(e.should_block(
-            "https://ads.example/a.js",
-            "https://site.example/",
-            ResourceType::Script,
-            AdBlockMode::Standard
-        ));
-        assert!(!e.should_block(
-            "https://ads.example/a.png",
-            "https://site.example/",
-            ResourceType::Image,
-            AdBlockMode::Standard
-        ));
-        // طرف أول قياسي لا يُحجب، عدواني يُحجب
-        assert!(!e.should_block(
-            "https://ads.example/a.js",
-            "https://ads.example/",
-            ResourceType::Script,
-            AdBlockMode::Standard
-        ));
-        assert!(e.should_block(
-            "https://tracker.example/x.js",
-            "https://tracker.example/",
-            ResourceType::Script,
-            AdBlockMode::Aggressive
-        ));
-        // نمط مسار طرف أول يُحجب قياسيًا
-        assert!(e.should_block(
-            "https://site.example/ads/banner1.js",
-            "https://site.example/",
-            ResourceType::Script,
-            AdBlockMode::Standard
-        ));
-    }
-
-    #[test]
-    fn youtube_forced_aggressive() {
-        let e = engine();
-        assert!(e.should_block(
-            "https://tracker.example/x.js",
-            "https://www.youtube.com/watch",
-            ResourceType::Script,
-            AdBlockMode::Standard
-        ));
-    }
-
-    #[test]
-    fn wave14e_youtube_bundled_layers() {
-        // WAVE14E: نقاط إعلان YouTube الشبكية محجوبة،
-        // ومسارات الفيديو/الصفحة نفسها لا تُلمس، وحقن
-        // www.youtube.com يحمل json-prune ومصيدة set
-        // وتجميل الإعلانات؛ الإحصاءات بلا scriptlet
-        // غير منفذ في المدمجة.
-        let e = FilterEngine::bundled();
-        for url in [
-            "https://www.youtube.com/api/stats/ads?ver=2",
-            "https://www.youtube.com/pagead/interaction/",
-            "https://www.youtube.com/get_midroll_info?v=x",
-            "https://googleads.g.doubleclick.net/pagead/id",
-            // WAVE17: مرّ حيًا قبل القاعدة.
-            "https://www.google.com/pagead/1p-user-list/962985656/",
-            "https://www.google.com/pagead/lvz",
-        ] {
-            assert!(
-                e.should_block(
-                    url,
-                    "https://www.youtube.com/watch?v=x",
-                    ResourceType::XmlHttpRequest,
-                    AdBlockMode::Standard
-                ),
-                "must block {url}"
-            );
-        }
-        for url in [
-            "https://www.youtube.com/watch?v=x",
-            "https://rr1---sn.example.googlevideo.com/videoplayback?id=x",
-            "https://i.ytimg.com/vi/x/hqdefault.jpg",
-            "https://www.youtube.com/youtubei/v1/player?key=x",
-        ] {
-            assert!(
-                !e.should_block(
-                    url,
-                    "https://www.youtube.com/watch?v=x",
-                    ResourceType::Media,
-                    AdBlockMode::Standard
-                ),
-                "must not block {url}"
-            );
-        }
-        let js = e.injection_js("www.youtube.com", false, true);
-        assert!(js.contains("__onyx_json_prune_paths"), "js={js}");
-        assert!(js.contains("adPlacements"), "js={js}");
-        assert!(js.contains("__onyx_set_traps"), "js={js}");
-        assert!(js.contains("ytInitialPlayerResponse"), "js={js}");
-        assert!(js.contains("ytd-ad-slot-renderer"), "js={js}");
-        assert_eq!(e.stats().unsupported_scriptlet_rules, 0);
-        // موقع آخر لا يأخذ حقن YouTube.
-        let other = e.injection_js("news.example", false, true);
-        assert!(!other.contains("ytInitialPlayerResponse"));
-    }
-
-    #[test]
-    fn cosmetic_and_scriptlet_and_injection() {
-        let e = engine();
-        let sel = e.cosmetic_selectors("www.example.com");
-        assert!(sel.contains(&".ad-box".to_string()));
-        assert!(!sel.contains(&".promo".to_string())); // استثناء
-        let js = e.injection_js("www.example.com", true, true);
-        assert!(js.contains("globalPrivacyControl"));
-        assert!(js.contains(".ad-box"));
-        assert!(js.contains("adBlocked"));
-    }
-
-    #[test]
-    fn bundled_list_blocks_known_trackers() {
-        let e = FilterEngine::bundled();
-        assert!(e.rule_count() >= 20);
-        assert!(e.should_block(
-            "https://www.google-analytics.com/analytics.js",
-            "https://news.example/",
-            ResourceType::Script,
-            AdBlockMode::Standard
-        ));
-        let mut e2 = FilterEngine::default();
-        e2.add_list("||localhost/tracker.js^$third-party\n");
-        assert!(e2.should_block(
-            "http://localhost:18765/tracker.js",
-            "http://127.0.0.1:18765/",
-            ResourceType::Script,
-            AdBlockMode::Standard
-        ));
-        assert!(!e.should_block(
-            "https://news.example/app.js",
-            "https://news.example/",
-            ResourceType::Script,
-            AdBlockMode::Standard
-        ));
-    }
-
-    #[test]
-    fn custom_scriptlet_for_ip_host() {
-        let mut e = FilterEngine::bundled();
-        e.add_list("127.0.0.1##+js(set-constant, onyxAdBlocked, true)\n");
-        let js = e.injection_js("127.0.0.1", true, true);
-        assert!(js.contains("onyxAdBlocked"), "js={js}");
-    }
-
-    #[test]
-    fn site_settings_exact_host_and_serialize() {
-        // PAR2-04: النمط الأساسي مضيف دقيق كما الأصل، فاستثناء
-        // example.com لا يسري على www.example.com (كان يرث).
-        let mut s = SiteSettings::default();
-        let off = SiteShields {
-            enabled: false,
-            ..Default::default()
-        };
-        s.set_for_host("example.com", off);
-        assert!(!s.for_host("example.com").enabled);
-        assert!(s.for_host("www.example.com").enabled);
-        assert!(s.for_host("other.example").enabled);
-        let mut s2 = SiteSettings::default();
-        s2.parse_into(&s.serialize());
-        assert!(!s2.for_host("example.com").enabled);
-        assert_eq!(s2.for_host("example.com"), s.for_host("example.com"));
-    }
-
-    #[test]
-    fn cookies_https_gpc() {
-        assert!(strip_cookie_header(
-            "https://tracker.example/",
-            "https://site.example/",
-            CookieBlockMode::CrossSiteBlocked
-        ));
-        assert!(!strip_cookie_header(
-            "https://cdn.site.example/",
-            "https://site.example/",
-            CookieBlockMode::CrossSiteBlocked
-        ));
-        // بلا خدمة استثناءات (واجهة FFI الحالية):
-        // Standard لا يرقّي وStrict يرقّي قسريًا.
-        assert!(https_upgrade("http://example.com/a", HttpsUpgradeMode::StandardMode).is_none());
-        assert_eq!(
-            https_upgrade("http://example.com/a", HttpsUpgradeMode::StrictMode).as_deref(),
-            Some("https://example.com/a")
-        );
-        assert!(https_upgrade("http://127.0.0.1:8080/", HttpsUpgradeMode::StrictMode).is_none());
-        assert!(https_upgrade("http://example.com/", HttpsUpgradeMode::DisabledMode).is_none());
-        assert_eq!(gpc_header(true), Some(("Sec-GPC", "1")));
-        assert_eq!(gpc_header(false), None);
-    }
-}
-
-#[cfg(test)]
 mod s23_tests {
     use super::*;
 
@@ -3110,5 +2870,245 @@ mod team8_adblock_tests {
         assert!(js.contains("return [];"), "{js}");
         assert!(js.contains("value:function(){}"), "{js}");
         assert!(!js.contains("bad-path"), "{js}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine() -> FilterEngine {
+        let mut e = FilterEngine::default();
+        e.add_list(
+            "||tracker.example^\n@@||tracker.example/allowed^\n\
+             ||ads.example^$third-party,script\n\
+             ||important.example^$important\n@@||important.example^\n\
+             /ads/banner*\n##.ad-box\nexample.com##.promo\nexample.com#@#.promo\n\
+             example.com##+js(set-constant, adBlocked, true)\n",
+        );
+        e
+    }
+
+    #[test]
+    fn network_block_exception_important() {
+        let e = engine();
+        let fp = "https://site.example/page";
+        assert!(e.should_block(
+            "https://tracker.example/x.js",
+            fp,
+            ResourceType::Script,
+            AdBlockMode::Standard
+        ));
+        assert!(!e.should_block(
+            "https://tracker.example/allowed/x.js",
+            fp,
+            ResourceType::Script,
+            AdBlockMode::Standard
+        ));
+        assert!(e.should_block(
+            "https://important.example/x.js",
+            fp,
+            ResourceType::Script,
+            AdBlockMode::Standard
+        ));
+        assert!(!e.should_block(
+            "https://tracker.example/x.js",
+            fp,
+            ResourceType::Script,
+            AdBlockMode::Allow
+        ));
+    }
+
+    #[test]
+    fn third_party_and_type_options() {
+        let e = engine();
+        assert!(e.should_block(
+            "https://ads.example/a.js",
+            "https://site.example/",
+            ResourceType::Script,
+            AdBlockMode::Standard
+        ));
+        assert!(!e.should_block(
+            "https://ads.example/a.png",
+            "https://site.example/",
+            ResourceType::Image,
+            AdBlockMode::Standard
+        ));
+        // طرف أول قياسي لا يُحجب، عدواني يُحجب
+        assert!(!e.should_block(
+            "https://ads.example/a.js",
+            "https://ads.example/",
+            ResourceType::Script,
+            AdBlockMode::Standard
+        ));
+        assert!(e.should_block(
+            "https://tracker.example/x.js",
+            "https://tracker.example/",
+            ResourceType::Script,
+            AdBlockMode::Aggressive
+        ));
+        // نمط مسار طرف أول يُحجب قياسيًا
+        assert!(e.should_block(
+            "https://site.example/ads/banner1.js",
+            "https://site.example/",
+            ResourceType::Script,
+            AdBlockMode::Standard
+        ));
+    }
+
+    #[test]
+    fn youtube_forced_aggressive() {
+        let e = engine();
+        assert!(e.should_block(
+            "https://tracker.example/x.js",
+            "https://www.youtube.com/watch",
+            ResourceType::Script,
+            AdBlockMode::Standard
+        ));
+    }
+
+    #[test]
+    fn wave14e_youtube_bundled_layers() {
+        // WAVE14E: نقاط إعلان YouTube الشبكية محجوبة،
+        // ومسارات الفيديو/الصفحة نفسها لا تُلمس، وحقن
+        // www.youtube.com يحمل json-prune ومصيدة set
+        // وتجميل الإعلانات؛ الإحصاءات بلا scriptlet
+        // غير منفذ في المدمجة.
+        let e = FilterEngine::bundled();
+        for url in [
+            "https://www.youtube.com/api/stats/ads?ver=2",
+            "https://www.youtube.com/pagead/interaction/",
+            "https://www.youtube.com/get_midroll_info?v=x",
+            "https://googleads.g.doubleclick.net/pagead/id",
+            // WAVE17: مرّ حيًا قبل القاعدة.
+            "https://www.google.com/pagead/1p-user-list/962985656/",
+            "https://www.google.com/pagead/lvz",
+        ] {
+            assert!(
+                e.should_block(
+                    url,
+                    "https://www.youtube.com/watch?v=x",
+                    ResourceType::XmlHttpRequest,
+                    AdBlockMode::Standard
+                ),
+                "must block {url}"
+            );
+        }
+        for url in [
+            "https://www.youtube.com/watch?v=x",
+            "https://rr1---sn.example.googlevideo.com/videoplayback?id=x",
+            "https://i.ytimg.com/vi/x/hqdefault.jpg",
+            "https://www.youtube.com/youtubei/v1/player?key=x",
+        ] {
+            assert!(
+                !e.should_block(
+                    url,
+                    "https://www.youtube.com/watch?v=x",
+                    ResourceType::Media,
+                    AdBlockMode::Standard
+                ),
+                "must not block {url}"
+            );
+        }
+        let js = e.injection_js("www.youtube.com", false, true);
+        assert!(js.contains("__onyx_json_prune_paths"), "js={js}");
+        assert!(js.contains("adPlacements"), "js={js}");
+        assert!(js.contains("__onyx_set_traps"), "js={js}");
+        assert!(js.contains("ytInitialPlayerResponse"), "js={js}");
+        assert!(js.contains("ytd-ad-slot-renderer"), "js={js}");
+        assert_eq!(e.stats().unsupported_scriptlet_rules, 0);
+        // موقع آخر لا يأخذ حقن YouTube.
+        let other = e.injection_js("news.example", false, true);
+        assert!(!other.contains("ytInitialPlayerResponse"));
+    }
+
+    #[test]
+    fn cosmetic_and_scriptlet_and_injection() {
+        let e = engine();
+        let sel = e.cosmetic_selectors("www.example.com");
+        assert!(sel.contains(&".ad-box".to_string()));
+        assert!(!sel.contains(&".promo".to_string())); // استثناء
+        let js = e.injection_js("www.example.com", true, true);
+        assert!(js.contains("globalPrivacyControl"));
+        assert!(js.contains(".ad-box"));
+        assert!(js.contains("adBlocked"));
+    }
+
+    #[test]
+    fn bundled_list_blocks_known_trackers() {
+        let e = FilterEngine::bundled();
+        assert!(e.rule_count() >= 20);
+        assert!(e.should_block(
+            "https://www.google-analytics.com/analytics.js",
+            "https://news.example/",
+            ResourceType::Script,
+            AdBlockMode::Standard
+        ));
+        let mut e2 = FilterEngine::default();
+        e2.add_list("||localhost/tracker.js^$third-party\n");
+        assert!(e2.should_block(
+            "http://localhost:18765/tracker.js",
+            "http://127.0.0.1:18765/",
+            ResourceType::Script,
+            AdBlockMode::Standard
+        ));
+        assert!(!e.should_block(
+            "https://news.example/app.js",
+            "https://news.example/",
+            ResourceType::Script,
+            AdBlockMode::Standard
+        ));
+    }
+
+    #[test]
+    fn custom_scriptlet_for_ip_host() {
+        let mut e = FilterEngine::bundled();
+        e.add_list("127.0.0.1##+js(set-constant, onyxAdBlocked, true)\n");
+        let js = e.injection_js("127.0.0.1", true, true);
+        assert!(js.contains("onyxAdBlocked"), "js={js}");
+    }
+
+    #[test]
+    fn site_settings_exact_host_and_serialize() {
+        // PAR2-04: النمط الأساسي مضيف دقيق كما الأصل، فاستثناء
+        // example.com لا يسري على www.example.com (كان يرث).
+        let mut s = SiteSettings::default();
+        let off = SiteShields {
+            enabled: false,
+            ..Default::default()
+        };
+        s.set_for_host("example.com", off);
+        assert!(!s.for_host("example.com").enabled);
+        assert!(s.for_host("www.example.com").enabled);
+        assert!(s.for_host("other.example").enabled);
+        let mut s2 = SiteSettings::default();
+        s2.parse_into(&s.serialize());
+        assert!(!s2.for_host("example.com").enabled);
+        assert_eq!(s2.for_host("example.com"), s.for_host("example.com"));
+    }
+
+    #[test]
+    fn cookies_https_gpc() {
+        assert!(strip_cookie_header(
+            "https://tracker.example/",
+            "https://site.example/",
+            CookieBlockMode::CrossSiteBlocked
+        ));
+        assert!(!strip_cookie_header(
+            "https://cdn.site.example/",
+            "https://site.example/",
+            CookieBlockMode::CrossSiteBlocked
+        ));
+        // بلا خدمة استثناءات (واجهة FFI الحالية):
+        // Standard لا يرقّي وStrict يرقّي قسريًا.
+        assert!(https_upgrade("http://example.com/a", HttpsUpgradeMode::StandardMode).is_none());
+        assert_eq!(
+            https_upgrade("http://example.com/a", HttpsUpgradeMode::StrictMode).as_deref(),
+            Some("https://example.com/a")
+        );
+        assert!(https_upgrade("http://127.0.0.1:8080/", HttpsUpgradeMode::StrictMode).is_none());
+        assert!(https_upgrade("http://example.com/", HttpsUpgradeMode::DisabledMode).is_none());
+        assert_eq!(gpc_header(true), Some(("Sec-GPC", "1")));
+        assert_eq!(gpc_header(false), None);
     }
 }

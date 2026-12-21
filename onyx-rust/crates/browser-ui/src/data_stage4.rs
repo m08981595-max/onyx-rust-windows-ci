@@ -343,61 +343,6 @@ pub fn delete_history_range(records: &mut Vec<HistoryRecord>, from_unix: i64, to
     records.retain(|r| r.visited_unix < from_unix || r.visited_unix > to_unix);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn download_record_roundtrip_and_percent() {
-        let r = DownloadRecord {
-            url: "https://example.com/f.zip".into(),
-            file_name: "f.zip".into(),
-            received_bytes: 50,
-            total_bytes: 200,
-            state: DownloadState::InProgress,
-            ..Default::default()
-        };
-        assert_eq!(r.percent(), Some(25));
-        assert_eq!(DownloadRecord::parse(&r.serialize()), Some(r));
-    }
-
-    #[test]
-    fn safe_names_strip_paths() {
-        assert_eq!(safe_file_name("../../etc/passwd", "https://x/"), "passwd");
-        assert_eq!(safe_file_name("", "https://x/a/b.pdf?y=1"), "b.pdf");
-        assert_eq!(safe_file_name("", "https://x/"), "download");
-    }
-
-    #[test]
-    fn import_netscape_bookmarks() {
-        let html = "<DL><DT><A HREF=\"https://example.com\" ADD_DATE=\"1\">Example</A>\
-                    <DT><A HREF=\"javascript:alert(1)\">Bad</A></DL>";
-        assert_eq!(
-            import_bookmarks_html(html),
-            vec![("Example".to_string(), "https://example.com".to_string())]
-        );
-    }
-
-    #[test]
-    fn history_search_and_delete_range() {
-        let mut records = vec![
-            HistoryRecord {
-                url: "https://a.example".into(),
-                title: "Alpha".into(),
-                visited_unix: 10,
-            },
-            HistoryRecord {
-                url: "https://b.example".into(),
-                title: "Beta".into(),
-                visited_unix: 20,
-            },
-        ];
-        assert_eq!(search_history(&records, "alpha").len(), 1);
-        delete_history_range(&mut records, 15, 25);
-        assert_eq!(records.len(), 1);
-    }
-}
-
 // ---------- إكمال مرحلة 4 (2026-12-18) ----------
 // الدراسة (بند 23): Brave يرث مديري Chromium للتنزيلات
 // والإشارات والتاريخ والأذونات ومسح البيانات، وإضافاته
@@ -1566,5 +1511,60 @@ mod bridge_tests {
             &[],
         );
         assert!(!d.items[0].url.contains("fakepass123"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_record_roundtrip_and_percent() {
+        let r = DownloadRecord {
+            url: "https://example.com/f.zip".into(),
+            file_name: "f.zip".into(),
+            received_bytes: 50,
+            total_bytes: 200,
+            state: DownloadState::InProgress,
+            ..Default::default()
+        };
+        assert_eq!(r.percent(), Some(25));
+        assert_eq!(DownloadRecord::parse(&r.serialize()), Some(r));
+    }
+
+    #[test]
+    fn safe_names_strip_paths() {
+        assert_eq!(safe_file_name("../../etc/passwd", "https://x/"), "passwd");
+        assert_eq!(safe_file_name("", "https://x/a/b.pdf?y=1"), "b.pdf");
+        assert_eq!(safe_file_name("", "https://x/"), "download");
+    }
+
+    #[test]
+    fn import_netscape_bookmarks() {
+        let html = "<DL><DT><A HREF=\"https://example.com\" ADD_DATE=\"1\">Example</A>\
+                    <DT><A HREF=\"javascript:alert(1)\">Bad</A></DL>";
+        assert_eq!(
+            import_bookmarks_html(html),
+            vec![("Example".to_string(), "https://example.com".to_string())]
+        );
+    }
+
+    #[test]
+    fn history_search_and_delete_range() {
+        let mut records = vec![
+            HistoryRecord {
+                url: "https://a.example".into(),
+                title: "Alpha".into(),
+                visited_unix: 10,
+            },
+            HistoryRecord {
+                url: "https://b.example".into(),
+                title: "Beta".into(),
+                visited_unix: 20,
+            },
+        ];
+        assert_eq!(search_history(&records, "alpha").len(), 1);
+        delete_history_range(&mut records, 15, 25);
+        assert_eq!(records.len(), 1);
     }
 }

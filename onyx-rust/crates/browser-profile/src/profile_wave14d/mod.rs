@@ -271,6 +271,39 @@ impl ProfileWave14d {
     }
 }
 
+// حفظ دائم (موجة 15ج): عدّادات أحداث Wallet/Ads/
+// Rewards/Shields؛ سجلات لوحات التبويبات حالة جلسة
+// تبويب لا تُحفظ.
+impl crate::profile_store::PersistedProfileService for ProfileWave14d {
+    const SECTION: &'static str = "wave14d";
+
+    fn export_persisted_state(&self) -> serde_json::Value {
+        serde_json::json!({
+            "shields_events": self.shields_events,
+            "wallet_events": self.wallet_events,
+            "ads_events": self.ads_events,
+            "rewards_events": self.rewards_events,
+        })
+    }
+
+    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
+        use crate::profile_store::state_u64;
+        let mut applied = 0;
+        for (key, field) in [
+            ("shields_events", &mut self.shields_events),
+            ("wallet_events", &mut self.wallet_events),
+            ("ads_events", &mut self.ads_events),
+            ("rewards_events", &mut self.rewards_events),
+        ] {
+            if let Some(value) = state_u64(state, key) {
+                *field = value;
+                applied += 1;
+            }
+        }
+        applied
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,38 +401,5 @@ mod tests {
             service.on_rewards_local(RewardsType::OneTimeTip, "unknown-wallet", 10.0, false, 2.5);
         assert!(!rewards.enough_funds);
         assert_eq!(rewards.processor, ContributionProcessor::None);
-    }
-}
-
-// حفظ دائم (موجة 15ج): عدّادات أحداث Wallet/Ads/
-// Rewards/Shields؛ سجلات لوحات التبويبات حالة جلسة
-// تبويب لا تُحفظ.
-impl crate::profile_store::PersistedProfileService for ProfileWave14d {
-    const SECTION: &'static str = "wave14d";
-
-    fn export_persisted_state(&self) -> serde_json::Value {
-        serde_json::json!({
-            "shields_events": self.shields_events,
-            "wallet_events": self.wallet_events,
-            "ads_events": self.ads_events,
-            "rewards_events": self.rewards_events,
-        })
-    }
-
-    fn import_persisted_state(&mut self, state: &serde_json::Value) -> usize {
-        use crate::profile_store::state_u64;
-        let mut applied = 0;
-        for (key, field) in [
-            ("shields_events", &mut self.shields_events),
-            ("wallet_events", &mut self.wallet_events),
-            ("ads_events", &mut self.ads_events),
-            ("rewards_events", &mut self.rewards_events),
-        ] {
-            if let Some(value) = state_u64(state, key) {
-                *field = value;
-                applied += 1;
-            }
-        }
-        applied
     }
 }
