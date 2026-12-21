@@ -42,7 +42,7 @@ fn is_valid_prefix_size(prefix_size: usize) -> bool {
 }
 
 fn get_prefix_count(byte_length: usize, prefix_size: usize) -> Option<usize> {
-    if prefix_size == 0 || byte_length % prefix_size != 0 {
+    if prefix_size == 0 || !byte_length.is_multiple_of(prefix_size) {
         return None;
     }
     Some(byte_length / prefix_size)
@@ -108,7 +108,7 @@ pub(crate) fn sha256(input: &[u8]) -> [u8; 32] {
         message.push(0);
     }
     message.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().expect("4 bytes"));

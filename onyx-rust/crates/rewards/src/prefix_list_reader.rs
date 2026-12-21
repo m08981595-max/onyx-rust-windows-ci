@@ -74,11 +74,7 @@ impl PrefixListReader {
     // whether the message was valid (تعليق الأصل حرفيًا).
     /// يقابل `Parse`؛ `decode_brotli` حدّ المضيف
     /// (مدخل مضغوط وحجم متوقع ← مفكوك أو فشل).
-    pub fn parse(
-        &mut self,
-        contents: &[u8],
-        decode_brotli: &mut BrotliDecoder<'_>,
-    ) -> ParseError {
+    pub fn parse(&mut self, contents: &[u8], decode_brotli: &mut BrotliDecoder<'_>) -> ParseError {
         let Some(message) = parse_prefix_list_message(contents) else {
             return ParseError::InvalidProtobufMessage;
         };
