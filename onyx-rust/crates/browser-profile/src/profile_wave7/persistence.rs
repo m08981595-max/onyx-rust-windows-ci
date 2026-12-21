@@ -107,10 +107,9 @@ fn wave7_ai_value_from_json(
         serde_json::Value::Number(number) => {
             if let Some(int) = number.as_i64().and_then(|v| i32::try_from(v).ok()) {
                 AiValue::Integer(int)
-            } else if let Some(double) = number.as_f64().filter(|v| v.is_finite()) {
-                AiValue::Double(double)
             } else {
-                return None;
+                let double = number.as_f64().filter(|v| v.is_finite())?;
+                AiValue::Double(double)
             }
         }
         serde_json::Value::String(v) => {
@@ -187,10 +186,9 @@ fn wave7_rewards_value_from_json(
         serde_json::Value::Number(number) => {
             if let Some(int) = number.as_i64().and_then(|v| i32::try_from(v).ok()) {
                 RewardsValue::Int(int)
-            } else if let Some(double) = number.as_f64().filter(|v| v.is_finite()) {
-                RewardsValue::Double(double)
             } else {
-                return None;
+                let double = number.as_f64().filter(|v| v.is_finite())?;
+                RewardsValue::Double(double)
             }
         }
         serde_json::Value::String(v) => {

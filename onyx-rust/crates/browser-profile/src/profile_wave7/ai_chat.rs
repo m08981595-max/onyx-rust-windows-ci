@@ -1,8 +1,8 @@
 // جزء من profile_wave7 — قُسّم في موجة 10 حتى لا تتجاوز عقدة الملف حد 150 حافة.
 use super::*;
 use onyx_rust_ai_chat::prefs::{
-    AiChatPrefs, Customizations, Skill, SKILLS_PREF, USER_CUSTOMIZATIONS_PREF,
-    USER_CUSTOMIZATION_ENABLED_PREF, USER_MEMORIES_PREF, USER_MEMORY_ENABLED_PREF,
+    Customizations, Skill, SKILLS_PREF, USER_CUSTOMIZATIONS_PREF, USER_CUSTOMIZATION_ENABLED_PREF,
+    USER_MEMORIES_PREF, USER_MEMORY_ENABLED_PREF,
 };
 use onyx_rust_ai_chat::yt_util::{
     choose_caption_track_url, is_youtube_host, parse_and_choose_caption_track_url,

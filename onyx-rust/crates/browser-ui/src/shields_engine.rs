@@ -829,7 +829,7 @@ fn json_prune_js(paths_arg: &str) -> Option<String> {
     let mut paths_js: Vec<String> = Vec::new();
     for raw in paths_arg.split_whitespace() {
         let segs: Vec<&str> = raw.split('.').collect();
-        let valid = segs.len() >= 1
+        let valid = !segs.is_empty()
             && segs.iter().enumerate().all(|(i, seg)| {
                 if *seg == "[]" {
                     return i == 0 && segs.len() > 1;

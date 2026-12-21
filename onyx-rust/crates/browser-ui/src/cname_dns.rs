@@ -657,7 +657,7 @@ fn parse_cname_answer(msg: &[u8], expect_id: u16, host: &str) -> Result<DnsAnswe
 }
 
 /// غلاف الهدف الأول وحده (اختبارات السلك القائمة).
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn parse_cname_response(
     msg: &[u8],
     expect_id: u16,
@@ -666,7 +666,7 @@ fn parse_cname_response(
     parse_cname_answer(msg, expect_id, host).map(|a| a.primary)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize as TestCounter;
