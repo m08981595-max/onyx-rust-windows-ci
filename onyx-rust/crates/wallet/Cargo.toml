@@ -4,4 +4,4 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "محفظة العملات الرقمية — ترجمة جزئية: hex_utils من common، بقية المكوّن لم تُترجم بعد"
+description = "محفظة العملات الرقمية — ترجمة جزئية من common: hex/brave_wallet_types/bech32/string/hash/encoding/eth_address + موجة 11أ brave_wallet_constants/solana_address/fil_address + موجة 12 bitcoin_utils/btc_like_serializer_stream/solana_utils + موجة 13أ cardano_address/f4_jumble، بقية المكوّن لم تُترجم بعد"

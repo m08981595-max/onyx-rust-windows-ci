@@ -13,6 +13,46 @@
 //!   `hex_utils_unittest.cc` حالة بحالة.
 //! - نوعا 256 بت وثابتا حديهما فقط من
 //!   `common/brave_wallet_types.h` → [`brave_wallet_types`].
+//! - `common/bech32.{h,cc}` → [`bech32`]: Bech32/Bech32m
+//!   ترميزًا وفكًا وBitcoin witness، بمتجهات BIP-173/350
+//!   من اختبار الأصل. محلي بحت بلا وجهات شبكية.
+//! - `common/string_utils.{h,cc}` → [`string_utils`]:
+//!   تحويل عشري من/إلى 256 بت بحدي النوعين.
+//! - `common/hash_utils.{h,cc}` → [`hash_utils`]:
+//!   Keccak-256 وfunction hash وnamehash (EIP-137) و
+//!   DoubleSHA256 وHash160 وBlake2b بمخصِّص، باختبارات
+//!   الأصل؛ الخوارزميات القياسية مكتوبة في الكريت لأن
+//!   مكتبات الأصل (ethash/Chromium/bitcoin-core/argon2)
+//!   خارج اللقطة وبلا اعتماديات هنا.
+//! - `common/encoding_utils.{h,cc}` →
+//!   [`encoding_utils`]: Base58 ترميزًا وفكًا وبمجموع
+//!   تحقق، وSS58 بمفتاح عام 32 بايتًا وبادئة حتى 14
+//!   بتًا، باختبارات الأصل.
+//! - `common/eth_address.{h,cc}` → [`eth_address`]:
+//!   عنوان Ethereum من مفتاح عام/بايتات/hex، وفحص
+//!   EIP-55، وchecksum ‏EIP-55/EIP-1191، باختبارات
+//!   الأصل.
+//! - موجة 11أ: `common/brave_wallet_constants.h` →
+//!   [`brave_wallet_constants`] بثوابته الأحد عشر، و
+//!   `common/solana_address.{h,cc}` → [`solana_address`]
+//!   باختبارات الأصل، و`common/fil_address.{h,cc}` →
+//!   [`fil_address`] (SECP256K1/BLS/مفوَّض f410 وFEVM)
+//!   باختبارات الأصل وحدّ Base32 موثق.
+//! - موجة 12: `common/bitcoin_utils.{h,cc}` →
+//!   [`bitcoin_utils`] (فك عنوان Bitcoin ‏Bech32/Base58Check
+//!   وSegwit من مفتاح ورسم بسقف)، و
+//!   `common/btc_like_serializer_stream.{h,cc}` →
+//!   [`btc_like_serializer_stream`] (دفعات LE وCompactSize)،
+//!   و`common/solana_utils.{h,cc}` → [`solana_utils`]
+//!   (compact-u16/مصفوفات/التزام/ترميز/SPL) باختبارات الأصل.
+//! - موجة 13أ: `common/cardano_address.{h,cc}` →
+//!   [`cardano_address`] (Shelly/Byron بمتجهات CIP-19،
+//!   و`validate_byron_address` من `common/lib.rs`)، و
+//!   `common/f4_jumble.{h,cc}` → [`f4_jumble`]
+//!   (ZIP-0316 بمتجهات الأصل).
+//! - موجة 14أ: `common/eth_abi_utils.{h,cc}` →
+//!   [`eth_abi_utils`] (ترميز/فك ABI و`TupleEncoder`
+//!   وأنواعه، بمتجه OffchainLookup من اختبار الأصل).
 //! - دالتا جسر ONYX (بند 22، ليستا ترجمة):
 //!   [`to_hex_unprefixed`] و
 //!   [`from_hex_unprefixed_or_prefixed`] لصيغة خزنة shell
@@ -31,8 +71,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bech32;
+pub mod bitcoin_utils;
+pub mod cardano_address;
+pub mod brave_wallet_constants;
 pub mod brave_wallet_types;
+pub mod btc_like_serializer_stream;
+pub mod encoding_utils;
+pub mod eth_abi_utils;
+pub mod eth_address;
+pub mod f4_jumble;
+pub mod fil_address;
+pub mod hash_utils;
 pub mod hex_utils;
+pub mod solana_address;
+pub mod solana_utils;
+pub mod string_utils;
 
 pub use brave_wallet_types::{Int256, Uint256, K_MAX_256_BIT_INT, K_MIN_256_BIT_INT};
 pub use hex_utils::{
