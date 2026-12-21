@@ -719,7 +719,8 @@ impl FilterEngine {
         site: &SiteShields,
         farbling_token: onyx_rust_shields::FarblingToken,
     ) -> String {
-        let mut js = self.injection_js(host, gpc && site.enabled, site.cosmetic_injection_enabled());
+        let mut js =
+            self.injection_js(host, gpc && site.enabled, site.cosmetic_injection_enabled());
         js += &onyx_rust_shields::farbling::farbling_js_with_token(
             site.farbling_level(),
             host,
