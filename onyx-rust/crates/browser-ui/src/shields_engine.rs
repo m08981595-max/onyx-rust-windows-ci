@@ -608,7 +608,8 @@ impl FilterEngine {
         // المثيل المستثنى نفسه لأن المرشح بالاسم وحده.
         // مجموعة تجزئة بالمفتاح الكامل بدل مسح حي×مرآة
         // التربيعي في كل حقن.
-        let live: std::collections::HashSet<(&str, &[String], &[String], &[String])> = self
+        type ScriptletKey<'a> = (&'a str, &'a [String], &'a [String], &'a [String]);
+        let live: std::collections::HashSet<ScriptletKey<'_>> = self
             .engine
             .scriptlets_for(host)
             .iter()
