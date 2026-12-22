@@ -16,7 +16,12 @@
 param(
     [string]$OutputDir = (Join-Path $PSScriptRoot 'out-windows-cef'),
     [string]$CefDir = '',
-    [switch]$SkipCargo
+    [switch]$SkipCargo,
+    # Native shell: Chromium UI as-is + Rust Shields (native_host.cc)
+    # instead of the stage7 custom chrome. Same bootstrap/sandbox/
+    # payload contract; bootstrap icon/version rebranded to ONYX RUST.
+    [switch]$NativeShell,
+    [string]$Version = '0.1.1.0'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -103,6 +108,24 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $dll = Join-Path $OutputDir 'onyx-rust.dll'
 # CEF_API_VERSION_LAST matches the wrapper built with USE_SANDBOX=ON
 # and the bootstrap contract (see cef_variables.cmake).
+if ($NativeShell) {
+    Invoke-Checked 'cl native_host.cc -> onyx-rust.dll' {
+        cl.exe /nologo /std:c++20 /O2 /MD /EHsc /utf-8 /bigobj /DNDEBUG /DWRAPPING_CEF_SHARED `
+            /DCEF_API_VERSION=CEF_API_VERSION_LAST /DUNICODE /D_UNICODE `
+            "/I$CefDir" "/I$hostDir" `
+            (Join-Path $hostDir 'native_host.cc') `
+            $wrapper.FullName `
+            (Join-Path $CefDir 'Release\libcef.lib') `
+            $rustLib `
+            /link /DLL "/OUT:$dll" `
+            user32.lib gdi32.lib shell32.lib advapi32.lib ws2_32.lib `
+            bcrypt.lib crypt32.lib secur32.lib ncrypt.lib `
+            ole32.lib oleaut32.lib uuid.lib winmm.lib version.lib `
+            shlwapi.lib iphlpapi.lib psapi.lib dbghelp.lib setupapi.lib `
+            cfgmgr32.lib powrprof.lib synchronization.lib ntdll.lib userenv.lib `
+            comctl32.lib comdlg32.lib opengl32.lib imm32.lib propsys.lib
+    }
+} else {
 Invoke-Checked 'cl stage7 units -> onyx-rust.dll' {
     # /utf-8: host source carries Arabic UTF-8 comments/strings;
     # MSVC's default codepage would mangle/reject them. /bigobj:
@@ -136,6 +159,7 @@ Invoke-Checked 'cl stage7 units -> onyx-rust.dll' {
         cfgmgr32.lib powrprof.lib synchronization.lib ntdll.lib userenv.lib `
         comctl32.lib comdlg32.lib opengl32.lib imm32.lib propsys.lib
 }
+}
 if (-not (Test-Path $dll)) { throw "host dll not produced: $dll" }
 # Link byproducts are not runtime payload.
 foreach ($junk in @('onyx-rust.exp', 'onyx-rust.lib')) {
@@ -145,6 +169,17 @@ foreach ($junk in @('onyx-rust.exp', 'onyx-rust.lib')) {
 
 # ---- Assemble the complete payload next to the DLL. ----
 Copy-Item (Join-Path $CefDir 'Release\bootstrap.exe') (Join-Path $OutputDir 'onyx-rust.exe') -Force
+if ($NativeShell) {
+    $assets = Join-Path $root 'assets'
+    Copy-Item (Join-Path $assets 'onyx-rust-icon.ico') (Join-Path $OutputDir 'onyx-rust-icon.ico') -Force
+    foreach ($size in @(16, 32, 64, 128, 256)) {
+        Copy-Item (Join-Path $assets "onyx-rust-icon-$size.png") (Join-Path $OutputDir "onyx-rust-icon-$size.png") -Force
+    }
+    $brandScript = Join-Path $root 'installer\windows\brand-bootstrap.ps1'
+    Invoke-Checked 'brand bootstrap icon/version' {
+        & pwsh -NoProfile -File $brandScript -ExePath (Join-Path $OutputDir 'onyx-rust.exe') -IconPath (Join-Path $OutputDir 'onyx-rust-icon.ico') -Version $Version
+    }
+}
 foreach ($name in @('chrome_elf.dll', 'd3dcompiler_47.dll', 'dxcompiler.dll',
                     'libcef.dll', 'v8_context_snapshot.bin',
                     'vk_swiftshader.dll', 'vk_swiftshader_icd.json',
@@ -160,13 +195,18 @@ New-Item -ItemType Directory -Force -Path $localesOut | Out-Null
 Copy-Item (Join-Path $CefDir 'Resources\locales\*.pak') $localesOut -Force
 Copy-Item (Join-Path $CefDir 'LICENSE.txt') (Join-Path $OutputDir 'CEF-LICENSE.txt') -Force
 
-# Abdullah's chrome UI must be inside the host DLL literally.
+# Host identity markers must be inside the host DLL literally.
 $dllText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($dll))
-foreach ($marker in @('<title>Onyx Rust – Browser Chrome</title>',
-                      '--cream:#efe4c4', '--gold:#f5c23d',
-                      'class="tabbar"', 'class="omnibox"')) {
+$markers = if ($NativeShell) {
+    @('NATIVE_SHELL', 'ONYX Shields', 'onyx://shields/')
+} else {
+    @('<title>Onyx Rust – Browser Chrome</title>',
+      '--cream:#efe4c4', '--gold:#f5c23d',
+      'class="tabbar"', 'class="omnibox"')
+}
+foreach ($marker in $markers) {
     if (-not $dllText.Contains($marker)) {
-        throw "chrome UI marker missing from onyx-rust.dll: $marker"
+        throw "host marker missing from onyx-rust.dll: $marker"
     }
 }
 $files = Get-ChildItem $OutputDir -Recurse -File

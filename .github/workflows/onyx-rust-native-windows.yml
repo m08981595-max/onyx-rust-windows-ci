@@ -1,0 +1,202 @@
+name: ONYX RUST native shell Windows candidate
+
+# NATIVE-SHELL-WIN-001: Chromium UI as-is (CEF Chrome Runtime native
+# window) + Rust Shields + ONYX name/icon identity. Builds the
+# installer, installs it for real on this runner, launches, checks
+# identity/lifecycle, screenshots, uninstalls. Never publishes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [native-shell-win-001]
+    paths:
+      - "onyx-rust/crates/shell/cef-host/native_host.cc"
+      - "onyx-rust/crates/shell/cef-host/build-windows-cef.ps1"
+      - "onyx-rust/installer/windows/**"
+      - ".github/workflows/onyx-rust-native-windows.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onyx-rust-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: onyx-rust
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        run: |
+          $version3 = $null; $inPkg = $false
+          foreach ($line in Get-Content Cargo.toml) {
+            if ($line -match '^\s*\[([^\]]+)\]') { $inPkg = ($Matches[1].Trim() -eq 'workspace.package'); continue }
+            if ($inPkg -and $line -match '^\s*version\s*=\s*"([^"]+)"') { $version3 = $Matches[1]; break }
+          }
+          if (-not $version3) { throw "workspace version not found" }
+          "ONYX_VERSION=$version3.0" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "version $version3.0"
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('onyx-rust/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Rust Shields tests (shell lib)
+        run: |
+          cargo test -p onyx-rust-shell --lib --locked
+          if ($LASTEXITCODE -ne 0) { throw "shell lib tests failed" }
+
+      - name: Build native CEF payload (sandbox on, branded bootstrap)
+        run: |
+          $cefOut = Join-Path (Get-Location) "cef-payload"
+          & pwsh -NoProfile -File crates\shell\cef-host\build-windows-cef.ps1 -OutputDir $cefOut -NativeShell -Version $env:ONYX_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "native payload build failed" }
+          foreach ($required in @('onyx-rust.exe','onyx-rust.dll','libcef.dll','chrome_elf.dll','resources.pak','icudtl.dat','locales\ar.pak','onyx-rust-icon.ico','onyx-rust-icon-128.png')) {
+            if (-not (Test-Path (Join-Path $cefOut $required))) { throw "payload missing $required" }
+          }
+          $info = (Get-Item (Join-Path $cefOut 'onyx-rust.exe')).VersionInfo
+          Write-Host "exe ProductName=$($info.ProductName) FileDescription=$($info.FileDescription) ProductVersion=$($info.ProductVersion)"
+          if ($info.ProductName -ne 'ONYX RUST') { throw "exe identity not ONYX RUST" }
+          $dllText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes((Join-Path $cefOut 'onyx-rust.dll')))
+          foreach ($marker in @('NATIVE_SHELL','ONYX Shields','onyx://shields/')) {
+            if (-not $dllText.Contains($marker)) { throw "native marker missing: $marker" }
+          }
+          if ($dllText.Contains('remote_debugging_port')) { throw "remote debugging present in native host" }
+          $files = Get-ChildItem $cefOut -Recurse -File
+          Write-Host "payload $($files.Count) files, $(($files | Measure-Object Length -Sum).Sum) bytes"
+
+      - name: Build installer package (native gate)
+        run: |
+          $outDir = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer"
+          & pwsh -NoProfile -File installer\windows\build-windows.ps1 -BrowserBuildDir cef-payload -Version $env:ONYX_VERSION -OutputDir $outDir -Force -NativeShell
+          if ($LASTEXITCODE -ne 0) { throw "installer package failed" }
+          $setup = Join-Path $outDir "OnyxRust-$env:ONYX_VERSION-stable\OnyxRustSetup.exe"
+          if (-not (Test-Path $setup)) { throw "setup missing" }
+          & $setup --self-test
+          if ($LASTEXITCODE -ne 0) { throw "setup self-test failed" }
+          $sha = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          Write-Host "setup $((Get-Item $setup).Length) bytes sha256 $sha"
+          "SETUP_SHA256=$sha" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install, launch, identity, lifecycle, screenshot, uninstall
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\OnyxRust-$env:ONYX_VERSION-stable\OnyxRustSetup.exe"
+          $onyxRoot = Join-Path $env:LOCALAPPDATA 'ONYX\ONYX-RUST'
+          $appDir = Join-Path $onyxRoot 'Application'
+          $exe = Join-Path $appDir 'onyx-rust.exe'
+          $shotDir = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-screenshot"
+          New-Item -ItemType Directory -Force -Path $shotDir | Out-Null
+          function Stop-Onyx {
+            Get-Process onyx-rust -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+          }
+          function Shot([string]$Name) {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bmp.Save((Join-Path $shotDir $Name), [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+            Write-Host "screenshot $Name"
+          }
+          function Launch-And-Check([string]$Url, [string]$ShotName) {
+            $proc = Start-Process -FilePath $exe -ArgumentList "--url=$Url" -WorkingDirectory $appDir -PassThru
+            $deadline = (Get-Date).AddSeconds(60)
+            $window = $null
+            while ((Get-Date) -lt $deadline) {
+              $window = Get-Process onyx-rust -ErrorAction SilentlyContinue |
+                Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($window) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $window) { throw "no visible ONYX window for $Url" }
+            Start-Sleep -Seconds 6
+            $window.Refresh()
+            $procs = @(Get-Process onyx-rust -ErrorAction SilentlyContinue)
+            $ws = ($procs | Measure-Object WorkingSet64 -Sum).Sum
+            Write-Host "window title='$($window.MainWindowTitle)' processes=$($procs.Count) workingSetMB=$([math]::Round($ws/1MB,1))"
+            Shot $ShotName
+            # Lifecycle: WM_CLOSE on the main window must end every process.
+            [void]$window.CloseMainWindow()
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $deadline -and (Get-Process onyx-rust -ErrorAction SilentlyContinue)) {
+              Start-Sleep -Milliseconds 500
+            }
+            $left = @(Get-Process onyx-rust -ErrorAction SilentlyContinue)
+            if ($left.Count -gt 0) { throw "orphan onyx-rust processes after WM_CLOSE: $($left.Count)" }
+            Write-Host "lifecycle clean: 0 processes after WM_CLOSE"
+          }
+          try {
+            & $setup --silent
+            if ($LASTEXITCODE -ne 0) { throw "setup --silent failed $LASTEXITCODE" }
+            Start-Sleep -Seconds 3
+            Stop-Onyx
+            if (-not (Test-Path $exe)) { throw "installed exe missing: $exe" }
+            $info = (Get-Item $exe).VersionInfo
+            Write-Host "installed ProductName=$($info.ProductName) ProductVersion=$($info.ProductVersion)"
+            if ($info.ProductName -ne 'ONYX RUST') { throw "installed identity wrong" }
+            $unKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ONYX RUST'
+            $props = Get-ItemProperty $unKey
+            Write-Host "uninstall DisplayName=$($props.DisplayName) DisplayIcon=$($props.DisplayIcon) InstallLocation=$($props.InstallLocation)"
+            # Profile marker must survive launch/uninstall (no delete-profile).
+            $userData = Join-Path $onyxRoot 'User Data'
+            New-Item -ItemType Directory -Force -Path $userData | Out-Null
+            Set-Content (Join-Path $userData 'native-ci-marker.txt') 'keep-me'
+            Launch-And-Check 'chrome://newtab/' 'native-ntp.png'
+            Launch-And-Check 'chrome://settings/help' 'native-about.png'
+            Launch-And-Check 'onyx://shields/' 'native-shields.png'
+            $log = Join-Path $userData 'onyx-native.log'
+            if (Test-Path $log) {
+              Copy-Item $log (Join-Path $shotDir 'onyx-native.log') -Force
+              Get-Content $log | Select-Object -Last 40 | Write-Host
+              $text = Get-Content $log -Raw
+              if ($text -notmatch 'SANDBOX enabled') { throw "sandbox not proven enabled in log" }
+              if ($text -notmatch 'EXIT clean') { throw "clean exit not in log" }
+            } else { throw "native host log missing" }
+            if ((Get-Content (Join-Path $userData 'native-ci-marker.txt') -Raw).Trim() -ne 'keep-me') {
+              throw "profile marker lost"
+            }
+          } finally {
+            Stop-Onyx
+            $installedSetup = Join-Path $appDir "$env:ONYX_VERSION\setup.exe"
+            if (Test-Path $installedSetup) {
+              & $installedSetup --uninstall --silent
+              Write-Host "uninstall exit $LASTEXITCODE"
+              Start-Sleep -Seconds 3
+            }
+          }
+          if (Test-Path $appDir) { throw "Application still present after uninstall" }
+          $marker = Join-Path $onyxRoot 'User Data\native-ci-marker.txt'
+          if (-not (Test-Path $marker)) { throw "profile not preserved after uninstall" }
+          Write-Host "uninstall clean, profile preserved"
+
+      - name: Upload installer artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onyx-rust-native-installer-${{ github.sha }}
+          path: artifact-staging-installer
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload screenshot artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onyx-rust-native-screenshot-${{ github.sha }}
+          path: artifact-staging-screenshot
+          if-no-files-found: warn
+          retention-days: 14

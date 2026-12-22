@@ -30,7 +30,10 @@ param(
     [string]$Channel = 'stable',
     [string]$OutputDir = (Join-Path $PSScriptRoot 'out'),
     [switch]$Force,
-    [switch]$AllowMissingChromeUi
+    [switch]$AllowMissingChromeUi,
+    # Native shell payload: Chromium UI as-is; gate checks native
+    # host markers instead of the retired custom chrome UI markers.
+    [switch]$NativeShell
 )
 $ErrorActionPreference = 'Stop'
 
@@ -63,14 +66,18 @@ Assert-PeFile $browserExe 'browser executable'
 # Abdullah chrome UI gate: markers of onyx-browser-ui.html must be
 # embedded in the exe the shortcut opens. Keep in sync with
 # ci/check_chrome_ui_gate.py MARKERS / FORBIDDEN_MARKERS.
-$chromeUiMarkers = @(
-    '<title>Onyx Rust – Browser Chrome</title>',
-    '--cream:#efe4c4',
-    '--gold:#f5c23d',
-    'class="tabbar"',
-    'class="omnibox"',
-    'ONYX RUST <svg class="i"><use href="#diamond"/>'
-)
+$chromeUiMarkers = if ($NativeShell) {
+    @('NATIVE_SHELL', 'ONYX Shields', 'onyx://shields/')
+} else {
+    @(
+        '<title>Onyx Rust – Browser Chrome</title>',
+        '--cream:#efe4c4',
+        '--gold:#f5c23d',
+        'class="tabbar"',
+        'class="omnibox"',
+        'ONYX RUST <svg class="i"><use href="#diamond"/>'
+    )
+}
 $browserBytes = [System.IO.File]::ReadAllBytes($browserExe)
 $browserText = [System.Text.Encoding]::UTF8.GetString($browserBytes)
 # CEF sandbox model: onyx-rust.exe is CEF bootstrap, the host+UI is
@@ -224,7 +231,7 @@ $manifest = [ordered]@{
     setupExeMode = 'real single-file installer, embedded hash-verified payload'
     payloadFiles = $payloadFiles
     cefRuntime   = $hasCefRuntime
-    cefModel     = $(if ($hasCefRuntime) { 'onyx-rust.exe = CEF bootstrap (sandbox on), loads onyx-rust.dll (stage7 host + Abdullah chrome UI)' } else { 'no CEF runtime in payload' })
+    cefModel     = $(if ($NativeShell) { 'onyx-rust.exe = CEF bootstrap rebranded ONYX RUST (sandbox on), loads onyx-rust.dll (native Chromium shell + Rust Shields)' } elseif ($hasCefRuntime) { 'onyx-rust.exe = CEF bootstrap (sandbox on), loads onyx-rust.dll (stage7 host + Abdullah chrome UI)' } else { 'no CEF runtime in payload' })
     icon         = [ordered]@{ path = 'onyx-rust-icon.ico (embedded in payload and setup resources)'; sha256 = $iconHash }
     files        = $files
     manifestNote = 'payload-manifest.json and SHA256SUMS.txt are not listed in files.'
