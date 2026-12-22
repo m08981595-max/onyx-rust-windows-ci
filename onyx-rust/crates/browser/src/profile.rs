@@ -170,6 +170,9 @@ pub struct Profile {
     /// `browser.ctrl_tab_mru` بعد ترحيل MRU المترجم.
     pub ctrl_tab_mru: bool,
     pub show_shields_stats: bool,
+    /// ساعة NTP: `brave.new_tab_page.show_clock` في Brave،
+    /// مسجلة افتراضيًا `false` في `brave_profile_prefs.cc`
+    /// (`kNewTabPageShowClock`)؛ القيمة المحفوظة صراحة تغلب.
     pub show_clock: bool,
     /// `brave.new_tab_page.show_background_image` من تسجيل
     /// `crates/ui` المترجم (افتراضيه true).
@@ -198,7 +201,7 @@ impl Default for Profile {
             bookmark_bar_visibility: BookmarkBarVisibilityState::OnlyShowOnNtp,
             ctrl_tab_mru: false,
             show_shields_stats: true,
-            show_clock: true,
+            show_clock: false,
             show_background_image: register_profile_prefs()
                 .iter()
                 .find(|r| r.name == ntp_prefs::NEW_TAB_PAGE_SHOW_BACKGROUND_IMAGE)
@@ -786,5 +789,24 @@ mod tests {
         let q = Profile::parse("brave.new_tab_page.show_background_image=false\n");
         assert!(!q.show_background_image);
         assert!(q.unknown_lines.is_empty());
+    }
+
+    #[test]
+    fn show_clock_default_matches_brave_registration() {
+        // تسجيل Brave: kNewTabPageShowClock افتراضيه false
+        // (brave_profile_prefs.cc)، فالبروفايل الجديد وغياب
+        // المفتاح والقيمة الفاسدة كلها بلا ساعة NTP.
+        assert!(!Profile::default().show_clock);
+        assert!(!Profile::parse("").show_clock);
+        assert!(!Profile::parse("show_clock=banana\n").show_clock);
+        assert!(Profile::default()
+            .serialize()
+            .contains("show_clock=false\n"));
+        // قيمة محفوظة صريحة true تبقى محترمة وتدور كما هي.
+        let p = Profile::parse("show_clock=true\n");
+        assert!(p.show_clock);
+        assert!(p.serialize().contains("show_clock=true\n"));
+        assert!(Profile::parse(&p.serialize()).show_clock);
+        assert!(!Profile::parse("show_clock=false\n").show_clock);
     }
 }

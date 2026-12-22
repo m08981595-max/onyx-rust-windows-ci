@@ -2006,7 +2006,6 @@ name = "onyx-rust-browser-ui"
 version = "0.1.1"
 dependencies = [
  "chacha20poly1305",
- "hmac",
  "onyx-rust-adblock",
  "onyx-rust-browser-data",
  "onyx-rust-extensions",
@@ -2019,7 +2018,6 @@ dependencies = [
  "onyx-rust-updater",
  "onyx-rust-wallet",
  "onyx-rust-win-host",
- "rusqlite",
  "serde_json",
  "sha2",
 ]
