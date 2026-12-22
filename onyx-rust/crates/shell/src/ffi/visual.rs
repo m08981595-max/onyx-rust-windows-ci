@@ -189,6 +189,13 @@ pub unsafe extern "C" fn onyx_toolbar_cluster(window_width: c_int) -> c_int {
     crate::brave_layout::toolbar_cluster(window_width)
 }
 
+/// FIX-C: عرض اللوحة الجانبية النسبي بمنطق
+/// `brave_layout::sidebar_panel_width` المختبر.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_sidebar_panel_width(window_width: c_int) -> c_int {
+    crate::brave_layout::sidebar_panel_width(window_width)
+}
+
 /// عرض رقاقة مجموعة وقصّ اسمها المعلن (VIS-09).
 #[no_mangle]
 pub unsafe extern "C" fn onyx_group_chip_layout(

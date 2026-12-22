@@ -138,6 +138,7 @@ fn main() -> eframe::Result {
             greeting: &greeting,
             stats: (0, 0, 0),
             widgets: NtpWidgets::default(),
+            ..NtpView::default()
         };
         print!("{}", render_start_page_html_with(&NTP_SHORTCUTS, &view));
         return Ok(());

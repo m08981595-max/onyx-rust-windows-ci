@@ -444,15 +444,25 @@ def main():
                 # داكنًا فأحمر px=0 وقائمة بيضاء مرسومة
                 # كاملة في لقطة 2026-12-21؛ هذا يقيس الصف
                 # نفسه لا خلفية الصفحة خلفه.)
+                # GAPSR-01: حافة القائمة السفلية تُقاس من
+                # البكسل (آخر صف أبيض كثيف) لا صندوق ثابت؛
+                # الصف الأخير كامل فوق الحافة وداخل النافذة
+                # ولو انتهت القائمة قبل قاع النافذة بهامش.
+                panel_bottom = max(
+                    y for y in range(100, H)
+                    if count_color(im, lambda c: min(c) > 230,
+                                   (10, y, 334, y + 1)) > 200)
                 bottom_light = count_color(
                     im, lambda c: min(c) > 230,
-                    (10, H - 60, 334, H - 8))
+                    (10, panel_bottom - 40, 334, panel_bottom + 1))
                 bottom_ink = count_color(
                     im, lambda c: max(c) < 90,
-                    (10, H - 60, 334, H - 8))
+                    (10, panel_bottom - 40, 334, panel_bottom + 1))
                 check("menu bottom row inside window",
-                      bottom_light > 10000 and bottom_ink > 100,
-                      "light=%d ink=%d" % (bottom_light, bottom_ink))
+                      700 < panel_bottom <= H - 8
+                      and bottom_light > 6000 and bottom_ink > 20,  # حبر الصف نفسه لا خلفية الصفحة
+                      "bottom=%d light=%d ink=%d"
+                      % (panel_bottom, bottom_light, bottom_ink))
             # عنوان تبويب الإعدادات يُفحص في الجلسة بعد الإيقاف.
             logs.append(app.stop())
             if name.startswith("06"):

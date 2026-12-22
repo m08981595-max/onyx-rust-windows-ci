@@ -137,6 +137,63 @@ fn shields_decide_full_ffi_redirect_rewrite_unknown() {
 }
 
 #[test]
+fn shields_ffi_allow_and_no_injection_gates() {
+    // بوابتا أداء/حقن عند حد FFI: Allow يمر حتى مع
+    // قاعدة حاجبة صريحة، ولا GPC/تجميل = حقن فارغ؛
+    // والوضع القياسي مع القاعدة نفسها يحجب كالمعتاد.
+    use std::ffi::CString;
+    let url = CString::new("https://ads.example/x.js").unwrap();
+    let fp = CString::new("https://news.example/").unwrap();
+    let script = CString::new("script").unwrap();
+    let custom = CString::new("||ads.example^\n").unwrap();
+    let host = CString::new("news.example").unwrap();
+    unsafe {
+        assert_eq!(
+            onyx_shields_decide(
+                url.as_ptr(),
+                fp.as_ptr(),
+                script.as_ptr(),
+                2,
+                custom.as_ptr()
+            ),
+            0
+        );
+        assert_eq!(
+            onyx_shields_decide(
+                url.as_ptr(),
+                fp.as_ptr(),
+                script.as_ptr(),
+                1,
+                custom.as_ptr()
+            ),
+            1
+        );
+        let mut out = vec![0 as c_char; 4096];
+        assert_eq!(
+            onyx_injection_js(
+                host.as_ptr(),
+                0,
+                0,
+                custom.as_ptr(),
+                out.as_mut_ptr(),
+                out.len() as c_int
+            ),
+            0
+        );
+        assert!(
+            onyx_injection_js(
+                host.as_ptr(),
+                1,
+                0,
+                custom.as_ptr(),
+                out.as_mut_ptr(),
+                out.len() as c_int
+            ) > 0
+        );
+    }
+}
+
+#[test]
 fn write_out_never_truncates_silently() {
     // S7-15: ما يتسع مع صفر النهاية يمر، وما لا يتسع
     // يرجع -2 دون كتابة جزئية في البفر.

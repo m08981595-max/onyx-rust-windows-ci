@@ -2,7 +2,8 @@ use std::ffi::{c_char, c_int};
 
 use onyx_rust_shields::{CookieBlockMode, HttpsUpgradeMode};
 
-use crate::engine::{EngineBoundary, EngineRequest, EngineTabId, RequestDecision};
+use crate::boundary_core::BoundaryCore;
+use crate::engine::{EngineRequest, EngineTabId, RequestDecision};
 use crate::shields_engine::{
     filter_set_cookie_headers, https_upgrade, strip_cookie_header, ShieldsDecision,
 };
@@ -71,19 +72,20 @@ unsafe fn shields_decide_inner(
         is_navigation: false,
         ads_mode,
     };
+    // بوابة السماح قبل نسخ نص الفلاتر/القفل: وضع Allow
+    // لا يحجب شيئًا مهما كانت القوائم، فلا مزامنة ولا
+    // مقارنة نص كامل لكل طلب على موقع مسموح.
+    if ads_mode == 2 {
+        return 0;
+    }
     let custom = unsafe { cstr(custom_filters) };
-    with_core(|core| {
-        core.set_custom_filters(&custom);
-        let decision = if use_cname {
-            core.decide_request_with_cname(&request)
-        } else {
-            core.decide_request(&request)
-        };
-        match decision {
-            RequestDecision::Block => 1,
-            _ => 0,
-        }
-    })
+    // لقطة محرك تحت القفل لحظيًا، والقرار (ومعه انتظار
+    // CNAME) خارجه: لا طلب يجمّد بقية التبويبات/العدّادات.
+    let (engine, resolver) = with_core(|core| core.shields_snapshot(&custom));
+    match BoundaryCore::decide_binary_snapshot(&engine, &resolver, &request, use_cname) {
+        RequestDecision::Block => 1,
+        _ => 0,
+    }
 }
 
 /// كتابة بايتات ثنائية (جسم مورد redirect قد يحمل
@@ -140,12 +142,14 @@ pub unsafe extern "C" fn onyx_shields_decide_full(
         is_navigation: false,
         ads_mode,
     };
+    if ads_mode == 2 {
+        return 0; // Allow: مرور بلا نسخ فلاتر/قفل (أعلاه)
+    }
     let custom = unsafe { cstr(custom_filters) };
     let method = unsafe { cstr(method) };
-    let decision = with_core(|core| {
-        core.set_custom_filters(&custom);
-        core.decide_request_full(&request, &method, use_cname != 0)
-    });
+    let (engine, resolver) = with_core(|core| core.shields_snapshot(&custom));
+    let decision =
+        BoundaryCore::decide_snapshot(&engine, &resolver, &request, &method, use_cname != 0);
     match decision {
         ShieldsDecision::Continue => 0,
         ShieldsDecision::Block => 1,
@@ -211,12 +215,15 @@ pub unsafe extern "C" fn onyx_injection_js(
     out: *mut c_char,
     cap: c_int,
 ) -> c_int {
+    // بوابة حقن: لا GPC ولا تجميل = لا سكربت، بلا نسخ
+    // فلاتر ولا قفل ولا بناء JS علامة وحيدة لكل إطار.
+    if gpc == 0 && cosmetic == 0 {
+        return unsafe { write_out("", out, cap) };
+    }
     let host = unsafe { cstr(host) };
     let custom = unsafe { cstr(custom_filters) };
-    let js = with_core(|core| {
-        core.set_custom_filters(&custom);
-        core.injection_js(&host, gpc != 0, cosmetic != 0)
-    });
+    let (engine, _resolver) = with_core(|core| core.shields_snapshot(&custom));
+    let js = engine.injection_js(&host, gpc != 0, cosmetic != 0);
     unsafe { write_out(&js, out, cap) }
 }
 

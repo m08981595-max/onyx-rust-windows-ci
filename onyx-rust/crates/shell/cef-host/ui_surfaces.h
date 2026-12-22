@@ -128,14 +128,14 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        ";background:" + bg_css + ";min-height:100vh}"
        "a{color:inherit}"
        ".wrap{max-width:760px;margin:0 auto;text-align:center;padding:64px 20px 170px}"
-       // WAVE11-UI: صندوق Leo «Ask anything» الأبيض كما
-       // Brave (لا صندوق بحث مركزي داكن).
-       "form{margin:0 auto;max-width:440px}"
+       // FIX-A: صندوق بحث المحرك المختار بعرض Brave
+       // المتناسق (~560×48)، لا صندوق مساعد.
+       "form{margin:0 auto;max-width:560px}"
        ".searchbox{display:flex;align-items:center;gap:10px;height:48px;"
        "border-radius:12px;background:#fff;"
        "border:1px solid rgba(0,0,0,.08);padding:0 16px;"
        "box-shadow:0 4px 18px rgba(0,0,0,.28)}"
-       ".searchbox svg{flex:0 0 auto;color:#fb542b}"
+       ".searchbox svg{flex:0 0 auto;color:#5f6368}"
        ".searchbox input{flex:1;border:0;background:transparent;color:#202124;"
        "font-size:15px;outline:none;min-width:0}"
        ".grid{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;"
@@ -193,6 +193,15 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        "text-decoration:none;text-shadow:0 1px 6px rgba(0,0,0,.6)}"
        "@media (max-width:900px){.wrap{padding:40px 14px 30px}"
        ".cards{position:static;flex-direction:column;margin:22px 16px 40px}}"
+       // FIX-A تجاوب: صغيرة/قصيرة لا تُزحم، ومكبرة/
+       // ملء شاشة تتسع بتناسق لا تبقى مقاس نافذة صغيرة.
+       "@media (max-width:640px){.wrap{padding:28px 12px 24px}"
+       ".clock{font-size:44px}.searchbox{height:44px}"
+       ".tile{width:64px}.cards{margin:18px 12px 32px}}"
+       "@media (max-height:640px){.wrap{padding-top:28px;padding-bottom:24px}"
+       ".cards{position:static;flex-direction:column;margin:22px 16px 40px}}"
+       "@media (min-width:1600px){.wrap{max-width:880px;padding-top:88px}"
+       "form{max-width:620px}.clock{font-size:76px}}"
        ".choose{max-width:568px;margin:32px auto 0;background:#fff;color:#202124;"
        "border:1px solid rgba(199,178,128,.55);border-radius:18px;padding:22px;"
        "backdrop-filter:blur(10px);box-shadow:0 12px 36px rgba(0,0,0,.4)}"
@@ -235,15 +244,33 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
          "<a href=\"onyx://newtab?set=search_engine:google\">Google</a>"
          "<a href=\"onyx://newtab?set=search_engine:bing\">Bing</a>"
          "</div></div>";
-  } else if (g_profile.show_search_box)  // CUSR-10: private يحترم المفتاح
-  // WAVE11-UI: صندوق Leo كما Brave؛ الإرسال لصفحة Leo.
-  // CORE-CUSTOMIZE: show_search_box=false يخفيه كما
-  // search.tsx (اختيار المحرك أول تشغيل يسبقه بقرارنا).
-  h += "<form action=\"onyx://leo\" method=get><div class=searchbox>"
-       "<svg width=20 height=20 viewBox='0 0 24 24'><path fill='currentColor' stroke='none' fill-rule='evenodd' d='M12 2l2.3 2.7 2.8-1.2.6 3 2.8-.2-.8 3 2.4 1.4-2 2 1.4 2.8-2.8.4.4 3-2.8-1-.8 3-2.6-1.9-.9 2.8-.9-2.8-2.6 1.9-.8-3-2.8 1 .4-3-2.8-.4 1.4-2.8-2-2 2.4-1.4-.8-3 2.8.2.6-3 2.8 1.2zM12 7.4c2.9 0 4.6 2.1 4.6 4.9 0 3.5-2.1 6.3-4.6 6.3s-4.6-2.8-4.6-6.3c0-2.8 1.7-4.9 4.6-4.9z'/><circle cx='10.2' cy='12.1' r='.95' fill='currentColor' stroke='none'/><circle cx='13.8' cy='12.1' r='.95' fill='currentColor' stroke='none'/><path d='M10.9 14.7h2.2L12 16.2z' fill='currentColor' stroke='none'/></svg>"
-       "<input name=q placeholder=\"" +
-       L("اطرح أي سؤال وابحث عن أي شيء...", "Ask anything, find anything...") +
-       "\" autofocus></div></form><div class=grid>";
+  } else if (g_profile.search_engine.empty()) {
+    // خاصة بلا محرك مختار بعد: الاختيار يُحفظ من نافذة
+    // عادية فقط (روابط set محظورة في الخاصة أصلًا)،
+    // فلا صندوق بحث يرسل لLeo/صفحة مؤقتة ولا روابط ميتة.
+    h += "<div class=choose role=dialog aria-label=\"" +
+         L("اختر محرك البحث", "Choose your search engine") +
+         "\"><h2>" + L("اختر محرك البحث", "Choose your search engine") +
+         "</h2><p>" +
+         L("لسه ما اخترتش محرك بحث. اختره من نافذة عادية، وبعدها بحث النافذة الخاصة هيروح لنفس المحرك المختار.",
+           "No search engine chosen yet. Choose one in a normal window; private-window search will then use that chosen engine.") +
+         "</p></div>";
+  } else if (g_profile.show_search_box) {
+    // FIX-A: بحث NTP يذهب لمحرك البحث المختار مباشرة
+    // (SearchAction من البروفايل، خاصة وعادية سواء)،
+    // لا لصفحة Leo/المساعد — المساعد زر/قائمة مستقلان.
+    // CORE-CUSTOMIZE: show_search_box=false يخفيه كما
+    // search.tsx (اختيار المحرك أول تشغيل يسبقه بقرارنا).
+    std::string engine = g_profile.search_engine == "google" ? "Google"
+        : g_profile.search_engine == "bing" ? "Bing" : "DuckDuckGo";
+    h += "<form action=\"" + g_profile.SearchAction() +
+         "\" method=get role=search><div class=searchbox>"
+         "<svg width=20 height=20 viewBox='0 0 24 24' fill='none' aria-hidden='true'><circle cx='10.5' cy='10.5' r='6.5' stroke='currentColor' stroke-width='2'/><path d='M15.5 15.5 L21 21' stroke='currentColor' stroke-width='2' stroke-linecap='round'/></svg>"
+         "<input name=q type=search placeholder=\"" +
+         L("ابحث بـ ", "Search with ") + engine + "..." +
+         "\" aria-label=\"" + L("ابحث بـ ", "Search with ") + engine +
+         "\" autofocus></div></form><div class=grid>";
+  }
   else
     h += "<div class=grid>";
   // CORE-NTP-FRECENCY: private بلا بلاطات إطلاقًا
@@ -406,8 +433,13 @@ static std::string SettingsHtml() {
       "font-family:'Noto Sans Arabic','Segoe UI',sans-serif;margin:0}"
       "a{color:#202124}.layout{display:flex;margin:0;"
       "align-items:flex-start;gap:0}"
-      "nav{width:266px;flex:0 0 266px;padding:26px 6px;position:sticky;"
-      "top:0;height:100vh;overflow-y:auto;scrollbar-width:none}"
+      // FIX-C متجاوب: تنقل ومحتوى بنسب من النافذة
+      // لا 266/682 ثابتة مضبوطة على صغير فتضيع
+      // مكبّرًا/ملء شاشة (مرآة settings_main_width).
+      "nav{width:clamp(220px,18vw,300px);"
+      "flex:0 0 clamp(220px,18vw,300px);padding:26px 6px;"
+      "position:sticky;top:0;height:100vh;overflow-y:auto;"
+      "scrollbar-width:none}"
       "nav::-webkit-scrollbar{display:none}"
       "nav a{display:flex;align-items:center;gap:12px;padding:9px 16px;"
       "min-height:40px;border-radius:10px;text-decoration:none;"
@@ -421,12 +453,13 @@ static std::string SettingsHtml() {
       "nav .sep{border-top:1px solid #e8eaed;margin:12px 16px}"
       "nav .brandline{display:flex;align-items:center;gap:10px;"
       "font-weight:700;font-size:21px;padding:2px 16px 22px;color:#202124}"
-      "main{flex:0 1 682px;min-width:0;width:682px;"
-      "margin-inline-start:221px;padding:26px 0 60px}"
-      "@media (max-width:1250px){main{margin-inline-start:auto;"
-      "margin-inline-end:auto}}"
-      ".panel{background:#f8f9fa;border-radius:16px;padding:22px 26px 26px;"
-      "margin-top:18px}"
+      "main{flex:1 1 auto;min-width:0;"
+      "width:min(57vw,1120px);max-width:calc(100vw - "
+      "clamp(220px,18vw,300px) - 48px);"
+      "margin-inline:auto;padding:26px 0 60px}"
+      ".panel{background:#f8f9fa;border-radius:16px;"
+      "padding:clamp(14px,2vw,22px) clamp(14px,2.4vw,26px) "
+      "clamp(16px,2.4vw,26px);margin-top:18px}"
       "h2{scroll-margin-top:18px;font-size:16px;font-weight:700;"
       "color:#202124;margin:4px 0 14px}"
       "h2.sub{margin-top:26px}"
@@ -475,9 +508,11 @@ static std::string SettingsHtml() {
       ".nameinput:focus{border-bottom-color:#1a73e8}"
       "@media (max-width:820px){.layout{flex-direction:column}"
       "nav{width:100%;flex:none;height:auto;position:static;display:flex;"
-      "flex-wrap:wrap;gap:4px;padding:16px 12px 4px}"
-      "nav .brandline{width:100%}nav .sep{display:none}"
-      "main{width:100%;max-width:100%;padding:16px 16px 48px}}"
+      "flex-wrap:nowrap;overflow-x:auto;gap:4px;padding:12px 12px 4px;"
+      "scrollbar-width:none}"
+      "nav a{flex:0 0 auto}"
+      "nav .brandline{flex:0 0 auto;padding:2px 8px}nav .sep{display:none}"
+      "main{width:100%;max-width:100%;padding:16px clamp(12px,4vw,20px) 48px}}"
       "@media (max-width:560px){.row{flex-direction:column;"
       "align-items:flex-start;gap:10px}.choices{justify-content:flex-start}}"
       "</style></head><body><div class=layout><nav>"
@@ -677,9 +712,20 @@ static std::string SettingsHtml() {
   // ── Appearance ──
   h += "<section data-sec=sec-appearance><div class=panel><h2>" +
        L("المظهر", "Appearance") + "</h2>";
+  // Fix D: سمة Brave الثلاثية أول المظهر؛ تطبق على
+  // الكروم والصفحات الداخلية والمنبثقات والويب معًا
+  // من محلل واحد (appearance.h)، لا سطح وحده.
+  row(L("السمة", "Theme"),
+      L("نفس النظام يتبع مظهر جهازك", "Same as system follows your device"),
+      ChoiceLinks("appearance_mode",
+                  {{"system", L("نفس النظام", "Same as system")},
+                   {"light", L("فاتح", "Light")},
+                   {"dark", L("داكن", "Dark")}},
+                  onyx::appearance::ModeName(AppearanceMode())),
+      "first");
   row(L("إظهار شريط الإشارات المرجعية", "Show bookmarks bar"),
       L("على صفحة علامة التبويب الجديدة", "On the new tab page"),
-      ToggleLink("bookmarks_bar", g_profile.bookmarks_bar), "first");
+      ToggleLink("bookmarks_bar", g_profile.bookmarks_bar));
   row(L("إظهار شريط الإشارات المرجعية دائمًا",
         "Always show bookmarks bar"), "",
       ToggleLink("bookmarks_bar_always", g_profile.bookmarks_bar_always));
@@ -828,10 +874,10 @@ static std::string SettingsHtml() {
   link_row(L("المحفظة", "Wallet"), "", "onyx://wallet", "only");
   h += "</div></section>";
   h += "<section data-sec=sec-leo><div class=panel><h2>" +
-       L("ليو", "Leo") + "</h2>";
-  link_row(L("الذكاء الاصطناعي Leo", "Leo AI"),
-           L("واجهة فقط؛ لا مزوّد خارجي افتراضيًا",
-             "Interface only; no external provider by default"),
+       L("مساعد ONYX", "ONYX Assistant") + "</h2>";
+  link_row(L("مساعد ONYX (واجهة فقط)", "ONYX Assistant (interface only)"),
+           L("لا خدمة ذكاء اصطناعي عندنا؛ يعمل بنموذج تضبطه أنت فقط",
+             "No AI service of ours; works only with a model you configure"),
            "onyx://leo", "only");
   h += "</div></section>";
   h += "<section data-sec=sec-search-engine><div class=panel><h2>" +
