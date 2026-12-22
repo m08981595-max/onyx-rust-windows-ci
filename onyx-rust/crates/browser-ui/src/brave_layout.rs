@@ -197,6 +197,36 @@ pub const SIDEBAR_BUTTON_MARGIN: i32 = 4;
 pub const SIDEBAR_WIDTH: i32 = SIDEBAR_BUTTON_SIZE + SIDEBAR_BUTTON_MARGIN * 2;
 /// أيقونة الشريط الجانبي الافتراضية 20 (`GetDefaultIconSize`).
 pub const SIDEBAR_ICON_SIZE: i32 = 20;
+/// FIX-C: عرض اللوحة الجانبية الافتراضي في Chromium
+/// ‏`kSidePanelDefaultContentWidth` = 360، يستعمله
+/// ‏`brave_multi_contents_view.cc:153` لعرض لوحة الويب
+/// (الثابت في Chromium upstream لا لقطة brave-core).
+pub const SIDEBAR_PANEL_DEFAULT_WIDTH: i32 = 360;
+/// FIX-C متجاوب (طلب عبد الله: النسب لا ثابت مضبوط
+/// على نافذة صغيرة فيفسد مكبّرًا): عرض اللوحة نسبة
+/// من النافذة ~27% — عند مرجع 1344 يعطي 362≈360
+/// الافتراضي — محبوس 300..480، ولا يأكل المحتوى:
+/// يترك 420 على الأقل لصفحة الويب ما أمكن.
+#[must_use]
+pub fn sidebar_panel_width(window_width: i32) -> i32 {
+    if window_width <= 0 {
+        return SIDEBAR_PANEL_DEFAULT_WIDTH;
+    }
+    let proportional = window_width * 27 / 100;
+    let capped = proportional.clamp(300, 480);
+    capped.min((window_width - SIDEBAR_WIDTH - 420).max(240))
+}
+/// FIX-C متجاوب: عرض محتوى الإعدادات نسبة لا 682
+/// ثابتة: ~57% من النافذة محبوس 560..1120 بعد حجز
+/// التنقل النسبي، فلا يضيع مكبّرًا ولا يفيض صغيرًا.
+/// مرآة CSS في ui_surfaces.h (clamp بنفس الحدود).
+#[must_use]
+pub fn settings_main_width(window_width: i32) -> i32 {
+    if window_width <= 820 {
+        return window_width.max(0);
+    }
+    (window_width * 57 / 100).clamp(560, 1120)
+}
 
 /// صندوق بحث صفحة البداية: عرض 540 في
 /// `components/brave_new_tab_ui/components/search/SearchBox.tsx`
@@ -399,6 +429,21 @@ mod tests {
             SIDEBAR_WIDTH,
             SIDEBAR_BUTTON_SIZE + SIDEBAR_BUTTON_MARGIN * 2
         );
+        // FIX-C: سكة Brave 36/28/20 ولوحة نسبية:
+        // صغير 800، مرجع 1344≈360، مكبّر/ملء 1920 بسقف.
+        assert_eq!(
+            (SIDEBAR_WIDTH, SIDEBAR_BUTTON_SIZE, SIDEBAR_ICON_SIZE),
+            (36, 28, 20)
+        );
+        assert_eq!(sidebar_panel_width(800), 300);
+        assert_eq!(sidebar_panel_width(1344), 362);
+        assert_eq!(sidebar_panel_width(1920), 480);
+        assert_eq!(sidebar_panel_width(2560), 480);
+        assert!(sidebar_panel_width(700) <= 700 - SIDEBAR_WIDTH - 420 + 60);
+        assert_eq!(settings_main_width(800), 800);
+        assert_eq!(settings_main_width(1344), 766);
+        assert_eq!(settings_main_width(1920), 1094);
+        assert_eq!(settings_main_width(2560), 1120);
         assert_eq!(NTP_SEARCH_MAX_WIDTH, 540);
         assert_eq!(
             (NTP_TILE_WIDTH, NTP_TILE_HEIGHT, NTP_TILE_ICON_SIZE),

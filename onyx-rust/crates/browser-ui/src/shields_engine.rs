@@ -356,6 +356,19 @@ impl FilterEngine {
         e.add_list(BUNDLED_FILTERS);
         e
     }
+    /// مدمجة + فلاتر مستخدم ببناء واحد ومزامنة مرآة
+    /// واحدة: `bundled()` ثم `add_list(custom)` كانا
+    /// يزامنان المرآة (استنساخ كل تجميلي/scriptlet)
+    /// مرتين عند كل تغيّر فلاتر المستخدم.
+    pub fn bundled_with_custom(custom: &str) -> Self {
+        let mut e = FilterEngine::default();
+        e.engine.add_filter_list(BUNDLED_FILTERS);
+        if !custom.is_empty() {
+            e.engine.add_filter_list(custom);
+        }
+        e.sync_mirror();
+        e
+    }
     pub fn rule_count(&self) -> usize {
         self.engine.stats().network_rules
     }
@@ -568,9 +581,10 @@ impl FilterEngine {
         if !result.matched {
             return false;
         }
-        let aggressive = mode == AdBlockMode::Aggressive
-            || host_matches(&host_of(first_party_url), "youtube.com");
-        if aggressive || is_third_party(effective_url, first_party_url) {
+        let fp_host = host_of(first_party_url);
+        let aggressive = mode == AdBlockMode::Aggressive || host_matches(&fp_host, "youtube.com");
+        if aggressive || onyx_rust_adblock::is_third_party_hosts(&host_of(effective_url), &fp_host)
+        {
             return true;
         }
         // قياسي وطرف أول: أنماط مسار صريحة كـ/ads/ فقط.
@@ -592,16 +606,30 @@ impl FilterEngine {
         // TEAM12: مطابقة مثيلات المحرك الحية بالاسم والوسائط
         // والنطاقات معًا؛ قبلها كان استثناء مثيل واحد يعيد
         // المثيل المستثنى نفسه لأن المرشح بالاسم وحده.
-        let live = self.engine.scriptlets_for(host);
+        // مجموعة تجزئة بالمفتاح الكامل بدل مسح حي×مرآة
+        // التربيعي في كل حقن.
+        let live: std::collections::HashSet<(&str, &[String], &[String], &[String])> = self
+            .engine
+            .scriptlets_for(host)
+            .iter()
+            .map(|e| {
+                (
+                    e.name.as_str(),
+                    e.args.as_slice(),
+                    e.domains.as_slice(),
+                    e.excluded_domains.as_slice(),
+                )
+            })
+            .collect();
         self.scriptlets
             .iter()
             .filter(|r| {
-                live.iter().any(|e| {
-                    e.name == r.name
-                        && e.args == r.args
-                        && e.domains == r.domains
-                        && e.excluded_domains == r.excluded_domains
-                })
+                live.contains(&(
+                    r.name.as_str(),
+                    r.args.as_slice(),
+                    r.domains.as_slice(),
+                    r.excluded_domains.as_slice(),
+                ))
             })
             .collect()
     }
@@ -659,8 +687,10 @@ impl FilterEngine {
                 );
             }
         }
+        // مثيلات المحرك الحية مباشرة (استثناءاتها مطبقة
+        // فيه) بدل مطابقة المرآة بها في كل حقن.
         for sc in if cosmetic {
-            self.scriptlets_for(host)
+            self.engine.scriptlets_for(host)
         } else {
             Vec::new()
         } {
@@ -686,6 +716,12 @@ impl FilterEngine {
                     js += &code;
                 }
             }
+        }
+        // بوابة حقن: لا GPC ولا محددات ولا إجرائية ولا
+        // scriptlet منطبق = لا سكربت أصلًا في الصفحة،
+        // بدل علامة وحيدة تُحقن في كل إطار وتُكشف للموقع.
+        if js.is_empty() {
+            return js;
         }
         js += "window.__onyx_shields_injected=true;\n";
         js
@@ -2344,6 +2380,64 @@ mod c6_tests {
         assert!(!js.contains(".ad-banner"));
         assert!(!js.contains("globalPrivacyControl"));
     }
+
+    #[test]
+    fn injection_empty_when_nothing_applies() {
+        // بوابة حقن: لا GPC ولا تجميل = فارغ تمامًا،
+        // وتجميل بلا أي قاعدة منطبقة على المضيف = فارغ
+        // أيضًا (لا علامة وحيدة تُحقن في كل إطار).
+        let e = FilterEngine::bundled();
+        assert_eq!(e.injection_js("example.com", false, false), "");
+        let bare = FilterEngine::default();
+        assert_eq!(bare.injection_js("example.com", false, true), "");
+        assert!(!e.injection_js("example.com", true, false).is_empty());
+        assert!(!e.injection_js("example.com", false, true).is_empty());
+    }
+
+    #[test]
+    fn bundled_with_custom_matches_bundled_then_add() {
+        let custom = "||custom-tracker.example^\nexample.com##.user-promo\n\
+                      example.com##+js(set-constant, userAd, true)\n";
+        let fast = FilterEngine::bundled_with_custom(custom);
+        let mut slow = FilterEngine::bundled();
+        slow.add_list(custom);
+        assert_eq!(fast.stats(), slow.stats());
+        assert_eq!(fast.cosmetic, slow.cosmetic);
+        assert_eq!(fast.scriptlets, slow.scriptlets);
+        for url in [
+            "https://custom-tracker.example/x.js",
+            "https://www.google-analytics.com/collect",
+            "https://www.youtube.com/api/stats/ads",
+            "https://cdn.example.com/app.js",
+        ] {
+            assert_eq!(
+                fast.decide_full(
+                    url,
+                    "https://example.com/",
+                    ResourceType::Script,
+                    AdBlockMode::Standard,
+                    "GET"
+                ),
+                slow.decide_full(
+                    url,
+                    "https://example.com/",
+                    ResourceType::Script,
+                    AdBlockMode::Standard,
+                    "GET"
+                ),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            fast.injection_js("example.com", true, true),
+            slow.injection_js("example.com", true, true)
+        );
+        // فارغ = المدمجة وحدها بلا تغيير.
+        assert_eq!(
+            FilterEngine::bundled_with_custom("").stats(),
+            FilterEngine::bundled().stats()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3085,6 +3179,65 @@ mod tests {
         s2.parse_into(&s.serialize());
         assert!(!s2.for_host("example.com").enabled);
         assert_eq!(s2.for_host("example.com"), s.for_host("example.com"));
+    }
+
+    /// قياس يدوي لمسار Shields الساخن (طلبات/حقن/إحصاء)
+    /// بقائمة مخصصة كبيرة واقعية الحجم؛ يُشغَّل صراحة:
+    /// `cargo test --release -p onyx-rust-browser-ui
+    /// bench_shields_hot_path -- --ignored --nocapture`
+    #[test]
+    #[ignore = "bench يدوي"]
+    fn bench_shields_hot_path() {
+        use std::time::Instant;
+        let mut custom = String::new();
+        for i in 0..20_000 {
+            custom.push_str(&format!("||ads{i}.tracker{i}.example^\n"));
+        }
+        for i in 0..2_000 {
+            custom.push_str(&format!("/generic-banner-{i}*$script,image\n"));
+            custom.push_str(&format!("##.promo-{i}\n"));
+            custom.push_str(&format!(
+                "site{i}.example##+js(set-constant, ad{i}, true)\n"
+            ));
+        }
+        let t = Instant::now();
+        let mut e = FilterEngine::bundled();
+        e.add_list(&custom);
+        println!("build bundled+custom: {:?}", t.elapsed());
+        let fp = "https://www.youtube.com/watch?v=x";
+        let urls = [
+            "https://www.youtube.com/youtubei/v1/player?key=abc",
+            "https://i.ytimg.com/vi/x/hqdefault.jpg",
+            "https://rr1---sn.googlevideo.com/videoplayback?id=1&itag=22",
+            "https://www.google-analytics.com/collect?v=1",
+            "https://static.example-cdn.com/app.js",
+        ];
+        let n = 20_000;
+        let t = Instant::now();
+        let mut blocked = 0usize;
+        for i in 0..n {
+            let d = e.decide_full(
+                urls[i % urls.len()],
+                fp,
+                ResourceType::XmlHttpRequest,
+                AdBlockMode::Standard,
+                "GET",
+            );
+            blocked += (d != ShieldsDecision::Continue) as usize;
+        }
+        println!("decide_full x{n}: {:?} blocked={blocked}", t.elapsed());
+        let t = Instant::now();
+        let mut len = 0usize;
+        for _ in 0..2_000 {
+            len += e.injection_js("www.youtube.com", true, true).len();
+        }
+        println!("injection_js youtube x2000: {:?} bytes={len}", t.elapsed());
+        let t = Instant::now();
+        let mut rules = 0usize;
+        for _ in 0..20_000 {
+            rules += e.stats().network_rules + e.rule_count();
+        }
+        println!("stats+rule_count x20000: {:?} sum={rules}", t.elapsed());
     }
 
     #[test]
