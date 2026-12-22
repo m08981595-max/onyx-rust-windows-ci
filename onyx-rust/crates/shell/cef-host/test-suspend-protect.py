@@ -26,7 +26,8 @@ import sys
 import threading
 import wave
 
-RUN = os.path.expanduser("~/.cache/cef-spike-work/run")
+RUN = os.environ.get(
+    "ONYX_RUN_DIR", os.path.expanduser("~/.cache/cef-spike-work/run"))
 BIN = os.environ.get("ONYX_BIN", os.path.join(RUN, "onyx-stage7"))
 PROFILE = "/tmp/onyx-suspend-protect-%d" % os.getpid()
 BEACONS = []
@@ -61,6 +62,24 @@ PAGES = {
     "/form": ("<title>Form</title><input id=t value=''>"
               "<script>document.getElementById('t').value="
               "'unsaved text';</script>"),
+    # REL-006: select عادي بلا selected صريح افتراضيه
+    # أول خيار، فلا يجوز أن يبقى محميًا للأبد.
+    "/select-clean": ("<title>SelectClean</title><select>"
+                      "<option>one</option><option>two</option>"
+                      "</select>"),
+    "/select-changed": ("<title>SelectChanged</title>"
+                        "<select id=s><option>one</option>"
+                        "<option>two</option></select><script>"
+                        "document.getElementById('s').selectedIndex=1"
+                        "</script>"),
+    "/select-explicit": ("<title>SelectExplicit</title><select>"
+                         "<option>one</option>"
+                         "<option selected>two</option></select>"),
+    "/select-multiple-changed": (
+        "<title>SelectMultipleChanged</title>"
+        "<select id=s multiple><option>one</option>"
+        "<option>two</option></select><script>"
+        "document.getElementById('s').selectedIndex=1</script>"),
     # نموذج غير محفوظ ثم حجب العارض كليًا: قياس الحالة
     # لا يرد أبدًا، فالحماية تعتمد على غياب مخرج غير
     # المقاس لا على قياس وصل.
@@ -238,6 +257,26 @@ def main():
                   and "reason=unsaved-form" in out
                   and "TAB_SUSPENDED_UNMEASURED" not in out,
                   out[-400:].replace("\n", " "))
+        # REL-006: افتراضي select بلا selected صريح نظيف
+        # ويُعلَّق، بينما تغييره الفعلي يبقى محميًا.
+        for path, title, should_suspend in [
+                ("/select-clean", "SelectClean", True),
+                ("/select-explicit", "SelectExplicit", True),
+                ("/select-changed", "SelectChanged", False),
+                ("/select-multiple-changed",
+                 "SelectMultipleChanged", False)]:
+            write_session(base, [("/plain", "Plain"), (path, title),
+                                 ("/plain?i=2", "Plain2")])
+            out = run_host(display, ["--suspend-idle-seconds=3"], hold=18)
+            paths = suspended_paths(out)
+            check("REL-006 %s suspension=%s" % (path, should_suspend),
+                  (path in paths) == should_suspend
+                  and "/plain" in paths
+                  and "TAB_SUSPENDED_UNMEASURED" not in out
+                  and (should_suspend or
+                       ("TAB_SUSPEND_SKIPPED_PROTECTED" in out
+                        and "reason=unsaved-form" in out)),
+                  "suspended=%s" % paths)
         # صوت مشغّل فعلًا: تكراران (فشل المراجع 2/2).
         for rep in range(2):
             write_session(base, [("/plain", "Plain"), ("/audio", "Audio"),

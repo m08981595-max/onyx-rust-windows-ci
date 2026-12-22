@@ -285,9 +285,13 @@ class Stage1RenderHandler : public CefRenderProcessHandler {
               "if(t=='password'){if(el.value&&"
               "(el.value!==el.defaultValue||d.activeElement===el))u=1;"
               "return}"
-              "if(el.tagName=='SELECT'){if(el.selectedIndex!="
-              "[...el.options].findIndex(function(o){"
-              "return o.defaultSelected}))u=1}"
+              // REL-005: select بلا selected صريح افتراضيه
+              // أول خيار (selectedIndex=0) لا -1؛ بدونه كل
+              // صفحة فيها select عادي محمية من التعليق للأبد.
+              "if(el.tagName=='SELECT'){var di=[...el.options]"
+              ".findIndex(function(o){return o.defaultSelected});"
+              "if(di<0&&!el.multiple)di=0;"
+              "if(el.selectedIndex!==di)u=1}"
               "else if(el.type=='checkbox'||el.type=='radio')"
               "{if(el.checked!==el.defaultChecked)u=1}"
               "else if(el.value!==el.defaultValue)u=1});"
