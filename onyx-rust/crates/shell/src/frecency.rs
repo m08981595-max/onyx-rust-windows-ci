@@ -369,8 +369,8 @@ mod tests {
             h.push('\n');
         }
         h.push_str("not-a-ts\thttps://corrupt.example/\tX\n");
-        h.push_str(&format!("0\thttps://zero.example/\tX\n"));
-        h.push_str(&format!("-5\thttps://neg.example/\tX\n"));
+        h.push_str("0\thttps://zero.example/\tX\n");
+        h.push_str("-5\thttps://neg.example/\tX\n");
         h.push_str("https://legacy.example/\n"); // سطر رابط وحده بلا طابع
         h.push_str(&line(0, "https://good.example/", "Good"));
         let tiles = frecency_tiles(&h, "", NOW, 12);
