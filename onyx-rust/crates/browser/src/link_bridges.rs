@@ -179,8 +179,7 @@ impl LinkRuntime {
     pub fn set_custom_filters(&mut self, text: &str) {
         if text != self.custom_filters {
             self.custom_filters = text.to_string();
-            self.filters = FilterEngine::bundled();
-            self.filters.add_list(text);
+            self.filters = FilterEngine::bundled_with_custom(text);
         }
     }
     pub fn profile(&self) -> &Profile {

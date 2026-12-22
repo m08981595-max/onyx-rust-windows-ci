@@ -401,7 +401,7 @@ pub fn render_page(page: &str, profile_dir: &Path, query: &str) -> String {
         "passwords" => passwords_page(profile_dir, &params),
         "permissions" => permissions_page(profile_dir),
         "clear-data" => clear_data_page(profile_dir),
-        "extensions" => extensions_page(profile_dir),
+        "extensions" => extensions_page(profile_dir, &params),
         "wallet" => wallet_page(profile_dir, &params),
         _ => page_shell(profile_dir, "ONYX RUST", "<p>صفحة غير معروفة.</p>"),
     }
@@ -1184,59 +1184,297 @@ fn install_extension(
     Ok(name)
 }
 
-fn extensions_page(dir: &Path) -> String {
+/// سطح الإضافات بنسب مدير إضافات Brave/Chromium:
+/// شريط أدوات 56px (عنوان + بحث حقيقي في المثبتة)،
+/// شريط وضع مطور بالتثبيت المحلي unpacked وحده —
+/// لا زر متجر ولا حزم ولا تحديث بلا خدمة خلفه —
+/// وشبكة بطاقات ~340px بمفتاح تفعيل/تعطيل وحذف،
+/// كلها أفعال حقيقية على السجل المحلي. البطاقة
+/// تعرض ما في manifest فعلًا (اسم/إصدار/وصف/
+/// أذونات/معرّف)؛ لا أيقونة مخترعة (رمز عام كما
+/// الافتراضي عند غياب أيقونة) ولا تفاصيل وهمية.
+fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
     let reg = load_extensions(dir);
+    let q = params.get("q").cloned().unwrap_or_default();
+    let qlc = q.trim().to_lowercase();
+    let puzzle = "<svg width=22 height=22 viewBox=\"0 0 24 24\" fill=none aria-hidden=true>\
+        <path d=\"M10 3.5a2 2 0 0 1 4 0V5h4.5A1.5 1.5 0 0 1 20 6.5V11h-1.5a2 2 0 1 0 0 4H20v4.5\
+        A1.5 1.5 0 0 1 18.5 21H14v-1.5a2 2 0 1 0-4 0V21H5.5A1.5 1.5 0 0 1 4 19.5V15h1.5a2 2 0 1 0 0-4H4V6.5\
+        A1.5 1.5 0 0 1 5.5 5H10V3.5Z\" stroke=currentColor stroke-width=1.7 stroke-linejoin=round/></svg>";
     let mut cards = String::new();
+    let mut shown = 0usize;
     for e in &reg.items {
+        if !qlc.is_empty()
+            && !e.name.to_lowercase().contains(&qlc)
+            && !e.description.to_lowercase().contains(&qlc)
+            && !e.id.contains(&qlc)
+        {
+            continue;
+        }
+        shown += 1;
         let sensitive = sensitive_permissions(e);
+        let mut perms: Vec<String> = e.permissions.clone();
+        perms.extend(e.host_permissions.iter().cloned());
+        let perms_text = if perms.is_empty() {
+            "بدون أذونات معلنة".to_string()
+        } else {
+            format!("الأذونات: {}", perms.join("، "))
+        };
+        let sensitive_html = if sensitive.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<p class=warn>أذونات حساسة: {}</p>",
+                esc(&sensitive.join("، "))
+            )
+        };
         let obstacle = if e.has_background || e.has_popup {
-            "<p class=warn>⚠ لها background/نافذة: CEF Alloy لا واجهة إضافات له، \
-             فتعمل content scripts فقط (عيب موثق).</p>"
+            "<p class=warn>لها background/نافذة منبثقة غير مدعومة بعد؛ \
+             تعمل content scripts فقط.</p>"
         } else {
             ""
         };
+        let desc = if e.description.trim().is_empty() {
+            "بدون وصف في manifest.".to_string()
+        } else {
+            e.description.clone()
+        };
         cards.push_str(&format!(
-            "<div class=card><b>{}</b> {} · MV{} · {}<br>\
-             <span class=muted>{}</span><br>أذونات: {}<br>حساسة: {}<br>{obstacle}\
-             <a href=\"onyx://extensions?action={}&id={}\">{}</a> · \
-             <a href=\"onyx://extensions?action=remove&id={}&confirm=1\">حذف</a></div>",
-            esc(&e.name),
-            esc(&e.version),
-            e.manifest_version,
-            if e.enabled {
-                "مفعّلة"
-            } else {
-                "معطلة"
-            },
-            esc(&e.description),
-            esc(&e.permissions.join(", ")),
-            esc(&sensitive.join(", ")),
-            if e.enabled { "disable" } else { "enable" },
-            e.id,
-            if e.enabled {
-                "تعطيل"
-            } else {
-                "تفعيل"
-            },
-            e.id
+            "<article class=\"card{off}\">\
+             <div class=head><span class=icon>{puzzle}</span>\
+             <div class=titlebox><div class=name title=\"{name}\">{name}</div>\
+             <div class=ver>الإصدار {version} · MV{mv}</div></div></div>\
+             <p class=desc>{desc}</p>\
+             <p class=meta title=\"{perms}\">{perms}</p>{sensitive_html}{obstacle}\
+             <p class=id dir=ltr>{id}</p>\
+             <div class=foot>\
+             <a class=remove href=\"onyx://extensions?action=remove&amp;id={id}&amp;confirm=1\">إزالة</a>\
+             <span class=spacer></span><span class=state>{state}</span>\
+             <a class=\"switch{on}\" role=switch aria-checked={checked} \
+             aria-label=\"{toggle_label}: {name}\" \
+             href=\"onyx://extensions?action={action}&amp;id={id}\"><i></i></a>\
+             </div></article>",
+            off = if e.enabled { "" } else { " off" },
+            puzzle = puzzle,
+            name = esc(&e.name),
+            version = esc(&e.version),
+            mv = e.manifest_version,
+            desc = esc(&desc),
+            perms = esc(&perms_text),
+            sensitive_html = sensitive_html,
+            obstacle = obstacle,
+            id = e.id,
+            state = if e.enabled { "مفعّلة" } else { "معطّلة" },
+            on = if e.enabled { " on" } else { "" },
+            checked = e.enabled,
+            toggle_label = if e.enabled { "تعطيل" } else { "تفعيل" },
+            action = if e.enabled { "disable" } else { "enable" },
         ));
     }
-    if cards.is_empty() {
-        cards = "<p class=muted>لا إضافات مثبتة.</p>".into();
-    }
-    page_shell(
-        dir,
-        "الإضافات",
-        &format!(
-            "<div class=card><form action=\"onyx://extensions\" method=get>\
-             <input type=hidden name=action value=install>\
-             <input name=path placeholder=\"مسار مجلد إضافة unpacked\" size=44><br>\
-             <label><input type=checkbox name=confirm value=1> \
-             راجعت أذونات الإضافة في manifest وأوافق على تفعيلها</label> \
-             <button>تثبيت unpacked</button></form>\
-             <p class=muted>التثبيت من متجر Chrome غير متاح على CEF Alloy (عائق موثق)؛ \
-             content scripts للإضافات المفعلة تُحقن في الصفحات المطابقة.</p></div>{cards}"
-        ),
+    let body = if shown == 0 {
+        if reg.items.is_empty() {
+            format!(
+                "<section class=empty><span class=empty-icon>{puzzle}</span>\
+                 <h2>لا إضافات مثبتة</h2>\
+                 <p>ثبّت إضافة محلية من مجلد unpacked في شريط وضع المطور أعلاه.</p></section>"
+            )
+        } else {
+            format!(
+                "<section class=empty><span class=empty-icon>{puzzle}</span>\
+                 <h2>لا نتائج مطابقة</h2>\
+                 <p>لا إضافة مثبتة تطابق «{}». \
+                 <a href=\"onyx://extensions\">عرض الكل</a></p></section>",
+                esc(q.trim())
+            )
+        }
+    } else {
+        format!("<section class=grid aria-label=\"الإضافات المثبتة\">{cards}</section>")
+    };
+    let notice = take_notice(dir);
+    let notice_html = if notice.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=notice role=status>{}</p>", esc(&notice))
+    };
+    let (lang_code, ui_dir) = ui_lang_dir(dir);
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="{lang_code}" dir="{ui_dir}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الإضافات — ONYX RUST</title>
+<link rel="icon" type="image/png" href="data:image/png;base64,{favicon}">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; min-height: 100dvh; overflow-x: hidden;
+         background: #1a1b21; color: #ececf1;
+         font-family: 'Noto Sans Arabic', 'Segoe UI', system-ui, sans-serif; }}
+  a {{ color: #8ab4f8; text-decoration: none; }}
+  a:hover {{ text-decoration: underline; }}
+  .toolbar {{ position: sticky; top: 0; z-index: 2; height: 56px;
+              display: flex; align-items: center; gap: 18px;
+              padding: 0 clamp(14px, 2vw, 28px);
+              background: #21222a; border-bottom: 1px solid #33343f; }}
+  .toolbar h1 {{ margin: 0; flex: none; font-size: 17px; font-weight: 600; white-space: nowrap;
+                 display: flex; align-items: center; gap: 10px; }}
+  .toolbar h1 svg {{ color: #a7a8b3; }}
+  form.search {{ flex: 1 1 auto; min-width: 0; max-width: 680px;
+                 margin-inline: auto; position: relative; }}
+  form.search svg {{ position: absolute; inset-inline-end: 14px; top: 50%;
+                     transform: translateY(-50%); color: #a7a8b3; pointer-events: none; }}
+  form.search input {{ width: 100%; height: 36px; padding: 0 16px; padding-inline-end: 40px;
+                       font: inherit; font-size: 14px; color: #ececf1;
+                       background: #2b2c34; border: 1px solid transparent;
+                       border-radius: 18px; outline: none; }}
+  form.search input::placeholder {{ color: #a7a8b3; }}
+  form.search input:focus {{ border-color: #8ab4f8; background: #26272f; }}
+  .count {{ font-size: 13px; color: #a7a8b3; white-space: nowrap; }}
+  .wrap {{ width: 100%; max-width: 1720px; margin: 0 auto;
+           padding: 20px clamp(14px, 2.5vw, 36px) 44px; }}
+  .notice {{ margin: 0 0 16px; padding: 10px 16px; font-size: 14px; border-radius: 8px;
+             background: rgba(46,74,52,.55); border: 1px solid rgba(130,190,140,.45); }}
+  .devbar {{ padding: 14px 18px 12px; margin-bottom: 20px; background: #21222a;
+             border: 1px solid #33343f; border-radius: 12px; }}
+  .devbar .dev-title {{ font-size: 14px; font-weight: 600; }}
+  .devbar .dev-note {{ font-size: 12.5px; color: #a7a8b3; margin-inline-start: 10px; }}
+  form.install {{ display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+                  margin-top: 12px; }}
+  form.install input[type=text] {{ flex: 1 1 min(300px, 100%); min-width: 0; height: 36px;
+                  padding: 0 14px; font: inherit; font-size: 13.5px; color: #ececf1;
+                  background: #2b2c34; border: 1px solid #3c3d47;
+                  border-radius: 8px; outline: none; }}
+  form.install input[type=text]:focus {{ border-color: #8ab4f8; }}
+  form.install label {{ display: flex; align-items: center; gap: 7px;
+                        font-size: 13px; color: #c9cad2; cursor: pointer; }}
+  form.install button {{ height: 36px; padding: 0 18px; font: inherit; font-size: 13.5px;
+                  font-weight: 600; color: #8ab4f8; background: transparent;
+                  border: 1px solid #4a4b58; border-radius: 18px; cursor: pointer; }}
+  form.install button:hover {{ background: rgba(138,180,248,.12); border-color: #8ab4f8; }}
+  .devbar .honest {{ margin: 10px 0 0; font-size: 12.5px; line-height: 1.6; color: #a7a8b3; }}
+  .grid {{ display: grid; gap: 16px; justify-content: center;
+           grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 400px)); }}
+  .card {{ display: flex; flex-direction: column; min-height: 188px;
+           padding: 18px 20px 14px; background: #26272f;
+           border: 1px solid #36373f; border-radius: 12px; }}
+  .card .head {{ display: flex; align-items: center; gap: 14px; min-width: 0; }}
+  .card .icon {{ flex: none; width: 40px; height: 40px; display: grid; place-items: center;
+                 color: #a7a8b3; background: #31323c; border-radius: 10px; }}
+  .card .titlebox {{ min-width: 0; }}
+  .card .name {{ font-size: 15px; font-weight: 600; line-height: 1.35;
+                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .card .ver {{ font-size: 12.5px; color: #a7a8b3; margin-top: 2px; }}
+  .card .desc {{ margin: 12px 0 0; font-size: 13px; line-height: 1.6; color: #c9cad2;
+                 display: -webkit-box; -webkit-line-clamp: 2;
+                 -webkit-box-orient: vertical; overflow: hidden; }}
+  .card .meta {{ margin: 8px 0 0; font-size: 12px; color: #a7a8b3;
+                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .card .warn {{ margin: 6px 0 0; font-size: 12.5px; line-height: 1.55; color: #f0b35e; }}
+  .card .id {{ margin: 8px 0 0; font-size: 11px; color: #83848f;
+               font-family: Consolas, 'Courier New', monospace;
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .card.off .head, .card.off .desc, .card.off .meta, .card.off .id {{ opacity: .5; }}
+  .card .foot {{ margin-top: auto; padding-top: 14px; display: flex; align-items: center;
+                 gap: 12px; border-top: 1px solid #33343f; }}
+  .card .remove {{ font-size: 13.5px; font-weight: 600; color: #f28b82; }}
+  .card .spacer {{ flex: 1; }}
+  .card .state {{ font-size: 13px; color: #a7a8b3; }}
+  .switch {{ position: relative; flex: none; width: 36px; height: 20px;
+             border-radius: 999px; background: #4a4b55; }}
+  .switch i {{ position: absolute; top: 3px; inset-inline-start: 3px;
+               width: 14px; height: 14px; border-radius: 50%; background: #ececf1; }}
+  .switch.on {{ background: #8ab4f8; }}
+  .switch.on i {{ inset-inline-start: 19px; background: #1a1b21; }}
+  .empty {{ text-align: center; padding: 72px 20px; color: #a7a8b3; }}
+  .empty-icon {{ display: inline-grid; place-items: center; width: 64px; height: 64px;
+                 color: #83848f; background: #26272f; border: 1px solid #36373f;
+                 border-radius: 16px; }}
+  .empty-icon svg {{ width: 32px; height: 32px; }}
+  .empty h2 {{ margin: 18px 0 6px; font-size: 17px; font-weight: 600; color: #ececf1; }}
+  .empty p {{ margin: 0; font-size: 13.5px; }}
+  @media (max-width: 720px) {{
+    .toolbar {{ padding: 0 14px; gap: 12px; }}
+    .count {{ display: none; }}
+    .wrap {{ padding: 16px 14px 36px; }}
+    .grid {{ grid-template-columns: 1fr; }}
+    .devbar {{ padding: 14px; }}
+    form.install label {{ flex: 1 1 200px; }}
+  }}
+  /* نافذة صغيرة: شريط واحد مضغوط بلا فيض أفقي،
+     بطاقة بعرض الشاشة وزر تثبيت كامل العرض. */
+  @media (max-width: 480px) {{
+    .toolbar {{ height: 52px; padding: 0 12px; gap: 10px; }}
+    .toolbar h1 {{ font-size: 15px; gap: 7px; }}
+    .toolbar h1 svg {{ width: 18px; height: 18px; }}
+    form.search input {{ height: 34px; font-size: 13px; padding-inline-end: 34px; }}
+    .wrap {{ padding: 12px 12px 32px; }}
+    .devbar {{ margin-bottom: 14px; }}
+    .devbar .dev-note {{ display: block; margin: 3px 0 0; }}
+    form.install button {{ width: 100%; }}
+    .card {{ min-height: 0; padding: 16px 16px 12px; }}
+    .card .icon {{ width: 36px; height: 36px; }}
+    .empty {{ padding: 44px 12px; }}
+  }}
+  /* مكبّرة/ملء شاشة كبيرة: أعمدة أكثر بنفس عرض
+     البطاقة، لا بطاقات متمددة ولا فراغ جانبي ضخم. */
+  @media (min-width: 1600px) {{
+    .toolbar {{ padding: 0 36px; }}
+    form.search {{ max-width: 760px; }}
+    .wrap {{ padding-top: 24px; }}
+    .grid {{ gap: 20px; }}
+  }}
+  @media (display-mode: fullscreen) {{
+    .wrap {{ max-width: 1840px; }}
+  }}
+  /* ارتفاع صغير (تقسيم/ملء شاشة أفقي قصير). */
+  @media (max-height: 560px) {{
+    .wrap {{ padding-top: 14px; }}
+    .devbar {{ margin-bottom: 14px; }}
+    .empty {{ padding: 36px 16px; }}
+  }}
+</style>
+</head>
+<body>
+  <header class="toolbar">
+    <h1>{puzzle}الإضافات</h1>
+    <form class="search" action="onyx://extensions" method="get" role="search">
+      <input type="text" name="q" value="{q}" placeholder="بحث في الإضافات المثبتة"
+             aria-label="بحث في الإضافات المثبتة">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="m16.5 16.5 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </form>
+    <span class="count">المثبتة: {total}</span>
+  </header>
+  <main class="wrap">
+    {notice_html}
+    <section class="devbar" aria-label="وضع المطور">
+      <span class="dev-title">وضع المطور</span>
+      <span class="dev-note">التثبيت المحلي فقط</span>
+      <form class="install" action="onyx://extensions" method="get">
+        <input type="hidden" name="action" value="install">
+        <input type="text" name="path" dir="ltr" placeholder="مسار مجلد إضافة unpacked"
+               aria-label="مسار مجلد إضافة unpacked">
+        <label><input type="checkbox" name="confirm" value="1">
+          راجعت أذونات manifest وأوافق على التفعيل</label>
+        <button>تحميل إضافة غير مضغوطة</button>
+      </form>
+      <p class="honest">لا متجر إضافات مربوط هنا، فلا تثبيت إلا من مجلد محلي.
+        بدون تعليم الموافقة يعرض التثبيتُ الأذوناتِ للمراجعة أولًا ولا يثبّت.
+        تعمل content scripts للإضافات المفعّلة في الصفحات المطابقة؛
+        background والنوافذ المنبثقة غير مدعومة بعد.</p>
+    </section>
+    {body}
+  </main>
+</body>
+</html>
+"#,
+        lang_code = lang_code,
+        ui_dir = ui_dir,
+        favicon = crate::start_page::FAVICON_PNG_B64,
+        puzzle = puzzle,
+        q = esc(&q),
+        total = reg.items.len(),
+        notice_html = notice_html,
+        body = body,
     )
 }
 
@@ -2577,6 +2815,90 @@ mod tests {
         assert_eq!(log, "EXTENSION_INSTALLED");
         assert!(extension_scripts_js(&dir, "https://www.example.com/").contains("__ext_test"));
         assert!(extension_scripts_js(&dir, "https://other.org/").is_empty());
+    }
+
+    #[test]
+    fn extensions_page_brave_proportions_honest_actions() {
+        let dir = temp_dir("ext-page");
+        // فارغة: حالة فارغة صريحة وشريط مطور بالتثبيت
+        // المحلي وحده، بلا متجر/حزم/تحديث وهمي.
+        let html = render_page("extensions", &dir, "");
+        for needle in [
+            "class=\"toolbar\"",
+            "بحث في الإضافات المثبتة",
+            "المثبتة: 0",
+            "وضع المطور",
+            "تحميل إضافة غير مضغوطة",
+            "لا إضافات مثبتة",
+            "لا متجر إضافات مربوط هنا",
+            "minmax(min(340px, 100%), 400px)",
+            "max-width: 1720px",
+            "@media (max-width: 480px)",
+            "@media (min-width: 1600px)",
+            "display-mode: fullscreen",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        for fake in [
+            "Chrome",
+            "Brave",
+            "حزم الإضافة",
+            "تحديث الإضافات",
+            "متجر الويب",
+        ] {
+            assert!(!html.contains(fake), "fake surface {fake}");
+        }
+        // مثبتة حقيقية: بطاقة ببيانات manifest ومفتاح
+        // تعطيل وإزالة بنفس أفعال السجل القائمة.
+        let ext_dir = temp_dir("ext-page-src");
+        std::fs::write(
+            ext_dir.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Blocker X","version":"2.1",
+                "description":"blocks things","permissions":["tabs","storage"],
+                "background":{"service_worker":"bg.js"},
+                "content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(ext_dir.join("c.js"), "1;").unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&ext_dir.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_INSTALLED"
+        );
+        let html = render_page("extensions", &dir, "");
+        for needle in [
+            "Blocker X",
+            "الإصدار 2.1 · MV3",
+            "blocks things",
+            "أذونات حساسة: tabs",
+            "content scripts فقط",
+            "المثبتة: 1",
+            "class=\"switch on\"",
+            "aria-checked=true",
+            "action=disable",
+            "action=remove",
+            "confirm=1",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        // بحث حقيقي في المثبتة: مطابق يظهر، وغير مطابق
+        // حالة لا نتائج مع رابط عرض الكل.
+        assert!(render_page("extensions", &dir, "q=blocker").contains("Blocker X"));
+        let none = render_page("extensions", &dir, "q=zzz-no-match");
+        assert!(none.contains("لا نتائج مطابقة") && !none.contains("Blocker X"));
+        // تعطيل من مفتاح البطاقة ينعكس خافتًا وبمفتاح
+        // تفعيل، لا حالة معروضة مخالفة للسجل.
+        let id = load_extensions(&dir).items[0].id.clone();
+        handle_action("extensions", &dir, &format!("action=disable&id={id}"));
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("card off") && html.contains("معطّلة"));
+        assert!(html.contains("aria-checked=false") && html.contains("action=enable"));
     }
 
     #[test]

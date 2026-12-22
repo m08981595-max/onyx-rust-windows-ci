@@ -45,16 +45,30 @@ pub fn registrable(host: &str) -> String {
 }
 
 pub fn is_third_party(request_url: &str, first_party_url: &str) -> bool {
-    let a = registrable(&host_of(request_url));
-    let b = registrable(&host_of(first_party_url));
-    !a.is_empty() && !b.is_empty() && a != b
+    is_third_party_hosts(&host_of(request_url), &host_of(first_party_url))
 }
 
-/// `host` هو `domain` أو نطاق فرعي منه.
+/// كـ[`is_third_party`] بمضيفين مستخرجين سلفًا: مسار
+/// الفحص الساخن يحسب المضيفين مرة للطلب لا لكل قاعدة.
+pub fn is_third_party_hosts(host: &str, first_party_host: &str) -> bool {
+    if host.is_empty() || first_party_host.is_empty() {
+        return false;
+    }
+    registrable(host) != registrable(first_party_host)
+}
+
+/// `host` هو `domain` أو نطاق فرعي منه. بلا تخصيص:
+/// كانت `format!(".{domain}")` تخصص سلسلة لكل نداء،
+/// وتُستدعى لكل قاعدة مرشحة في كل طلب.
 pub fn host_matches(host: &str, domain: &str) -> bool {
     let host = host.trim_end_matches('.');
     let domain = domain.trim_end_matches('.');
-    host == domain || host.ends_with(&format!(".{domain}"))
+    if host == domain {
+        return true;
+    }
+    host.len() > domain.len()
+        && host.ends_with(domain)
+        && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
 }
 
 /// تطبيع مضيف قادم من حلّال CNAME أو قائمة: صغير، بلا نقطة

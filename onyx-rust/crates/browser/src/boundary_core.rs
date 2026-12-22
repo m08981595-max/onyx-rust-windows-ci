@@ -4,6 +4,7 @@
 //! واجهة C ABI تبقى في shell وتعيد تصدير هذا النوع.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use onyx_rust_shields::panel::{BlockedKind, ShieldsTabLog};
@@ -17,7 +18,12 @@ use crate::shields_engine::{FilterEngine, ResourceType, ShieldsDecision};
 /// مزدوج (نفس الرابط على نفس الموقع خلال ثانيتين = مرة،
 /// إصلاح R-04) + حالة تبويبات مرآة لمعرّفات المضيف.
 pub struct BoundaryCore {
-    engine: FilterEngine,
+    /// محرك خلف `Arc`: قرار الطلب (ومعه انتظار CNAME
+    /// حتى 200ms) يعمل على لقطة خارج قفل CORE العالمي،
+    /// فلا طلب مموّه واحد يجمّد طلبات كل التبويبات
+    /// وعدّادات اللوحة خلفه. القفل للعدّادات ومزامنة
+    /// الفلاتر وحدها، ولحظيًا.
+    engine: Arc<FilterEngine>,
     /// حلّال CNAME الحي المحلي لمسار طلبات stage7
     /// (`cname_dns`): كاش غير حاجب، استعلام DNS سلكي
     /// للنظام في الخلفية، فشل مفتوح دائمًا.
@@ -40,7 +46,7 @@ pub struct BoundaryCore {
 impl Default for BoundaryCore {
     fn default() -> Self {
         BoundaryCore {
-            engine: FilterEngine::bundled(),
+            engine: Arc::new(FilterEngine::bundled()),
             cname_resolver: SystemCnameResolver::from_system(),
             custom_filters: String::new(),
             site_counts: HashMap::new(),
@@ -57,8 +63,84 @@ impl BoundaryCore {
     pub fn set_custom_filters(&mut self, text: &str) {
         if text != self.custom_filters {
             self.custom_filters = text.to_string();
-            self.engine = FilterEngine::bundled();
-            self.engine.add_list(text);
+            self.engine = Arc::new(FilterEngine::bundled_with_custom(text));
+        }
+    }
+    /// لقطة قرار: مزامنة فلاتر المستخدم (إعادة بناء عند
+    /// تغيّرها فقط) ثم استنساخ `Arc` المحرك وحلّال
+    /// CNAME الرخيص؛ القرار نفسه خارج القفل عند المنادي
+    /// عبر [`BoundaryCore::decide_snapshot`].
+    pub fn shields_snapshot(
+        &mut self,
+        custom_filters: &str,
+    ) -> (Arc<FilterEngine>, SystemCnameResolver) {
+        self.set_custom_filters(custom_filters);
+        (Arc::clone(&self.engine), self.cname_resolver.clone())
+    }
+    /// قرار كامل على لقطة محرك بلا أي قفل (انظر
+    /// [`BoundaryCore::shields_snapshot`]).
+    pub fn decide_snapshot(
+        engine: &FilterEngine,
+        cname_resolver: &SystemCnameResolver,
+        request: &EngineRequest,
+        method: &str,
+        use_cname: bool,
+    ) -> ShieldsDecision {
+        if request.is_navigation {
+            return ShieldsDecision::Continue;
+        }
+        let rtype = match request.resource_type.as_str() {
+            "script" => ResourceType::Script,
+            "image" => ResourceType::Image,
+            "stylesheet" => ResourceType::Stylesheet,
+            "xmlhttprequest" => ResourceType::XmlHttpRequest,
+            "subdocument" => ResourceType::SubDocument,
+            "document" => ResourceType::Document,
+            "font" => ResourceType::Font,
+            "media" => ResourceType::Media,
+            // TEAM12: $ping/$object/$websocket كانت تسقط
+            // Other فلا تطابق قواعدها أبدًا في المضيف.
+            "ping" | "beacon" => ResourceType::Ping,
+            "object" => ResourceType::Object,
+            "websocket" => ResourceType::WebSocket,
+            _ => ResourceType::Other,
+        };
+        let mode = match request.ads_mode {
+            0 => AdBlockMode::Aggressive,
+            2 => AdBlockMode::Allow,
+            _ => AdBlockMode::Standard,
+        };
+        if use_cname
+            && mode != AdBlockMode::Allow
+            && crate::shields_engine::host_of(&request.url)
+                != crate::shields_engine::host_of(&request.first_party_url)
+        {
+            engine.decide_full_with_cname(
+                &request.url,
+                &request.first_party_url,
+                rtype,
+                mode,
+                method,
+                cname_resolver,
+            )
+        } else {
+            engine.decide_full(&request.url, &request.first_party_url, rtype, mode, method)
+        }
+    }
+    /// كـ[`BoundaryCore::decide_snapshot`] بالقرار الثنائي
+    /// القديم: redirect/المجهول حجب، وإعادة الكتابة مرور
+    /// بلا تغيير (مضيف قديم لا يطبقها).
+    pub fn decide_binary_snapshot(
+        engine: &FilterEngine,
+        cname_resolver: &SystemCnameResolver,
+        request: &EngineRequest,
+        use_cname: bool,
+    ) -> RequestDecision {
+        match Self::decide_snapshot(engine, cname_resolver, request, "GET", use_cname) {
+            ShieldsDecision::Block
+            | ShieldsDecision::BlockUnknownRedirect(_)
+            | ShieldsDecision::Redirect(_) => RequestDecision::Block,
+            ShieldsDecision::Continue | ShieldsDecision::Rewrite(_) => RequestDecision::Continue,
         }
     }
     /// تسجيل حجب؛ يعيد عدّاد الموقع، أو -1 إن كان عدًّا
@@ -149,15 +231,7 @@ impl BoundaryCore {
         request: &EngineRequest,
         use_cname: bool,
     ) -> RequestDecision {
-        // المدخل الثنائي القديم: redirect/المجهول حجب،
-        // وإعادة الكتابة مرور بلا تغيير (مضيف قديم لا
-        // يطبقها — المضيف الحي يستعمل القرار الكامل).
-        match self.decide_request_full(request, "GET", use_cname) {
-            ShieldsDecision::Block
-            | ShieldsDecision::BlockUnknownRedirect(_)
-            | ShieldsDecision::Redirect(_) => RequestDecision::Block,
-            ShieldsDecision::Continue | ShieldsDecision::Rewrite(_) => RequestDecision::Continue,
-        }
+        Self::decide_binary_snapshot(&self.engine, &self.cname_resolver, request, use_cname)
     }
 
     /// قرار كامل للمضيف الحي (TEAM10): redirect يُخدم
@@ -169,47 +243,13 @@ impl BoundaryCore {
         method: &str,
         use_cname: bool,
     ) -> ShieldsDecision {
-        if request.is_navigation {
-            return ShieldsDecision::Continue;
-        }
-        let rtype = match request.resource_type.as_str() {
-            "script" => ResourceType::Script,
-            "image" => ResourceType::Image,
-            "stylesheet" => ResourceType::Stylesheet,
-            "xmlhttprequest" => ResourceType::XmlHttpRequest,
-            "subdocument" => ResourceType::SubDocument,
-            "document" => ResourceType::Document,
-            "font" => ResourceType::Font,
-            "media" => ResourceType::Media,
-            // TEAM12: $ping/$object/$websocket كانت تسقط
-            // Other فلا تطابق قواعدها أبدًا في المضيف.
-            "ping" | "beacon" => ResourceType::Ping,
-            "object" => ResourceType::Object,
-            "websocket" => ResourceType::WebSocket,
-            _ => ResourceType::Other,
-        };
-        let mode = match request.ads_mode {
-            0 => AdBlockMode::Aggressive,
-            2 => AdBlockMode::Allow,
-            _ => AdBlockMode::Standard,
-        };
-        if use_cname
-            && mode != AdBlockMode::Allow
-            && crate::shields_engine::host_of(&request.url)
-                != crate::shields_engine::host_of(&request.first_party_url)
-        {
-            self.engine.decide_full_with_cname(
-                &request.url,
-                &request.first_party_url,
-                rtype,
-                mode,
-                method,
-                &self.cname_resolver,
-            )
-        } else {
-            self.engine
-                .decide_full(&request.url, &request.first_party_url, rtype, mode, method)
-        }
+        Self::decide_snapshot(
+            &self.engine,
+            &self.cname_resolver,
+            request,
+            method,
+            use_cname,
+        )
     }
 }
 
@@ -265,6 +305,46 @@ impl BoundaryCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shields_snapshot_decides_outside_lock_and_is_isolated() {
+        // لقطة Arc: قرار بلا قفل CORE، وتغيّر فلاتر
+        // لاحق لا يبدّل محرك لقطة قائمة (طلب جارٍ يكمل
+        // بقواعد بدئه)، واللقطة الجديدة ترى القواعد.
+        let mut core = BoundaryCore::default();
+        let req = EngineRequest {
+            tab: EngineTabId(0),
+            url: "https://custom-tracker.example/x.js".into(),
+            first_party_url: "https://news.example/".into(),
+            resource_type: "script".into(),
+            is_navigation: false,
+            ads_mode: 1,
+        };
+        let (engine, resolver) = core.shields_snapshot("");
+        assert_eq!(
+            BoundaryCore::decide_binary_snapshot(&engine, &resolver, &req, false),
+            RequestDecision::Continue
+        );
+        let (engine2, resolver2) = core.shields_snapshot("||custom-tracker.example^\n");
+        assert_eq!(
+            BoundaryCore::decide_binary_snapshot(&engine2, &resolver2, &req, false),
+            RequestDecision::Block
+        );
+        // اللقطة الأولى معزولة عن إعادة البناء.
+        assert_eq!(
+            BoundaryCore::decide_binary_snapshot(&engine, &resolver, &req, false),
+            RequestDecision::Continue
+        );
+        // Allow على اللقطة نفسها مرور دائمًا.
+        let allow = EngineRequest {
+            ads_mode: 2,
+            ..req.clone()
+        };
+        assert_eq!(
+            BoundaryCore::decide_binary_snapshot(&engine2, &resolver2, &allow, false),
+            RequestDecision::Continue
+        );
+    }
 
     #[test]
     fn wave15b_panel_log_fed_by_note_blocked_kinds() {

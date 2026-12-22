@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use crate::cname::{resolve_chain_waiting, CnameChain, CnameResolver, DEFAULT_MAX_CNAME_DEPTH};
 use crate::regex::Regex;
-use crate::url::{host_matches, host_of, is_ip_host, is_third_party, registrable, replace_host};
+use crate::url::{
+    host_matches, host_of, is_ip_host, is_third_party_hosts, registrable, replace_host,
+};
 
 /// نوع مورد الطلب (أسماء خيارات ABP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -177,6 +179,10 @@ pub struct ScriptletRule {
 struct NetworkRule {
     raw: String,
     pattern: String,
+    /// `pattern` بحروف صغيرة محسوبة عند التحليل مرة:
+    /// المطابقة غير حساسة للحالة افتراضيًا، وكانت
+    /// تُصغَّر النمط والرابط معًا لكل قاعدة في كل طلب.
+    pattern_lower: String,
     exception: bool,
     important: bool,
     third_party_only: bool,
@@ -262,6 +268,14 @@ pub struct Engine {
     /// (أنماط عامة/بدائل في النطاق) في `generic_rules`.
     domain_index: HashMap<String, Vec<usize>>,
     generic_rules: Vec<usize>,
+    /// فهارس قواعد `@@…$generichide/specifichide` وحدها:
+    /// `hide_flags` كانت تمسح كل القواعد الشبكية في كل
+    /// حقن (مرتين: تجميل + إجرائية) لتصل لهذه النادرة.
+    hide_rules: Vec<usize>,
+    /// إحصاءات محسوبة عند نهاية كل `add_filter_list`:
+    /// `stats()` كانت خمسة مسوح كاملة للقواعد، وتُستدعى
+    /// من `rule_count`/`sync_mirror` في مسارات ساخنة.
+    cached_stats: EngineStats,
     cosmetic: Vec<CosmeticRule>,
     scriptlets: Vec<ScriptletRule>,
     /// مفاتيح قواعد أُلغيت بـbadfilter قبل وصولها.
@@ -278,6 +292,30 @@ enum LineOutcome {
     Unsupported,
 }
 
+/// مشتقات طلب واحد تُحسب مرة في `check_request` وتتشاركها
+/// كل القواعد المرشحة، بدل إعادة اشتقاقها لكل قاعدة.
+struct RequestCtx {
+    host: String,
+    fp_host: String,
+    third_party: bool,
+    url_lower: String,
+    method_lower: Option<String>,
+}
+
+impl RequestCtx {
+    fn new(req: &Request) -> Self {
+        let host = host_of(req.url);
+        let fp_host = host_of(req.first_party_url);
+        RequestCtx {
+            third_party: is_third_party_hosts(&host, &fp_host),
+            url_lower: req.url.to_lowercase(),
+            method_lower: req.method.map(str::to_lowercase),
+            host,
+            fp_host,
+        }
+    }
+}
+
 impl Engine {
     pub fn new() -> Self {
         Self::default()
@@ -290,7 +328,13 @@ impl Engine {
         e
     }
 
+    /// O(1): محسوبة سلفًا في `add_filter_list` (المسار
+    /// الوحيد الذي يغيّر القواعد/العدّادات).
     pub fn stats(&self) -> EngineStats {
+        self.cached_stats
+    }
+
+    fn compute_stats(&self) -> EngineStats {
         EngineStats {
             network_rules: self.rules.len(),
             cosmetic_rules: self.cosmetic.len(),
@@ -349,13 +393,18 @@ impl Engine {
             }
         }
         self.rebuild_index();
-        self.stats()
+        self.cached_stats = self.compute_stats();
+        self.cached_stats
     }
 
     fn rebuild_index(&mut self) {
         self.domain_index.clear();
         self.generic_rules.clear();
+        self.hide_rules.clear();
         for (i, rule) in self.rules.iter().enumerate() {
+            if rule.exception && (rule.generichide || rule.specifichide) {
+                self.hide_rules.push(i);
+            }
             match index_domain(&rule.pattern) {
                 Some(domain) => self.domain_index.entry(domain).or_default().push(i),
                 None => self.generic_rules.push(i),
@@ -593,6 +642,7 @@ impl Engine {
         }
         let mut rule = NetworkRule {
             raw: line.to_string(),
+            pattern_lower: pattern.to_lowercase(),
             pattern: pattern.to_string(),
             exception,
             important: false,
@@ -738,15 +788,14 @@ impl Engine {
         LineOutcome::Added
     }
 
-    fn rule_applies(&self, rule: &NetworkRule, req: &Request) -> bool {
+    fn rule_applies(&self, rule: &NetworkRule, req: &Request, ctx: &RequestCtx) -> bool {
         if rule.generichide || rule.specifichide {
             return false; // تُستهلك تجميليًا لا شبكيًا
         }
-        let third = is_third_party(req.url, req.first_party_url);
-        if rule.third_party_only && !third {
+        if rule.third_party_only && !ctx.third_party {
             return false;
         }
-        if rule.first_party_only && third {
+        if rule.first_party_only && ctx.third_party {
             return false;
         }
         if !rule.all_types {
@@ -758,35 +807,38 @@ impl Engine {
             }
         }
         if !rule.methods.is_empty() || !rule.excluded_methods.is_empty() {
-            let Some(method) = req.method else {
+            let Some(m) = &ctx.method_lower else {
                 return false;
             };
-            let m = method.to_lowercase();
-            if !rule.methods.is_empty() && !rule.methods.contains(&m) {
+            if !rule.methods.is_empty() && !rule.methods.contains(m) {
                 return false;
             }
-            if rule.excluded_methods.contains(&m) {
+            if rule.excluded_methods.contains(m) {
                 return false;
             }
         }
-        let fp_host = host_of(req.first_party_url);
-        if !domains_apply(&rule.domains, &rule.excluded_domains, &fp_host) {
+        if !domains_apply(&rule.domains, &rule.excluded_domains, &ctx.fp_host) {
             return false;
         }
         if !rule.from_domains.is_empty()
-            && !rule.from_domains.iter().any(|d| host_matches(&fp_host, d))
+            && !rule
+                .from_domains
+                .iter()
+                .any(|d| host_matches(&ctx.fp_host, d))
         {
             return false;
         }
-        if !rule.to_domains.is_empty() {
-            let host = host_of(req.url);
-            if !rule.to_domains.iter().any(|d| host_matches(&host, d)) {
-                return false;
-            }
+        if !rule.to_domains.is_empty()
+            && !rule.to_domains.iter().any(|d| host_matches(&ctx.host, d))
+        {
+            return false;
         }
         match &rule.regex {
             Some(re) => re.is_match(req.url),
-            None => pattern_matches(&rule.pattern, req.url, rule.match_case),
+            // نمط/رابط مصغّران سلفًا (النمط عند التحليل،
+            // الرابط مرة للطلب) بدل تصغيرهما لكل قاعدة.
+            None if rule.match_case => pattern_matches_prepared(&rule.pattern, req.url, &ctx.host),
+            None => pattern_matches_prepared(&rule.pattern_lower, &ctx.url_lower, &ctx.host),
         }
     }
 
@@ -802,23 +854,39 @@ impl Engine {
         // تلغي فعلها وحده ولا تفتح حجبًا عاديًا.
         let mut exception_redirects: Vec<String> = Vec::new();
         let mut exception_remove_params: Vec<String> = Vec::new();
+        // سياق الطلب يُحسب مرة: المضيفان/الطرف الثالث/
+        // الرابط المصغّر/الطريقة كانت تُعاد لكل قاعدة
+        // مرشحة (تصغير + PSL + تخصيصات) في كل طلب.
+        let ctx = RequestCtx::new(req);
         // مرشحون: العامة + مفهرسة على لواحق مضيف الطلب،
         // بترتيب الإدخال الأصلي (قرار حتمي كالمسح الكامل).
-        let host = host_of(req.url);
-        let mut candidates: Vec<usize> = self.generic_rules.clone();
-        let mut suffix = host.as_str();
+        // دمج قوائم مرتبة أصلًا بلا استنساخ/فرز لكل طلب:
+        // كل قائمة فهارس صاعدة، فنأخذ الأصغر رأسًا كل مرة.
+        let mut lists: Vec<&[usize]> = vec![&self.generic_rules];
+        let mut suffix = ctx.host.as_str();
         loop {
             if let Some(indices) = self.domain_index.get(suffix) {
-                candidates.extend(indices.iter().copied());
+                lists.push(indices);
             }
             match suffix.split_once('.') {
                 Some((_, rest)) => suffix = rest,
                 None => break,
             }
         }
-        candidates.sort_unstable();
-        for rule in candidates.iter().map(|&i| &self.rules[i]) {
-            if !self.rule_applies(rule, req) {
+        let mut heads = vec![0usize; lists.len()];
+        loop {
+            let mut best: Option<usize> = None;
+            for (li, list) in lists.iter().enumerate() {
+                if let Some(&idx) = list.get(heads[li]) {
+                    if best.is_none_or(|b| idx < lists[b][heads[b]]) {
+                        best = Some(li);
+                    }
+                }
+            }
+            let Some(li) = best else { break };
+            let rule = &self.rules[lists[li][heads[li]]];
+            heads[li] += 1;
+            if !self.rule_applies(rule, req, &ctx) {
                 continue;
             }
             if rule.exception {
@@ -1006,18 +1074,26 @@ impl Engine {
     /// مع `@@…$generichide` (يسقط العام فقط) و`$specifichide`
     /// (يسقط الكل) حين يطابق نمطهما المضيف.
     fn hide_flags(&self, host: &str) -> (bool, bool) {
+        if self.hide_rules.is_empty() {
+            return (false, false);
+        }
         let page = format!("https://{host}/");
+        let page_lower = page.to_lowercase();
         let (mut generichide, mut specifichide) = (false, false);
-        for rule in &self.rules {
-            let applies = rule.exception
-                && (rule.generichide || rule.specifichide)
-                && match &rule.regex {
-                    Some(re) => re.is_match(&page),
-                    None => pattern_matches(&rule.pattern, &page, rule.match_case),
-                };
+        // قواعد الإخفاء مفهرسة سلفًا؛ لا مسح لكل القواعد.
+        for &i in &self.hide_rules {
+            let rule = &self.rules[i];
+            let applies = match &rule.regex {
+                Some(re) => re.is_match(&page),
+                None if rule.match_case => pattern_matches_prepared(&rule.pattern, &page, host),
+                None => pattern_matches_prepared(&rule.pattern_lower, &page_lower, host),
+            };
             if applies {
                 generichide |= rule.generichide;
                 specifichide |= rule.specifichide;
+                if generichide && specifichide {
+                    break;
+                }
             }
         }
         (generichide, specifichide)
@@ -1029,8 +1105,11 @@ impl Engine {
         if specifichide {
             return Vec::new();
         }
+        // مجموعات تجزئة بدل `contains` الخطي: بقوائم
+        // تجميلية بآلاف المحددات كان هذا تربيعيًا في كل حقن.
         let mut out: Vec<String> = Vec::new();
-        let mut excepted: Vec<String> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut excepted: HashSet<&str> = HashSet::new();
         for rule in &self.cosmetic {
             if rule.procedural.is_some() {
                 continue; // إجرائية لا تدخل كتلة CSS أبدًا
@@ -1042,12 +1121,12 @@ impl Engine {
                 continue;
             }
             if rule.exception {
-                excepted.push(rule.selector.clone());
-            } else if !out.contains(&rule.selector) {
+                excepted.insert(&rule.selector);
+            } else if seen.insert(&rule.selector) {
                 out.push(rule.selector.clone());
             }
         }
-        out.retain(|s| !excepted.contains(s));
+        out.retain(|s| !excepted.contains(s.as_str()));
         out
     }
 
@@ -1059,7 +1138,7 @@ impl Engine {
         if specifichide {
             return Vec::new();
         }
-        let excepted: Vec<&ProceduralRule> = self
+        let excepted: HashSet<(&str, &str)> = self
             .cosmetic
             .iter()
             .filter(|r| {
@@ -1068,6 +1147,7 @@ impl Engine {
                     && domains_apply(&r.domains, &r.excluded_domains, &host)
             })
             .filter_map(|r| r.procedural.as_ref())
+            .map(|p| (p.base_selector.as_str(), p.has_text.as_str()))
             .collect();
         self.cosmetic
             .iter()
@@ -1078,7 +1158,7 @@ impl Engine {
                     && domains_apply(&r.domains, &r.excluded_domains, &host)
             })
             .filter_map(|r| r.procedural.as_ref())
-            .filter(|p| !excepted.contains(p))
+            .filter(|p| !excepted.contains(&(p.base_selector.as_str(), p.has_text.as_str())))
             .collect()
     }
 
@@ -1090,30 +1170,34 @@ impl Engine {
         ids: &[&str],
         exceptions: &[&str],
     ) -> Vec<String> {
-        let excepted: Vec<&str> = self
+        let excepted: HashSet<&str> = self
             .cosmetic
             .iter()
             .filter(|r| r.exception && r.is_generic())
             .map(|r| r.selector.as_str())
             .collect();
+        let classes: HashSet<&str> = classes.iter().copied().collect();
+        let ids: HashSet<&str> = ids.iter().copied().collect();
+        let exceptions: HashSet<&str> = exceptions.iter().copied().collect();
         let mut out = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
         for rule in &self.cosmetic {
             if rule.exception
                 || rule.procedural.is_some()
                 || !rule.is_generic()
-                || exceptions.contains(&rule.selector.as_str())
-                || excepted.contains(&rule.selector.as_str())
+                || exceptions.contains(rule.selector.as_str())
+                || excepted.contains(rule.selector.as_str())
             {
                 continue;
             }
             let hit = if let Some(class) = rule.selector.strip_prefix('.') {
-                !class.contains(['.', '#', ' ', '[', ':']) && classes.contains(&class)
+                !class.contains(['.', '#', ' ', '[', ':']) && classes.contains(class)
             } else if let Some(id) = rule.selector.strip_prefix('#') {
-                !id.contains(['.', '#', ' ', '[', ':']) && ids.contains(&id)
+                !id.contains(['.', '#', ' ', '[', ':']) && ids.contains(id)
             } else {
                 false
             };
-            if hit && !out.contains(&rule.selector) {
+            if hit && seen.insert(&rule.selector) {
                 out.push(rule.selector.clone());
             }
         }
@@ -1127,18 +1211,24 @@ impl Engine {
     /// المضيف فيمرّ ما قصدته القوائم الأخرى.
     pub fn scriptlets_for(&self, host: &str) -> Vec<&ScriptletRule> {
         let host = host.to_lowercase();
-        let excepted: Vec<&ScriptletRule> = self
+        // استثناءات مفهرسة بالاسم: بلا هذا كان كل scriptlet
+        // يمسح كل الاستثناءات في كل حقن.
+        let mut excepted: HashMap<&str, Vec<&[String]>> = HashMap::new();
+        for r in self
             .scriptlets
             .iter()
             .filter(|r| r.exception && domains_apply(&r.domains, &r.excluded_domains, &host))
-            .collect();
+        {
+            excepted.entry(&r.name).or_default().push(&r.args);
+        }
         self.scriptlets
             .iter()
             .filter(|r| {
                 !r.exception
-                    && !excepted
-                        .iter()
-                        .any(|e| e.name == r.name && (e.args.is_empty() || e.args == r.args))
+                    && !excepted.get(r.name.as_str()).is_some_and(|list| {
+                        list.iter()
+                            .any(|args| args.is_empty() || *args == r.args.as_slice())
+                    })
                     && domains_apply(&r.domains, &r.excluded_domains, &host)
             })
             .collect()
@@ -1364,8 +1454,14 @@ pub fn pattern_matches(pattern: &str, url: &str, match_case: bool) -> bool {
         url_owned = url.to_lowercase();
         (pattern_owned.as_str(), url_owned.as_str())
     };
+    pattern_matches_prepared(pattern, url, &host_of(url))
+}
+
+/// كـ[`pattern_matches`] بنمط/رابط مهيأين للحالة سلفًا
+/// ومضيف مستخرج مرة: مسار الفحص الساخن لا يصغّر ولا
+/// يستخرج المضيف لكل قاعدة مرشحة.
+fn pattern_matches_prepared(pattern: &str, url: &str, host: &str) -> bool {
     if let Some(rest) = pattern.strip_prefix("||") {
-        let host = host_of(url);
         // نطاق فيه بديل (||ads*.example^): النطاق حتى ^ أو /
         // كاملًا ببدائله؛ بلا بديل: حتى ^ أو / أو * أو منفذ.
         let segment_end = rest.find(['^', '/']).unwrap_or(rest.len());
@@ -1377,13 +1473,23 @@ pub fn pattern_matches(pattern: &str, url: &str, match_case: bool) -> bool {
                 None => (rest, ""),
             }
         };
-        let domain_l = domain.to_lowercase();
+        // النطاق غير حساس للحالة حتى مع match-case (المضيف
+        // مستخرج صغيرًا أصلًا)؛ تصغير عند الحاجة فقط.
+        let domain_owned;
+        let domain_l = if domain.bytes().any(|b| b.is_ascii_uppercase())
+            || domain.chars().any(char::is_uppercase)
+        {
+            domain_owned = domain.to_lowercase();
+            domain_owned.as_str()
+        } else {
+            domain
+        };
         let host_ok = if domain_l.contains('*') {
             // ||ads*.example^ : بديل داخل النطاق، على المضيف
             // أو أي لاحقة منه.
-            let mut suffix = host.as_str();
+            let mut suffix = host;
             loop {
-                if wildcard_match(&domain_l, suffix) {
+                if wildcard_match(domain_l, suffix) {
                     break true;
                 }
                 match suffix.split_once('.') {
@@ -1392,7 +1498,7 @@ pub fn pattern_matches(pattern: &str, url: &str, match_case: bool) -> bool {
                 }
             }
         } else {
-            host_matches(&host, &domain_l)
+            host_matches(host, domain_l)
         };
         if !host_ok {
             return false;
@@ -1401,7 +1507,7 @@ pub fn pattern_matches(pattern: &str, url: &str, match_case: bool) -> bool {
             return true;
         }
         // بقية الرابط بعد المضيف (منفذ/مسار/استعلام).
-        let host_end = url.find(&host).map(|i| i + host.len()).unwrap_or(0);
+        let host_end = url.find(host).map(|i| i + host.len()).unwrap_or(0);
         let remainder = &url[host_end..];
         if let Some(after_caret) = tail.strip_prefix('^') {
             // ||example.com^/ads : ^ فاصل قبل المسار؛ المنفذ
@@ -1410,8 +1516,7 @@ pub fn pattern_matches(pattern: &str, url: &str, match_case: bool) -> bool {
                 Some(i) => &remainder[i..],
                 None => "",
             };
-            return wildcard_match(&format!("{after_caret}*"), path)
-                || wildcard_match(after_caret, path);
+            return wildcard_prefix_match(after_caret, path);
         }
         if tail.starts_with('/') {
             // ذيل مسار: يطابق المسار وحده، والمنفذ قبله
@@ -1420,26 +1525,63 @@ pub fn pattern_matches(pattern: &str, url: &str, match_case: bool) -> bool {
                 Some(i) => &remainder[i..],
                 None => "/",
             };
-            return wildcard_match(&format!("{tail}*"), path) || wildcard_match(tail, path);
+            return wildcard_prefix_match(tail, path);
         }
         // ذيل * أو :منفذ — يطابق البقية كما هي.
         let remainder = if remainder.is_empty() { "/" } else { remainder };
-        return wildcard_match(&format!("{tail}*"), remainder) || wildcard_match(tail, remainder);
+        return wildcard_prefix_match(tail, remainder);
     }
     if let Some(rest) = pattern.strip_prefix('|') {
         return match rest.strip_suffix('|') {
             Some(body) => wildcard_match(body, url),
-            None => wildcard_match(&format!("{rest}*"), url),
+            None => wildcard_prefix_match(rest, url),
         };
     }
     if let Some(body) = pattern.strip_suffix('|') {
+        if !body.contains(['*', '^']) {
+            return url.ends_with(body);
+        }
         return wildcard_match(&format!("*{body}"), url);
+    }
+    if !pattern.contains(['*', '^']) {
+        return url.contains(pattern);
     }
     wildcard_match(&format!("*{pattern}*"), url)
 }
 
-/// مطابقة كاملة بنمط `*`/`^` (برمجة ديناميكية على الحروف).
+/// `wildcard_match(pattern + "*", text)` بلا تخصيص في
+/// الحالة الشائعة (نمط حرفي = بادئة). النداء الثاني
+/// القديم بمطابقة الذيل وحده كان زائدًا: ذيل يطابق
+/// تمامًا يطابق مع `*` أخيرة فارغة حتمًا.
+fn wildcard_prefix_match(pattern: &str, text: &str) -> bool {
+    if !pattern.contains(['*', '^']) {
+        return text.starts_with(pattern);
+    }
+    wildcard_match(&format!("{pattern}*"), text)
+}
+
+/// مطابقة كاملة بنمط `*`/`^`. حالات حرفية/بادئة/لاحقة/
+/// احتواء بلا برمجة ديناميكية؛ DP للحالات المركبة وحدها
+/// (كانت DP بمصفوفتي حروف مخصصتين لكل قاعدة في كل طلب).
 fn wildcard_match(pattern: &str, text: &str) -> bool {
+    if !pattern.contains(['*', '^']) {
+        return pattern == text;
+    }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        if !prefix.contains(['*', '^']) {
+            return text.starts_with(prefix);
+        }
+    }
+    if let Some(suffix) = pattern.strip_prefix('*') {
+        if !suffix.contains(['*', '^']) {
+            return text.ends_with(suffix);
+        }
+        if let Some(inner) = suffix.strip_suffix('*') {
+            if !inner.contains(['*', '^']) {
+                return text.contains(inner);
+            }
+        }
+    }
     // ^ أخيرة = فاصل ثم أي شيء (||example.com^ دلالتها).
     let pattern_owned;
     let pattern = if pattern.ends_with('^') && !pattern.ends_with("^^") {
@@ -1488,8 +1630,164 @@ mod tests {
     use crate::cname::MapCnameResolver;
 
     const FP: &str = "https://news.example/article";
+
+    /// قياس يدوي لمسار الفحص/الحقن/الإحصاء بقائمة كبيرة:
+    /// `cargo test --release -p onyx-rust-adblock
+    /// bench_engine_hot_path -- --ignored --nocapture`
+    #[test]
+    #[ignore = "bench يدوي"]
+    fn bench_engine_hot_path() {
+        use std::time::Instant;
+        let mut custom = String::new();
+        for i in 0..20_000 {
+            custom.push_str(&format!("||ads{i}.tracker{i}.example^\n"));
+        }
+        for i in 0..2_000 {
+            custom.push_str(&format!("/generic-banner-{i}*$script,image\n"));
+            custom.push_str(&format!("##.promo-{i}\n"));
+            custom.push_str(&format!(
+                "site{i}.example##+js(set-constant, ad{i}, true)\n"
+            ));
+        }
+        custom.push_str("||google-analytics.com^\n##.ad-banner\n");
+        let t = Instant::now();
+        let e = Engine::with_rules(&custom);
+        println!("build custom: {:?}", t.elapsed());
+        let fp = "https://www.youtube.com/watch?v=x";
+        let urls = [
+            "https://www.youtube.com/youtubei/v1/player?key=abc",
+            "https://i.ytimg.com/vi/x/hqdefault.jpg",
+            "https://rr1---sn.googlevideo.com/videoplayback?id=1&itag=22",
+            "https://www.google-analytics.com/collect?v=1",
+            "https://static.example-cdn.com/app.js",
+        ];
+        let n = 20_000;
+        let t = Instant::now();
+        let mut matched = 0usize;
+        for i in 0..n {
+            matched += e
+                .check(urls[i % urls.len()], fp, ResourceType::XmlHttpRequest)
+                .matched as usize;
+        }
+        println!("check x{n}: {:?} matched={matched}", t.elapsed());
+        let t = Instant::now();
+        let mut total = 0usize;
+        for _ in 0..2_000 {
+            total += e.cosmetic_selectors("www.youtube.com").len();
+            total += e.scriptlets_for("www.youtube.com").len();
+            total += e.procedural_rules("www.youtube.com").len();
+        }
+        println!(
+            "cosmetic+scriptlets+procedural x2000: {:?} total={total}",
+            t.elapsed()
+        );
+        let t = Instant::now();
+        let mut rules = 0usize;
+        for _ in 0..20_000 {
+            rules += e.stats().network_rules;
+        }
+        println!("stats x20000: {:?} sum={rules}", t.elapsed());
+    }
+
     fn engine(text: &str) -> Engine {
         Engine::with_rules(text)
+    }
+
+    #[test]
+    fn cached_stats_track_add_and_badfilter() {
+        let mut e = Engine::new();
+        assert_eq!(e.stats(), EngineStats::default());
+        let s = e.add_filter_list(
+            "||ads.example^\n||x.example^$redirect=noop.js\n##.promo\n\
+             example.com##+js(set-constant, a, true)\n\
+             example.com##+js(unsupported-thing, a)\n@@||hide.example^$generichide\n",
+        );
+        assert_eq!(s, e.stats());
+        assert_eq!(s.network_rules, 3);
+        assert_eq!(s.redirect_rules, 1);
+        assert_eq!(s.cosmetic_rules, 1);
+        assert_eq!(s.scriptlet_rules, 2);
+        assert_eq!(s.unsupported_scriptlet_rules, 1);
+        // badfilter يزيل قاعدة قائمة: الكاش يتبع فورًا.
+        e.add_filter_list("||ads.example^$badfilter\n");
+        assert_eq!(e.stats().network_rules, 2);
+        assert_eq!(e.stats().badfiltered_rules, 1);
+        assert!(!blocked(&e, "https://ads.example/x.js"));
+        // generichide مفهرسة: تسقط العام على مضيفها وحده.
+        assert!(e.cosmetic_selectors("hide.example").is_empty());
+        assert_eq!(e.cosmetic_selectors("news.example"), vec![".promo"]);
+    }
+
+    #[test]
+    fn wildcard_fast_paths_keep_semantics() {
+        // حرفي/بادئة/لاحقة/احتواء + ^ فاصل ونهاية نص.
+        assert!(pattern_matches(
+            "/ads/banner*",
+            "https://x.example/ads/banner1",
+            false
+        ));
+        assert!(!pattern_matches(
+            "/ads/banner*",
+            "https://x.example/ads/other",
+            false
+        ));
+        assert!(pattern_matches(
+            "tracker.js|",
+            "https://x.example/tracker.js",
+            false
+        ));
+        assert!(!pattern_matches(
+            "tracker.js|",
+            "https://x.example/tracker.jsx",
+            false
+        ));
+        assert!(pattern_matches(
+            "|https://x.example/a",
+            "https://x.example/abc",
+            false
+        ));
+        assert!(pattern_matches("||x.example^", "https://x.example", false));
+        assert!(pattern_matches(
+            "||x.example^",
+            "https://x.example:8443/a",
+            false
+        ));
+        assert!(!pattern_matches(
+            "||x.example^",
+            "https://x.example.evil.com/",
+            false
+        ));
+        assert!(pattern_matches(
+            "||x.example/ads^",
+            "https://x.example/ads",
+            false
+        ));
+        assert!(pattern_matches(
+            "||x.example/ads^",
+            "https://x.example/ads/",
+            false
+        ));
+        assert!(!pattern_matches(
+            "||x.example/ads^",
+            "https://x.example/adsx",
+            false
+        ));
+        // حالة: match-case يحترم النمط، والنطاق وحده لا.
+        assert!(pattern_matches(
+            "||X.Example/Banner",
+            "https://x.example/Banner1",
+            true
+        ));
+        assert!(!pattern_matches(
+            "||x.example/Banner",
+            "https://x.example/banner1",
+            true
+        ));
+        assert!(pattern_matches(
+            "||x.example/Banner",
+            "https://x.example/banner1",
+            false
+        ));
     }
     fn blocked(e: &Engine, url: &str) -> bool {
         e.check(url, FP, ResourceType::Script).matched

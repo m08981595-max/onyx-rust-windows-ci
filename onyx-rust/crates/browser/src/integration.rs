@@ -210,7 +210,6 @@ impl Integration {
         custom_filters: &str,
         farbling_token: Option<onyx_rust_shields::FarblingToken>,
     ) -> NavigationOutcome {
-        self.link.set_custom_filters(custom_filters);
         self.link.profile_mut().gpc_enabled = gpc_user_enabled;
         // المضيف مصدر حقيقة البروفايل على القرص؛ إعادة
         // بناء مخزن الموقع من قيمه قبل كل حدث تمنع حالة
@@ -235,6 +234,9 @@ impl Integration {
         *self.link.site_settings_mut() = settings;
         let site = self.link.site_settings().for_host(host);
         if !site.enabled {
+            // بوابة حقن: موقع مطفأ لا يزامن فلاتر مستخدم
+            // (مقارنة/إعادة بناء) ولا يبني JS أصلًا؛
+            // المزامنة عند أول تنقّل مفعّل تالي.
             return NavigationOutcome {
                 injection_js: String::new(),
                 gpc_header: None,
@@ -242,6 +244,7 @@ impl Integration {
                 psst_rules: Vec::new(),
             };
         }
+        self.link.set_custom_filters(custom_filters);
         let mut outcome =
             self.link
                 .on_navigation_with_token(host, url, gpc_policy, false, farbling_token);

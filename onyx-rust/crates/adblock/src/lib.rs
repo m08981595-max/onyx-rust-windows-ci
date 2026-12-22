@@ -45,7 +45,8 @@ pub use psl::psl_rule_count;
 pub use redirect::{redirect_resource, RedirectResource, REDIRECT_RESOURCE_NAMES};
 pub use regex::Regex;
 pub use url::{
-    host_matches, host_of, is_ip_host, is_third_party, normalize_host, public_suffix, registrable,
+    host_matches, host_of, is_ip_host, is_third_party, is_third_party_hosts, normalize_host,
+    public_suffix, registrable,
 };
 
 /// مسارات المكوّن المقابل في سورس brave-core المرجعي.
