@@ -588,7 +588,27 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
           initial_urls_[0].nav);
   tabs().ActivateTab(0);
   window->ThemeChanged();
+  const bool visible_before_show = window->IsVisible();
   window->Show();
+  bool visible_after_show = window->IsVisible();
+#ifdef _WIN32
+  // REL-008: على Windows CEF Alloy قد يبقى HWND بلا
+  // WS_VISIBLE رغم Show() عند الإطلاق العادي (مقاس على
+  // جهاز عبد الله: visible=false وstyle بلا 0x10000000).
+  // الإظهار الأصلي احتياط مشروط بعدم الظهور فقط، حتى
+  // لا يتغير سلوك نافذة ظاهرة أو Linux.
+  if (!visible_after_show) {
+    if (HWND hwnd = static_cast<HWND>(window->GetWindowHandle())) {
+      ShowWindow(hwnd, SW_SHOWNORMAL);
+      SetForegroundWindow(hwnd);
+      visible_after_show = IsWindowVisible(hwnd) != FALSE;
+    }
+  }
+#endif
+  Log("WINDOW_VISIBILITY",
+      std::string("before=") + (visible_before_show ? "1" : "0") +
+          " after=" + (visible_after_show ? "1" : "0"));
+  if (visible_after_show) window->Activate();
   if (initial_urls_.size() > 1) {
     tabs().pending_deferred_tabs_.assign(initial_urls_.begin() + 1,
                                   initial_urls_.end());

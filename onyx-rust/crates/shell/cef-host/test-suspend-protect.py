@@ -95,17 +95,24 @@ PAGES = {
                    "</form><script>document.getElementById('f')"
                    ".submit()</script>"),
     "/posted": "<title>Posted</title><h1>posted</h1>",
-    # REGR-03: صفحة نظيفة (لا نموذج/صوت) تبثّ object
+    # REGR-03: صفحة نظيفة (لا نموذج/صوت) تبثّ 3 object
     # كل 30ms؛ طلبات مستنداتها معلّقة في Fetch بانتظار
     # مالكها، فبوابة TAB_SUSPEND_DEFERRED_FETCH يجب أن
     # تُمارس بسطر سجل عند عتبة الخمول لا أن تحجبها
     # حماية/قياس بائت (ترتيب المؤقّت أُصلح REGR-03).
+    # REL-006.1: object واحد/30ms سباق توقيت على جهاز
+    # سريع خامل (InstaBox): رد المالك يحسم قبل أن يصادف
+    # مؤقّت التعليق (1ث) أي pending فيُعلَّق التبويب
+    # شرعيًا بلا سطر بوابة (0/3 معزولًا، و24/1 مرتين في
+    # المجموعة)؛ دفعة 3 تجعل pending قائمًا عند القرار
+    # حتميًا (17-20 سطرًا/3 تشغيلات) بلا تخفيف الادعاء.
     "/fetchgate": ("<title>FetchGate</title><h1>gate</h1>"
                    "<script>var n=0;setInterval(function(){"
+                   "for(var k=0;k<3;k++){"
                    "var o=document.createElement('object');"
                    "o.data='/plain?obj='+(n++);o.width=10;"
-                   "o.height=10;document.body.appendChild(o);"
-                   "while(document.body.children.length>25)"
+                   "o.height=10;document.body.appendChild(o)}"
+                   "while(document.body.children.length>40)"
                    "document.body.removeChild("
                    "document.body.children[1])},30)</script>"),
     # REGR-02: 30 object دفعة واحدة (مجس المراجعة:
