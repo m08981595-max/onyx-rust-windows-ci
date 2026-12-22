@@ -115,25 +115,39 @@ pub unsafe extern "C" fn onyx_is_dangerous_file(name: *const c_char) -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn onyx_permission_names(
     cef_bits: c_int,
+    arabic: c_int,
     out: *mut c_char,
     cap: c_int,
 ) -> c_int {
+    let ar = arabic != 0;
     let names: Vec<&str> = crate::data_stage4::SitePermission::from_cef_bits(cef_bits as u32)
         .iter()
-        .map(|p| match p {
-            crate::data_stage4::SitePermission::Camera => "الكاميرا",
-            crate::data_stage4::SitePermission::Microphone => "الميكروفون",
-            crate::data_stage4::SitePermission::Location => "الموقع الجغرافي",
-            crate::data_stage4::SitePermission::Notifications => "الإشعارات",
-            crate::data_stage4::SitePermission::Clipboard => "الحافظة",
-            crate::data_stage4::SitePermission::Midi => "أجهزة MIDI",
-            crate::data_stage4::SitePermission::ProtectedMedia => "الوسائط المحمية DRM",
+        .map(|p| match (p, ar) {
+            (crate::data_stage4::SitePermission::Camera, true) => "الكاميرا",
+            (crate::data_stage4::SitePermission::Camera, false) => "Camera",
+            (crate::data_stage4::SitePermission::Microphone, true) => "الميكروفون",
+            (crate::data_stage4::SitePermission::Microphone, false) => "Microphone",
+            (crate::data_stage4::SitePermission::Location, true) => "الموقع الجغرافي",
+            (crate::data_stage4::SitePermission::Location, false) => "Location",
+            (crate::data_stage4::SitePermission::Notifications, true) => "الإشعارات",
+            (crate::data_stage4::SitePermission::Notifications, false) => "Notifications",
+            (crate::data_stage4::SitePermission::Clipboard, true) => "الحافظة",
+            (crate::data_stage4::SitePermission::Clipboard, false) => "Clipboard",
+            (crate::data_stage4::SitePermission::Midi, true) => "أجهزة MIDI",
+            (crate::data_stage4::SitePermission::Midi, false) => "MIDI devices",
+            (crate::data_stage4::SitePermission::ProtectedMedia, true) => "الوسائط المحمية DRM",
+            (crate::data_stage4::SitePermission::ProtectedMedia, false) => "Protected media (DRM)",
         })
         .collect();
     let text = if names.is_empty() {
-        "إذن غير معروف".to_string()
+        if ar {
+            "إذن غير معروف"
+        } else {
+            "Unknown permission"
+        }
+        .to_string()
     } else {
-        names.join("، ")
+        names.join(if ar { "، " } else { ", " })
     };
     unsafe { write_out(&text, out, cap) }
 }
