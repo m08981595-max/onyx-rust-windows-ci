@@ -289,7 +289,7 @@ impl ProfileWave7 {
             .wrapping_add(now_unix_secs as u64)
             .wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut seed = self.wave12.shuffle_seed | 1;
-        let mut shuffle = move |indices: &mut Vec<usize>| {
+        let mut shuffle = move |indices: &mut [usize]| {
             for i in (1..indices.len()).rev() {
                 seed ^= seed << 13;
                 seed ^= seed >> 7;
