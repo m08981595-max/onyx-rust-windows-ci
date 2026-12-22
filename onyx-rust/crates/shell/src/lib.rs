@@ -24,6 +24,10 @@ pub use onyx_rust_browser::favicon_raster;
 /// واجهة C ABI الثابتة لمضيف CEF: رموز `onyx_*` فوق منطق
 /// طبقة browser المختبر، بلا مرآة منطق ثانية هنا.
 pub mod ffi;
+/// ترتيب بلاطات NTP «الأكثر زيارة» فوق تاريخ محلي
+/// (CORE-NTP-FRECENCY): قرار Rust مختبر يستدعيه
+/// المضيف عبر FFI، لا مرآة ترتيب في C++.
+pub mod frecency;
 pub use onyx_rust_browser::gates;
 pub use onyx_rust_browser::host_gates;
 pub use onyx_rust_browser::host_surfaces;

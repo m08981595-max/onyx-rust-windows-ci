@@ -11,6 +11,59 @@
 static std::string L(const char* ar, const char* en) {
   return g_profile.Ar() ? ar : en;
 }
+// CORE-NTP-FRECENCY: بلاطات الأكثر زيارة من تاريخ
+// البروفايل العادي وحده بقرار ترتيب Rust المختبر
+// (onyx_ntp_frecency_tiles_alloc). المستدعي يضمن
+// نافذة عادية: private لا يقرأ history.txt أصلًا
+// (OTR عند Brave بلا MostVisitedSites). قراءة ذيل
+// الملف بسقف 16MiB معلن؛ قرار Rust يعالج آخر 50 ألف
+// سطر ويرجع 12 بلاطة كحد أقصى بصيغة title\turl.
+static std::vector<std::pair<std::string, std::string>> FrecencyTiles() {
+  std::vector<std::pair<std::string, std::string>> tiles;
+  std::ifstream in(g_profile_dir + "/history.txt",
+                   std::ios::binary | std::ios::ate);
+  if (!in) return tiles;
+  std::streamoff size = in.tellg();
+  const std::streamoff kCap = 16 << 20;
+  std::streamoff start = size > kCap ? size - kCap : 0;
+  in.seekg(start);
+  std::string history((std::istreambuf_iterator<char>(in)),
+                      std::istreambuf_iterator<char>());
+  if (start > 0) {  // اسقط سطرًا مقطوعًا عند حد الذيل
+    size_t nl = history.find('\n');
+    history = nl == std::string::npos ? "" : history.substr(nl + 1);
+  }
+  std::string blocked;
+  for (auto& b : g_profile.blocked_shortcuts) blocked += b + "\n";
+  long long out_len = 0;
+  int status = 0;
+  char* raw = onyx_ntp_frecency_tiles_alloc(
+      history.c_str(), blocked.c_str(),
+      static_cast<long long>(std::time(nullptr)), 12, &out_len, &status);
+  if (!raw || out_len < 0) {
+    onyx_link_free(raw, out_len > 0 ? out_len : 0);
+    return tiles;
+  }
+  std::string out(raw, static_cast<size_t>(out_len));
+  onyx_link_free(raw, out_len);
+  size_t i = 0;
+  while (i < out.size()) {
+    size_t j = out.find('\n', i);
+    std::string line = out.substr(i, j == std::string::npos ? j : j - i);
+    size_t tab = line.find('\t');
+    if (tab != std::string::npos)
+      tiles.push_back({line.substr(0, tab), line.substr(tab + 1)});
+    if (j == std::string::npos) break;
+    i = j + 1;
+  }
+  // سجل ترتيب قابل للفحص الحي (روابط آمنة للسجل فقط).
+  std::string order;
+  for (auto& t : tiles) order += (order.empty() ? "" : " ") +
+                                 SafeUrlForLog(t.second);
+  Log("NTP_FRECENCY_TILES",
+      "count=" + std::to_string(tiles.size()) + " " + order);
+  return tiles;
+}
 static std::string StartPageHtml(int blocked, int edit_index = -2,
                                  bool private_window = false) {
   // صفحة بداية قريبة من Brave بهويتنا المحسنة (بندا
@@ -18,6 +71,22 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
   // وأيقونة 56 بنصف قطر 16 وفجوة 8 (gridSites)، إحصاء
   // أسفل البداية وتخصيص أسفل النهاية، لمسة ذهبية.
   bool ar = g_profile.Ar();
+  // CORE-CUSTOMIZE: ntp_shows=blankpage كما
+  // ShouldNewTabShowBlankpage (بروفايل عادي فقط؛
+  // الخاصة لا ترثه). ترس التخصيص وحده يبقى للرجوع —
+  // انحراف معلن عن فراغ Brave الكامل.
+  if (!private_window && g_profile.ntp_shows == "blankpage") {
+    return "<!doctype html><html lang=" + g_profile.lang +
+           " dir=" + (ar ? "rtl" : "ltr") +
+           "><head><meta charset=utf-8><title>New Tab</title>"
+           "<style>body{margin:0;background:#202124;min-height:100vh}"
+           ".gear{position:fixed;bottom:10px;inset-inline-end:10px;"
+           "color:#e8eaed;text-decoration:none;font-size:18px}</style>"
+           "</head><body><a class=gear href=\"onyx://customize\" "
+           "title=\"" +
+           L("تخصيص", "Customize") + "\" aria-label=\"" +
+           L("تخصيص", "Customize") + "\">⚙</a></body></html>";
+  }
   int bg = ((g_profile.background_index % 4) + 4) % 4;
   bool light = false;
   std::string fg = "#fff";
@@ -37,10 +106,19 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
       "linear-gradient(rgba(0,30,40,.06),rgba(0,20,30,.22))",
       "linear-gradient(rgba(0,0,0,0) 45%,rgba(0,25,35,.24))",
       "linear-gradient(rgba(10,30,40,.10),rgba(0,20,30,.28))"};
-  std::string bg_css =
-      std::string(kPhotoOverlays[bg]) +
-      ",url(data:image/jpeg;base64," + kNtpBackgroundJpegB64 +
-      ") -43px center/calc(100% + 43px) 100% no-repeat fixed";
+  // CORE-CUSTOMIZE: show_background_image=false خلفية
+  // سادة، ولون Brave المختار (صلب/تدرج مسموح فقط عند
+  // القراءة والتطبيق) يحل محل الصورة؛ غيرهما الصورة.
+  std::string bg_css;
+  if (!private_window && !g_profile.show_background_image) {
+    bg_css = "#202124";
+  } else if (!private_window && !g_profile.background_color.empty()) {
+    bg_css = g_profile.background_color;
+  } else {
+    bg_css = std::string(kPhotoOverlays[bg]) +
+             ",url(data:image/jpeg;base64," + kNtpBackgroundJpegB64 +
+             ") -43px center/calc(100% + 43px) 100% no-repeat fixed";
+  }
   std::string card = "rgba(18,24,28,.68)";
   std::string border = "rgba(255,255,255,.18)";
   std::string h = "<!doctype html><html lang=" + g_profile.lang +
@@ -123,7 +201,27 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        ".choose a{padding:12px 22px;border-radius:999px;border:1px solid rgba(199,178,128,.6);"
        "text-decoration:none;font-weight:700;background:rgba(199,178,128,.12)}"
        ".choose a:hover{background:#c7b280;color:#000}"
+       ".clock{font-size:64px;font-weight:300;line-height:1.1;"
+       "margin:0 0 18px;text-shadow:0 2px 14px rgba(0,0,0,.45)}"
        "</style></head><body><div class=wrap>";
+  // CORE-CUSTOMIZE: ساعة NTP حقيقية كما clock.tsx؛
+  // التنسيق "" لغة النظام، 12/24 صريح، وتتحدث دوريًا.
+  if (!private_window && g_profile.show_clock) {
+    std::string hour12 = g_profile.clock_format == "12"
+                             ? ",hour12:true"
+                             : (g_profile.clock_format == "24"
+                                    ? ",hour12:false"
+                                    : "");
+    h += "<div class=clock id=ntp-clock role=timer aria-label=\"" +
+         L("الساعة", "Clock") +
+         "\"></div><script>(function(){var el=document."
+         "getElementById('ntp-clock');function tick(){el.textContent="
+         "new Intl.DateTimeFormat(undefined,{hour:'numeric',"
+         "minute:'2-digit'" +
+         hour12 +
+         "}).format(new Date());}tick();setInterval(tick,10000);})();"
+         "</script>";
+  }
   if (!private_window && g_profile.search_engine.empty()) {
     // قرار عبد الله: أول تشغيل يسأل، ولا بحث قبل الاختيار.
     h += "<div class=choose role=dialog aria-label=\"" +
@@ -137,14 +235,39 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
          "<a href=\"onyx://newtab?set=search_engine:google\">Google</a>"
          "<a href=\"onyx://newtab?set=search_engine:bing\">Bing</a>"
          "</div></div>";
-  } else
+  } else if (g_profile.show_search_box)  // CUSR-10: private يحترم المفتاح
   // WAVE11-UI: صندوق Leo كما Brave؛ الإرسال لصفحة Leo.
+  // CORE-CUSTOMIZE: show_search_box=false يخفيه كما
+  // search.tsx (اختيار المحرك أول تشغيل يسبقه بقرارنا).
   h += "<form action=\"onyx://leo\" method=get><div class=searchbox>"
        "<svg width=20 height=20 viewBox='0 0 24 24'><path fill='currentColor' stroke='none' fill-rule='evenodd' d='M12 2l2.3 2.7 2.8-1.2.6 3 2.8-.2-.8 3 2.4 1.4-2 2 1.4 2.8-2.8.4.4 3-2.8-1-.8 3-2.6-1.9-.9 2.8-.9-2.8-2.6 1.9-.8-3-2.8 1 .4-3-2.8-.4 1.4-2.8-2-2 2.4-1.4-.8-3 2.8.2.6-3 2.8 1.2zM12 7.4c2.9 0 4.6 2.1 4.6 4.9 0 3.5-2.1 6.3-4.6 6.3s-4.6-2.8-4.6-6.3c0-2.8 1.7-4.9 4.6-4.9z'/><circle cx='10.2' cy='12.1' r='.95' fill='currentColor' stroke='none'/><circle cx='13.8' cy='12.1' r='.95' fill='currentColor' stroke='none'/><path d='M10.9 14.7h2.2L12 16.2z' fill='currentColor' stroke='none'/></svg>"
        "<input name=q placeholder=\"" +
        L("اطرح أي سؤال وابحث عن أي شيء...", "Ask anything, find anything...") +
        "\" autofocus></div></form><div class=grid>";
-  if (g_profile.show_shortcuts) {
+  else
+    h += "<div class=grid>";
+  // CORE-NTP-FRECENCY: private بلا بلاطات إطلاقًا
+  // (لا تاريخ العادي ولا مفضلاته؛ OTR عند Brave بلا
+  // MostVisitedSites). العادية: مفضلة يدوية قابلة
+  // للتحرير/السحب/الإضافة، أو الأكثر زيارة مرتبة من
+  // التاريخ المحلي وحذف بلاطتها حجب موقعها لا حذف
+  // تاريخ (AddOrRemoveBlockedUrl في الأصل). التبديل
+  // بين الوضعين من التخصيص/المظهر، والقائمة اليدوية
+  // محفوظة كما هي أثناء وضع الأكثر زيارة.
+  if (!private_window && g_profile.show_shortcuts &&
+      g_profile.shortcuts_mode == "frecency") {
+    for (auto& tile : FrecencyTiles()) {
+      h += "<span class=tile>"
+           "<a href=\"" + HtmlEscape(tile.second) +
+           "\" style='text-decoration:none;color:inherit;display:flex;"
+           "flex-direction:column;align-items:center;gap:7px'>"
+           "<span class=ic>" + HtmlEscape(tile.first.substr(0, 1)) +
+           "</span><span class=lb>" + HtmlEscape(tile.first) + "</span></a>"
+           "<span class=ops><a title=\"" + L("إخفاء", "Hide") +
+           "\" href=\"onyx://newtab?action=tile-block&url=" +
+           UrlEncode(tile.second) + "\">×</a></span></span>";
+    }
+  } else if (!private_window && g_profile.show_shortcuts) {
     // بلاطات قابلة للتحرير والحذف والسحب وإضافة جديد
     // (editTopSite في Brave: عنوان+رابط، وحذف من القائمة).
     for (size_t i = 0; i < g_profile.shortcuts.size(); ++i) {
@@ -176,7 +299,8 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
          "location.href='onyx://newtab?action=tile-move&from='+from+'&to='+t.dataset.i;});"
          "});</script>";
   }
-  if (edit_index >= -1) {
+  if (!private_window && g_profile.shortcuts_mode != "frecency" &&
+      edit_index >= -1) {
     bool adding = edit_index == -1 ||
                   edit_index >= static_cast<int>(g_profile.shortcuts.size());
     std::string title = adding ? "" : g_profile.shortcuts[edit_index].first;
@@ -195,9 +319,12 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
          L("إلغاء", "Cancel") + "</a></form>";
   }
   h += "</div></div>";
-  // WAVE11-UI: لا رقائق تخصيص ولا ساعة؛ بطاقتا
-  // Stats/Rewards أسفل كما Brave وترس تخصيص وحيد
-  // بزاوية النهاية. Talk/News خارج NTP (محلي معلن).
+  // WAVE11-UI: بطاقتا Stats/Rewards أسفل كما Brave
+  // وترس تخصيص وحيد بزاوية النهاية. Talk/News خارج
+  // NTP (محلي معلن). CORE-CUSTOMIZE: show_rewards
+  // يحكم بطاقة المكافآت، وhide_all_widgets يخفي
+  // بطاقات الأدوات (المكافآت هنا) لا الإحصاء، كما
+  // getCryptoContent في الأصل.
   if (!private_window) {
     long long total = g_profile.ads_blocked + g_profile.trackers_blocked;
     long long kb = g_profile.bandwidth_saved_bytes / 1024;
@@ -219,14 +346,16 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
            "</small></div><div class=t>" +
            L("الوقت الذي تم توفيره", "Time saved") +
            "</div></div></div></div>";
-    h += "<div class=card><h3><span style='color:#fb542b'>▲</span> " +
-         L("المكافآت", "REWARDS") + "</h3><p>" +
-         L("احصل على مكافأة مقابل الإعلانات الخاصة التي تراها في ONYX RUST",
-           "Get paid for private ads you see in ONYX RUST") +
-         "</p><a class=cta href=\"onyx://rewards\">" +
-         L("ابدأ في استخدام Rewards", "Start using Rewards") +
-         "</a></div></div>"
-         "<a class=gear href=\"onyx://settings\" title=\"" +
+    if (g_profile.show_rewards && !g_profile.hide_all_widgets)
+      h += "<div class=card><h3><span style='color:#fb542b'>▲</span> " +
+           L("المكافآت", "REWARDS") + "</h3><p>" +
+           L("احصل على مكافأة مقابل الإعلانات الخاصة التي تراها في ONYX RUST",
+             "Get paid for private ads you see in ONYX RUST") +
+           "</p><a class=cta href=\"onyx://rewards\">" +
+           L("ابدأ في استخدام Rewards", "Start using Rewards") +
+           "</a></div>";
+    h += "</div>"
+         "<a class=gear href=\"onyx://customize\"  // CUSR-05: ترس Brave للوحة التخصيص title=\"" +
          L("تخصيص", "Customize") +
          "\" aria-label=\"" + L("تخصيص", "Customize") +
          "\"><svg width=18 height=18 viewBox='0 0 24 24' fill=none "
@@ -494,10 +623,13 @@ static std::string SettingsHtml() {
   h += "<h2 class=sub>" + L("صفحة علامة تبويب جديدة", "New Tab Page") +
        "</h2>";
   row(L("تُظهر صفحة علامة التبويب الجديدة", "New tab page shows"), "",
-      ChoiceLinks("ntp_shows", {{"dashboard", L("لوحة المعلومات", "Dashboard")}},
-                  pref("ntp_shows", "dashboard")), "first");
+      ChoiceLinks("ntp_shows",
+                  {{"dashboard", L("لوحة المعلومات", "Dashboard")},
+                   {"blankpage", L("صفحة فارغة", "Blank page")}},
+                  g_profile.ntp_shows),
+      "first");
   link_row(L("تخصيص صفحة علامة تبويب جديدة", "Customize new tab page"), "",
-           "onyx://newtab", "last");
+           "onyx://customize", "last");
   h += "</div></section>";
   // ── Profile name and icon (داخل Get started) ──
   {
@@ -562,18 +694,89 @@ static std::string SettingsHtml() {
                   {{"on", L("تشغيل", "On")},
                    {"autohide", L("إخفاء تلقائي", "Autohide")},
                    {"off", L("إيقاف", "Off")}},
-                  pref("sidebar_mode",
-                       g_profile.sidebar_on ? "on" : "off")));
+                  g_profile.sidebar_mode));
   row(L("اختصارات صفحة علامة التبويب الجديدة", "New Tab shortcuts"), "",
       ToggleLink("show_shortcuts", g_profile.show_shortcuts));
+  // CORE-NTP-FRECENCY: وضعا topSites.tsx في المظهر أيضًا.
+  if (g_profile.show_shortcuts)
+    row(L("مصدر الاختصارات", "Shortcuts source"), "",
+        ChoiceLinks("shortcuts_mode",
+                    {{"favorites", L("المفضلة", "Favorites")},
+                     {"frecency",
+                      L("الأكثر زيارة", "Frequently visited")}},
+                    g_profile.shortcuts_mode));
   row(L("إحصائيات الحماية في صفحة علامة التبويب الجديدة",
         "Shields stats on New Tab"), "",
       ToggleLink("show_shields_stats", g_profile.show_stats));
-  row(L("خلفية صفحة علامة التبويب الجديدة", "New Tab background"), "",
-      "<a class=choice href=\"onyx://settings?action=bg-next\">" +
-          L("التالية", "Next") + " (" +
-          std::to_string(g_profile.background_index + 1) + "/4)</a>",
-      "last");
+  // CORE-CUSTOMIZE: نفس ضوابط صفحة التخصيص في المظهر.
+  row(L("ساعة صفحة علامة التبويب الجديدة", "New Tab clock"), "",
+      ToggleLink("show_clock", g_profile.show_clock));
+  // CUSR-03: تنسيق الساعة في المظهر كما التخصيص.
+  if (g_profile.show_clock)
+    row(L("تنسيق الساعة", "Clock format"), "",
+        ChoiceLinks("clock_format",
+                    {{"", L("افتراضي", "Default")},
+                     {"12", L("١٢ ساعة", "12-hour")},
+                     {"24", L("٢٤ ساعة", "24-hour")}},
+                    g_profile.clock_format));
+  row(L("بطاقة المكافآت في صفحة علامة التبويب الجديدة",
+        "Rewards card on New Tab"), "",
+      ToggleLink("show_rewards", g_profile.show_rewards));
+  row(L("صورة خلفية صفحة علامة التبويب الجديدة",
+        "New Tab background image"), "",
+      ToggleLink("show_background_image",
+                 g_profile.show_background_image));
+  row(L("صندوق بحث صفحة علامة التبويب الجديدة",
+        "New Tab search box"), "",
+      ToggleLink("show_search_box", g_profile.show_search_box));
+  row(L("إخفاء بطاقات الأدوات", "Hide widget cards"), "",
+      ToggleLink("hide_all_widgets", g_profile.hide_all_widgets));
+  // CUSR-03/04: عينات اللون في المظهر كما التخصيص،
+  // وتختفي مع إيقاف الصورة كما backgroundImage.tsx
+  // (المختار كله مخفي) فلا مفتاح بلا أثر؛ و«تالية»
+  // تختفي حين لون مختار يغلب الصورة.
+  if (g_profile.show_background_image) {
+    std::string sw =
+        "<span style='display:flex;flex-wrap:wrap;gap:6px'>";
+    sw += "<a title=\"" + L("صورة", "Image") +
+          "\" aria-label=\"" + L("صورة", "Image") +
+          "\" style='width:26px;height:26px;border-radius:8px;"
+          "display:block;border:2px solid " +
+          std::string(g_profile.background_color.empty() ? "#1a73e8"
+                                                         : "#dadce0") +
+          ";background:linear-gradient(135deg,#7fb3b0,#151E9A)' "
+          "href=\"onyx://settings?set=background_color:\"></a>";
+    for (auto* c : onyx::kNtpSolidBackgrounds)
+      sw += "<a title=\"" + std::string(c) + "\" aria-label=\"" + c +
+            "\" style='width:26px;height:26px;border-radius:8px;"
+            "display:block;border:2px solid " +
+            std::string(g_profile.background_color == c ? "#1a73e8"
+                                                        : "#dadce0") +
+            ";background:" + c +
+            "' href=\"onyx://settings?set=background_color:" +
+            UrlEncode(c) + "\"></a>";
+    for (auto* c : onyx::kNtpGradientBackgrounds)
+      sw += "<a title=\"" + L("تدرج", "Gradient") +
+            "\" aria-label=\"" + L("تدرج", "Gradient") +
+            "\" style='width:26px;height:26px;border-radius:8px;"
+            "display:block;border:2px solid " +
+            std::string(g_profile.background_color == c ? "#1a73e8"
+                                                        : "#dadce0") +
+            ";background:" + c +
+            "' href=\"onyx://settings?set=background_color:" +
+            UrlEncode(c) + "\"></a>";
+    sw += "</span>";
+    row(L("لون خلفية صفحة علامة التبويب الجديدة",
+          "New Tab background color"),
+        "", sw);
+  }
+  if (g_profile.show_background_image &&
+      g_profile.background_color.empty())
+    row(L("خلفية صفحة علامة التبويب الجديدة", "New Tab background"), "",
+        "<a class=choice href=\"onyx://settings?action=bg-next\">" +
+            L("التالية", "Next") + " (" +
+            std::to_string(g_profile.background_index + 1) + "/4)</a>",
+        "last");
   h += "</div></section>";
   // ── Content ──
   h += "<section data-sec=sec-content><div class=panel><h2>" +

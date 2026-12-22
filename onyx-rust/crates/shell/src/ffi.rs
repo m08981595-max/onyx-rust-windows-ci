@@ -14,6 +14,7 @@
 #![allow(unsafe_code, clippy::missing_safety_doc)]
 
 mod common;
+mod frecency;
 mod gates;
 mod host;
 mod link;
@@ -27,6 +28,7 @@ mod visual;
 mod wallet;
 
 pub use common::*;
+pub use frecency::*;
 pub use gates::*;
 pub use host::*;
 pub use link::*;

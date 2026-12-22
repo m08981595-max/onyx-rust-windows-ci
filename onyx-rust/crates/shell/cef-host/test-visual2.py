@@ -470,6 +470,10 @@ def main():
         # اللقطة نفسها، ثم SETTING_SET وبروفايل محفوظ.
         profile = BASE + "/customize"
         fixture(profile)
+        # CORE-CUSTOMIZE: افتراضي Brave للساعة إيقاف؛
+        # النقر يثبت الإيقاف من حالة تشغيل صريحة.
+        with open(os.path.join(profile, "profile.txt"), "a") as f:
+            f.write("show_clock=true\n")
         app = Launch(display, profile,
                      ["--tabs=1", "--url=onyx://customize"])
         app.wait_for(["WINDOW_SHOWN", "LOAD_END"], timeout=50)
