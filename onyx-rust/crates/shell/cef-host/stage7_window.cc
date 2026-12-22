@@ -697,7 +697,8 @@ void TabStripController::RebuildSidebar() {
   // نهاية الاتجاه من هيكل النافذة (stage7_tabs.cc).
   struct Item { icon::Kind ic; int id; const char* ar; const char* en; };
   static const Item kItems[] = {
-      {icon::kLeo, kBtnLeo, "Leo AI", "Leo AI"},
+      {icon::kLeo, kBtnLeo, "مساعد ONYX (واجهة فقط)",
+       "ONYX Assistant (interface only)"},
       {icon::kTalk, kBtnSidebarBase + 7, "المكالمات", "Brave Talk"},
       {icon::kWallet, kBtnWallet, "المحفظة", "Wallet"},
       {icon::kBookmark, kBtnSidebarBase + 0, "الإشارات", "Bookmarks"},
@@ -1028,7 +1029,8 @@ void PageController::ApplySetting(const std::string& key,
       "show_clock", "show_shortcuts", "show_rewards",
       "show_background_image", "show_search_box", "hide_all_widgets",
       "shields_enabled_default", "gpc_enabled", "ask_download_path",
-      "vertical_tabs", "vertical_collapsed", "sidebar_on"};
+      "vertical_tabs", "vertical_collapsed", "sidebar_on",
+      "location_bar_is_wide"};
   for (auto* k : kBoolKeys) {
     if (key == k && val != "true" && val != "false") {
       Log("SETTING_REJECTED", key + "=" + val);
@@ -1075,6 +1077,11 @@ void PageController::ApplySetting(const std::string& key,
       return;
     }
     g_profile.background_color = val;
+  } else if (key == "location_bar_is_wide") {
+    // MTRR-03: قيمة فاسدة مرفوضة أعلاه بقائمة
+    // kBoolKeys؛ الحفظ أسفل (خاصة لا تكتب) ودفع
+    // الحالة للكروم يزيل/يعيد سقف 1080 فورًا.
+    g_profile.location_bar_is_wide = on;
   } else if (key == "show_shortcuts") g_profile.show_shortcuts = on;
   else if (key == "shortcuts_mode") {
     // CORE-NTP-FRECENCY: وضعا Brave فقط؛ الفاسد مرفوض
@@ -1138,7 +1145,8 @@ void PageController::ApplySetting(const std::string& key,
         if (t.url.rfind("onyx://", 0) == 0 && t.view &&
             t.view->GetBrowser())
           t.view->GetBrowser()->GetMainFrame()->LoadURL(
-              host_->tabs().LoadUrlFor(t.url));
+              host_->tabs().LoadUrlFor(t.url, t.settings_section,
+                                       t.settings_scroll));
       Log("SETTING_SET", "appearance_mode=" + mode);
       return;
     }
@@ -1182,6 +1190,7 @@ void PageController::ApplySetting(const std::string& key,
     g_profile.sidebar_on = false;  // CUSR-02: افتراضي Brave stable kShowNever
     g_profile.sidebar_mode = "off";
     g_profile.show_shortcuts = false;  // Brave طازج: لا بلاطات
+    g_profile.location_bar_is_wide = false;  // MTRR-03: افتراضي Brave
     g_profile.shortcuts_mode = "frecency";  // طازج Brave: الأكثر زيارة
     g_profile.show_stats = true;
     // CORE-CUSTOMIZE: افتراضات NTP Brave كما التسجيل.
@@ -1303,7 +1312,8 @@ void PageController::ApplySetting(const std::string& key,
               page == "newtab"
                   ? DataUrl(StartPageHtml(g_blocked_total, -2,
                                           host_->private_window_))
-                  : host_->tabs().LoadUrlFor(t.url);
+                  : host_->tabs().LoadUrlFor(t.url, t.settings_section,
+                                             t.settings_scroll);
           t.view->GetBrowser()->GetMainFrame()->LoadURL(load);
         }
       }
@@ -1352,6 +1362,21 @@ void PageController::ApplySetting(const std::string& key,
   Log("SETTING_SET", key + "=" + val);
   if (!host_->private_window_) SaveProfileNow();
   host_->chrome().RefreshChrome();
+}
+
+std::string g_last_blocked_shortcut;
+NtpUndoNotice g_ntp_undo;
+// MTRR-04: مهلة إشعار Brave حرفيًا (notification.tsx
+// setTimeout 3000ms ثم showTilesRemovedNotice(false)).
+static void ArmNtpUndo(const std::string& kind,
+                       const std::string& url,
+                       const std::string& title, int index) {
+  g_ntp_undo.kind = kind;
+  g_ntp_undo.url = url;
+  g_ntp_undo.title = title;
+  g_ntp_undo.index = index;
+  g_ntp_undo.expires_s = NowS() + 3.0;
+  Log("NTP_UNDO_NOTICE_ARMED", "kind=" + kind);
 }
 
 // أفعال بلاطات NTP: إضافة/تحرير/حذف/نقل بالسحب وتبديلات.
@@ -1423,22 +1448,86 @@ bool PageController::HandleNewTabAction(
       bool dup = false;
       for (auto& b : g_profile.blocked_shortcuts) dup = dup || b == url;
       if (!dup) g_profile.blocked_shortcuts.push_back(url);
+      g_last_blocked_shortcut = url;  // MTR-05: هدف التراجع الواحد
+      ArmNtpUndo("blocked", url, "", -1);  // MTRR-04
       Log("NTP_TILE_BLOCKED", SafeUrlForLog(url));
     } else {
       Log("NTP_TILE_BLOCK_REJECTED", SafeUrlForLog(url));
+    }
+  } else if (action == "tile-undo-block") {
+    // MTR-05: فك آخر محظور وحده كما
+    // HandleUndoMostVisitedTileAction في Brave
+    // (AddOrRemoveBlockedUrl(last,false))؛ بقية الحجب
+    // والتاريخ والمفضلة لا تُلمس. بلا آخر: رفض صريح.
+    auto itb = std::find(g_profile.blocked_shortcuts.begin(),
+                         g_profile.blocked_shortcuts.end(),
+                         g_last_blocked_shortcut);
+    if (!g_last_blocked_shortcut.empty() &&
+        itb != g_profile.blocked_shortcuts.end()) {
+      g_profile.blocked_shortcuts.erase(itb);
+      Log("NTP_TILE_BLOCK_UNDONE",
+          SafeUrlForLog(g_last_blocked_shortcut));
+      g_last_blocked_shortcut.clear();
+      if (g_ntp_undo.kind == "blocked") g_ntp_undo = NtpUndoNotice();
+    } else {
+      Log("NTP_TILE_BLOCK_UNDO_REJECTED", "none");
     }
   } else if (action == "tile-restore-blocked") {
     // استعادة افتراضي الأكثر زيارة: مسح الحجب وحده
     // (ClearBlockedUrls في الأصل)؛ المفضلة لا تُلمس.
     g_profile.blocked_shortcuts.clear();
+    g_last_blocked_shortcut.clear();
+    if (g_ntp_undo.kind == "blocked") g_ntp_undo = NtpUndoNotice();
     Log("NTP_TILES_RESTORED", "blocked-cleared");
   } else if (action == "tile-remove") {
     int idx = std::atoi(get("i").c_str());
     if (g_profile.shortcuts_mode != "frecency" && idx >= 0 &&
         idx < static_cast<int>(g_profile.shortcuts.size())) {
+      // MTRR-04: حذف مفضلة يُحفظ لتراجع واحد يعيدها
+      // بموضعها كما UndoCustomLinkAction في Brave.
+      ArmNtpUndo("favorite", g_profile.shortcuts[idx].second,
+                 g_profile.shortcuts[idx].first, idx);
       g_profile.shortcuts.erase(g_profile.shortcuts.begin() + idx);
       Log("NTP_TILE_REMOVED", std::to_string(idx));
     }
+  } else if (action == "tile-undo") {
+    // MTRR-04: تراجع إشعار NTP: آخر حذف واحد فقط،
+    // وداخل مهلة 3ث فقط؛ منتهٍ/غائب رفض صريح بلا
+    // أثر (إغلاق Brave التلقائي يلغي الإشعار لا
+    // يمد التراجع).
+    if (g_ntp_undo.kind.empty() || NowS() >= g_ntp_undo.expires_s) {
+      Log("NTP_TILE_UNDO_REJECTED",
+          g_ntp_undo.kind.empty() ? "none" : "expired");
+      g_ntp_undo = NtpUndoNotice();
+    } else if (g_ntp_undo.kind == "blocked") {
+      auto itb = std::find(g_profile.blocked_shortcuts.begin(),
+                           g_profile.blocked_shortcuts.end(),
+                           g_ntp_undo.url);
+      if (itb != g_profile.blocked_shortcuts.end())
+        g_profile.blocked_shortcuts.erase(itb);
+      if (g_last_blocked_shortcut == g_ntp_undo.url)
+        g_last_blocked_shortcut.clear();
+      Log("NTP_TILE_BLOCK_UNDONE", SafeUrlForLog(g_ntp_undo.url));
+      g_ntp_undo = NtpUndoNotice();
+    } else if (g_ntp_undo.kind == "favorite") {
+      bool dup = false;
+      for (auto& sc : g_profile.shortcuts)
+        dup = dup || sc.second == g_ntp_undo.url;
+      if (!dup) {
+        int idx = std::clamp(
+            g_ntp_undo.index, 0,
+            static_cast<int>(g_profile.shortcuts.size()));
+        g_profile.shortcuts.insert(g_profile.shortcuts.begin() + idx,
+                                   {g_ntp_undo.title, g_ntp_undo.url});
+      }
+      Log("NTP_TILE_REMOVE_UNDONE", SafeUrlForLog(g_ntp_undo.url));
+      g_ntp_undo = NtpUndoNotice();
+    }
+  } else if (action == "tile-undo-dismiss") {
+    // إغلاق الإشعار كما onHideSiteRemovalNotification.
+    Log("NTP_UNDO_NOTICE_DISMISSED",
+        g_ntp_undo.kind.empty() ? "none" : g_ntp_undo.kind);
+    g_ntp_undo = NtpUndoNotice();
   } else if (action == "tile-move") {
     int from = std::atoi(get("from").c_str());
     int to = std::atoi(get("to").c_str());

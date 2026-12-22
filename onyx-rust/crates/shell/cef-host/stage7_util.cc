@@ -458,6 +458,9 @@ void SaveProfileNow() {
           "startup", "bookmarks_bar_always", "vertical_tabs",
           "vertical_collapsed", "sidebar_on", "sidebar_mode",
           "appearance_mode",
+          // MTRR-03: مفتاح wide معروف للمضيف؛ غيابه هنا
+          // كان يدمجه كمجهول فيزدوج ويبعث قيمة قديمة.
+          "brave.location_bar_is_wide", "location_bar_is_wide",
           "ask_download_path",
           "show_shortcuts", "shortcuts_mode", "blocked_shortcut",
           "suspend_idle_minutes", "shortcut", "site"};

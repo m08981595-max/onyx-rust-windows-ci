@@ -28,9 +28,9 @@ class SizedPanelDelegate : public CefPanelDelegate {
     // تخطيط السكة نفسه، والأقصى أدناه سقف فعلي.
     return CefSize(0, h_);
   }
-  // HARD-02: العرض المفضل حد أقصى أيضًا وإلا تمددت
-  // حاوية العنوان فوق 1080 مع الفواصل المرنة (مجس
-  // closure-probes: 1238px عند 1920). صفر = بلا حد.
+  // HARD-02/MTR-02: العرض المفضل حد أقصى أيضًا وإلا
+  // تمددت حاوية العنوان فوق عرضها المحسوب (1080 سقف
+  // Brave الافتراضي) مع الفواصل المرنة. صفر = بلا حد.
   CefSize GetMaximumSize(CefRefPtr<CefView>) override {
     return CefSize(w_ > 0 ? w_ : 100000, h_ > 0 ? h_ : 100000);
   }

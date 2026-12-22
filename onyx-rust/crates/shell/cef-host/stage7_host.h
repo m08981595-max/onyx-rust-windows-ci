@@ -588,6 +588,12 @@ struct Tab {
   double pending_scroll_x = 0.0;
   double pending_scroll_y = 0.0;
   std::string pending_scroll_url;
+  // MTR-03: قسم الإعدادات وموضع تمريره لهذا التبويب؛
+  // حفظ أي ضابط يعيد تحميل الصفحة فيبقى القسم/التمرير
+  // كما Brave، لا يرجع لـ«الخطوات الأولى». ذاكرة تبويب
+  // فقط، لا بروفايل ولا جلسة.
+  std::string settings_section = "get-started";
+  int settings_scroll = 0;
 };
 struct InitialTab {
   std::string url;
@@ -794,7 +800,31 @@ std::string ChosenSearchUrl(const std::string& query);
 std::string HostPageHtml(const std::string& page);
 std::string InternalPageHtml(const std::string& page,
                                     const std::vector<std::string>& history,
-                                    bool bookmarks_bar);
+                                    bool bookmarks_bar,
+                                    const std::string& settings_section = "",
+                                    int settings_scroll = 0);
+// MTR-03: تطبيع قسم/تمرير إعدادات وارد من رابط داخلي؛
+// قسم مجهول يرجع get-started وتمرير يُقصّ لنطاق آمن.
+std::string NormalizeSettingsSection(const std::string& raw);
+int NormalizeSettingsScroll(const std::string& raw);
+// MTR-05: آخر موقع حُجب من بلاطات frecency في هذه
+// الجلسة لتراجع واحد (HandleUndoMostVisitedTileAction
+// في Brave يفك آخر محظور وحده)؛ فارغ = لا تراجع.
+extern std::string g_last_blocked_shortcut;
+// MTRR-04: إشعار تراجع على NTP نفسه كما Brave
+// (notification.tsx: نص + تراجع + استعادة الكل عند
+// الحجب + إغلاق، وإغلاق تلقائي بعد 3000ms؛
+// HandleUndoMostVisitedTileAction يفك آخر محظور أو
+// UndoCustomLinkAction للمفضلة). حالة جلسة واحدة:
+// آخر حذف فقط، تنتهي بعد 3ث أو بالإغلاق/التراجع.
+struct NtpUndoNotice {
+  std::string kind;  // "" | "blocked" | "favorite"
+  std::string url;
+  std::string title;  // للمفضلة: لإعادتها كما كانت
+  int index = -1;     // موضع المفضلة الأصلي
+  double expires_s = 0;  // NowS() + 3
+};
+extern NtpUndoNotice g_ntp_undo;
 bool TakePendingRedirect(uint64_t id, PendingRedirect* out);
 double ClampScroll(double v);
 std::string TruncateUtf8(std::string v, size_t max_bytes);
@@ -826,6 +856,7 @@ void StartUpdateCheck(bool apply, int delay_seconds);
 // هذان غلافان خارجيان حول تعريفيه static بلا تغيير سلوك.
 std::string StartPageHtml(int blocked, int edit_index = -2,
                           bool private_window = false);
-std::string SettingsHtml();
+std::string SettingsHtml(const std::string& section = "get-started",
+                         int scroll = 0);
 // Stage1RenderHandler معرّف في stage7_render.cc وحده.
 CefRefPtr<CefRenderProcessHandler> MakeStage1RenderHandler();

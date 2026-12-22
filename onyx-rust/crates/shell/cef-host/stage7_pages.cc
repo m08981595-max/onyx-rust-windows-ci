@@ -897,7 +897,29 @@ std::string StartPageHtml(int blocked, int edit_index,
                           bool private_window) {
   return StartPageHtmlImpl(blocked, edit_index, private_window);
 }
-std::string SettingsHtml() { return ThemedInternalHtml(SettingsHtmlImpl()); }
+std::string NormalizeSettingsSection(const std::string& raw) {
+  static const char* kSecs[] = {
+      "get-started", "profile",     "appearance", "content",
+      "shields",     "privacy",     "web3",       "leo",
+      "search-engine", "extensions", "autofill",  "languages",
+      "downloads",   "accessibility", "system",   "reset",
+      "about"};
+  for (auto* s : kSecs)
+    if (raw == s) return raw;
+  return "get-started";
+}
+int NormalizeSettingsScroll(const std::string& raw) {
+  if (raw.empty() || raw.size() > 7 ||
+      raw.find_first_not_of("0123456789") != std::string::npos)
+    return 0;
+  int v = std::atoi(raw.c_str());
+  return v < 0 ? 0 : (v > 100000 ? 100000 : v);
+}
+std::string SettingsHtml(const std::string& section, int scroll) {
+  return ThemedInternalHtml(SettingsHtmlImpl(
+      NormalizeSettingsSection(section),
+      scroll < 0 ? 0 : (scroll > 100000 ? 100000 : scroll)));
+}
 
 // WAVE14-UI: صفحة onyx://apps الحقيقية (Brave:
 // brave://apps) بدل فتح extensions كما موجة 13:
@@ -1178,13 +1200,25 @@ std::string HostPageHtml(const std::string& page) {
                {"frecency", L("الأكثر زيارة", "Frequently visited")}},
               g_profile.shortcuts_mode,
               L("مصدر الاختصارات", "Shortcuts source"));
-    if (!g_profile.blocked_shortcuts.empty())
+    if (!g_profile.blocked_shortcuts.empty()) {
       h += "<tr><td>" +
            L("مواقع محجوبة من الاختصارات", "Hidden shortcut sites") +
            " (" + std::to_string(g_profile.blocked_shortcuts.size()) +
-           ")</td><td><a href=\"onyx://customize?action="
+           ")</td><td>";
+      // MTR-05: تراجع عن آخر محظور وحده كما Brave
+      // (HandleUndoMostVisitedTileAction)، بجانب استعادة الكل.
+      bool last_still_blocked = false;
+      for (auto& b : g_profile.blocked_shortcuts)
+        last_still_blocked = last_still_blocked ||
+                             b == g_last_blocked_shortcut;
+      if (last_still_blocked)
+        h += "<a href=\"onyx://customize?action="
+             "tile-undo-block\">" +
+             L("تراجع عن آخر حجب", "Undo last hide") + "</a> ";
+      h += "<a href=\"onyx://customize?action="
            "tile-restore-blocked\">" +
            L("استعادة الكل", "Restore all") + "</a></td></tr>";
+    }
     toggle("show_search_box", g_profile.show_search_box,
            L("صندوق بحث صفحة البداية", "New Tab search box"));
     toggle("show_shields_stats", g_profile.show_stats,
@@ -1287,8 +1321,13 @@ std::string HostPageHtml(const std::string& page) {
 }
 std::string InternalPageHtml(const std::string& page,
                                     const std::vector<std::string>& history,
-                                    bool bookmarks_bar) {
-  if (page == "Settings") return SettingsHtml();
+                                    bool bookmarks_bar,
+                                    const std::string& settings_section,
+                                    int settings_scroll) {
+  if (page == "Settings")
+    return SettingsHtml(settings_section.empty() ? "get-started"
+                                                 : settings_section,
+                        settings_scroll);
   std::string h = "<!doctype html><html lang=" + g_profile.lang +
                   " dir=" + (g_profile.Ar() ? "rtl" : "ltr") +
                   "><head><meta charset=utf-8><title>" + page +

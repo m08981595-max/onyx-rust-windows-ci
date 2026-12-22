@@ -36,6 +36,8 @@ int main() {
   CHECK(d.hide_all_widgets == false);
   CHECK(d.background_color.empty());
   CHECK(d.ntp_shows == "dashboard");
+  // MTRR-03: wide افتراضي false كما تسجيل Brave.
+  CHECK(d.location_bar_is_wide == false);
 
   std::string dir = "/tmp/onyx-customize-unit-profile";
   std::filesystem::remove_all(dir);
@@ -48,6 +50,7 @@ int main() {
   p.hide_all_widgets = true;
   p.background_color = "#151E9A";
   p.ntp_shows = "blankpage";
+  p.location_bar_is_wide = true;
   SaveProfile(dir, p);
   Profile q = LoadProfile(dir);
   CHECK(q.show_clock == true);
@@ -58,6 +61,7 @@ int main() {
   CHECK(q.hide_all_widgets == true);
   CHECK(q.background_color == "#151E9A");
   CHECK(q.ntp_shows == "blankpage");
+  CHECK(q.location_bar_is_wide == true);
 
   // تدرج Brave مسموح حرفيًا من data/backgrounds.ts.
   p.background_color =
@@ -77,7 +81,8 @@ int main() {
            "show_clock=banana\nclock_format=99\n"
            "show_rewards=yes\nshow_background_image=1\n"
            "show_search_box=\nhide_all_widgets=TRUE\n"
-           "background_color=#zzzzzz\nntp_shows=homepage\n";
+           "background_color=#zzzzzz\nntp_shows=homepage\n"
+           "brave.location_bar_is_wide=banana\n";
   }
   Profile bad = LoadProfile(dir);
   CHECK(bad.show_clock == false);
@@ -89,6 +94,7 @@ int main() {
   CHECK(bad.hide_all_widgets == false);
   CHECK(bad.background_color.empty());
   CHECK(bad.ntp_shows == "dashboard");
+  CHECK(bad.location_bar_is_wide == false);
 
   // صيغة قديمة h12/h24 تُرحَّل كما handler الأصل.
   {

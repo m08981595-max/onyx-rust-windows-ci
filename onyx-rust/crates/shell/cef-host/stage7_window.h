@@ -9,6 +9,7 @@
 #include "stage7_host.h"
 #include "stage7_icon.h"
 #include "stage7_popups.h"
+#include "stage7_extensions.h"  // EXT-002 إضافات أصلية
 #include "stage7_client.h"
 #include "stage7_tab_controllers.h"
 #include "stage7_chrome_controllers.h"
@@ -91,6 +92,8 @@ class ShellWindow : public CefWindowDelegate,
 
   // CefWindowDelegate
   cef_runtime_style_t GetWindowRuntimeStyle() override {
+    // EXT-002: الرئيسية Alloy كما كانت؛ نافذة
+    // الإضافات Chrome تُنشأ قبلها مخفية.
     return CEF_RUNTIME_STYLE_ALLOY;
   }
 
@@ -141,7 +144,11 @@ class ShellWindow : public CefWindowDelegate,
     // windows are not inflated and large ones not empty.
     // 1280x800 -> 0.72 (Abdullah approved), range 0.55..0.85.
     if (chrome().chrome_delegate_) chrome().SetChromeHeight(layout::kChromeUiHeight);
-    // HARD-02: حد 1080 نافذ عبر عرض مفضل لحاوية العنوان.
+    // MTR-02: سقف 1080 هو Brave نفسه افتراضيًا
+    // (brave_toolbar_view.cc kLocationBarMaxWidth=1080،
+    // وkLocationBarIsWide=false في brave_profile_prefs.cc)؛
+    // مسار CEF الأصلي يطبقه، ومفتاح المظهر عندنا
+    // يزيله في المسار الأصلي وسطح HTML معًا (MTRR-03).
     if (!chrome().omnibox_delegate_) return;
     // TEAM11/TEAM19: حجز أزرار 300 (كان 400 Brave فحبة
     // 756 عند 1344؛ الصورة المعتمدة حبتها ~960 وعنقودنا
@@ -153,7 +160,8 @@ class ShellWindow : public CefWindowDelegate,
     // TEAM9/VIS-10: عرض/هامش بمنطق Brave الحرفي في Rust.
     int margin = 0;
     int w = onyx_location_bar_layout(bounds.width, avail, 240, &margin);
-    w = std::clamp(w, 240, 1080);
+    w = std::clamp(w, 240,
+                   g_profile.location_bar_is_wide ? avail : 1080);
     if (w != chrome().omnibox_width_) {
       chrome().omnibox_width_ = w;
       chrome().omnibox_delegate_->SetWidth(w);
@@ -221,8 +229,11 @@ class ShellWindow : public CefWindowDelegate,
   }
 
   CefSize GetMaximumSize(CefRefPtr<CefView> view) override {
-    // VIS-10: حد عرض شريط العنوان 1080 كما Brave.
-    if (chrome().omnibox_ && view == chrome().omnibox_) return CefSize(1080, 32);
+    // VIS-10/MTRR-03: حد 1080 كما Brave افتراضيًا؛
+    // wide يزيله.
+    if (chrome().omnibox_ && view == chrome().omnibox_ &&
+        !g_profile.location_bar_is_wide)
+      return CefSize(1080, 32);
     return CefSize();
   }
 
@@ -255,6 +266,42 @@ class ShellWindow : public CefWindowDelegate,
   }
 
   bool IsPrivate() const { return private_window_; }
+
+  // EXT-002.1: popup فقاعة صغيرة ملتصقة بأيقونة
+  // الشريط (anchor من rect الزر)، والمدير/المتجر
+  // نافذة كبيرة ممركزة فوق الرئيسية. الحدود تُقصّ
+  // داخل النافذة الرئيسية فلا تخرج عن الشاشة.
+  void ShowExtensions(const std::string& url, int anchor_x = -1,
+                      int anchor_y = -1) {
+    if (private_window_) return;
+    CefRect main = window_ ? window_->GetBoundsInScreen()
+                           : CefRect(100, 60, 1280, 800);
+    bool popup = url.rfind("chrome-extension://", 0) == 0;
+    // EXT-002.1.1: popup متكيّف لا ثابت 360×540؛
+    // ينكمش مع النافذة القصيرة/الضيقة فلا يخرج
+    // عنها (المحتوى يتمرّر داخل نافذته)، وسقفه
+    // 360×540 عند الحجم المرجعي كما كان.
+    int top = popup && anchor_y >= 0 ? std::max(0, anchor_y) + 6
+                                     : layout::kChromeUiHeight + 6;
+    int avail_w = std::max(200, main.width - 16);
+    int avail_h = std::max(160, main.height - top - 8);
+    int w = popup ? std::min(360, avail_w)
+                  : std::min(1100, std::max(640, main.width - 80));
+    int h = popup ? std::min(540, avail_h)
+                  : std::min(820, std::max(480, main.height - 60));
+    int x = main.x + (main.width - w) / 2;
+    int y = main.y + (main.height - h) / 2;
+    if (popup && anchor_x >= 0) {
+      // anchor_x حافة الزر القريبة: يمينه في LTR
+      // ويساره في RTL (الزر معكوس الجهة).
+      x = chrome().Rtl() ? main.x + anchor_x
+                         : main.x + anchor_x - w;
+      y = main.y + top;
+    }
+    x = std::max(main.x + 8, std::min(x, main.x + main.width - w - 8));
+    y = std::max(main.y + 8, std::min(y, main.y + main.height - h - 8));
+    onyx_ext::ShowExtWindow(url, CefRect(x, y, w, h));
+  }
 
   // عزل خاصة تنفيذًا (S45-01): كل أفعال/بيانات الخاصة في
   // مجلد مؤقت خاص بها يمحى عند الإغلاق، لا بروفايل العادية.
@@ -344,6 +391,7 @@ class ShellWindow : public CefWindowDelegate,
   CefRefPtr<CefWindow> window_;
 
   CefRefPtr<CefPanel> content_;
+  CefRefPtr<CefBrowserView> ext_view_;  // EXT-002 Chrome view
 
   bool closing_ = false;
 

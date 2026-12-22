@@ -249,6 +249,12 @@ struct Profile {
   // light/dark صريح؛ فارغ = لم يُختر بعد فتُقرأ
   // هجرة theme القديمة ثم system (appearance.h).
   std::string appearance_mode;
+  // MTRR-03: شريط عنوان عريض كما Brave
+  // (kLocationBarIsWide="brave.location_bar_is_wide"،
+  // مسجل false في brave_profile_prefs.cc؛ سقف
+  // kLocationBarMaxWidth=1080 في brave_toolbar_view.cc
+  // يزول فقط بتفعيله من إعدادات المظهر).
+  bool location_bar_is_wide = false;
   bool ask_download_path = false;     // سؤال مكان الحفظ كل تنزيل
   bool show_shortcuts = false;        // قرارنا: بلا بلاطات حتى التفعيل؛ نسبة «إيقاف طازج» لBrave غير مثبتة من brave-core (تسجيل kNtpShortcutsVisible في Chromium) — CUSR-06
   // CORE-NTP-FRECENCY: وضعا بلاطات Brave — مفضلة
@@ -398,6 +404,10 @@ inline Profile LoadProfile(const std::string& dir) {
       if (v == "system" || v == "light" || v == "dark")
         p.appearance_mode = v;
     }
+    else if (k == "brave.location_bar_is_wide" ||
+             k == "location_bar_is_wide")
+      p.location_bar_is_wide =
+          ParseBool(v, p.location_bar_is_wide);
     else if (k == "ask_download_path")
       p.ask_download_path = ParseBool(v, p.ask_download_path);
     else if (k == "show_shortcuts") p.show_shortcuts = ParseBool(v, p.show_shortcuts);
@@ -520,6 +530,8 @@ inline void SaveProfile(const std::string& dir, const Profile& p) {
         << "\nsidebar_on=" << (p.sidebar_on ? "true" : "false")
         << "\nsidebar_mode=" << p.sidebar_mode
         << "\nappearance_mode=" << p.appearance_mode
+        << "\nbrave.location_bar_is_wide="
+        << (p.location_bar_is_wide ? "true" : "false")
         << "\nask_download_path=" << (p.ask_download_path ? "true" : "false")
         << "\nshow_shortcuts=" << (p.show_shortcuts ? "true" : "false")
         << "\nshortcuts_mode=" << p.shortcuts_mode

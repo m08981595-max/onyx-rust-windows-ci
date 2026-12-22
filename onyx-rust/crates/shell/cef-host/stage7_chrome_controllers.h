@@ -624,6 +624,10 @@ bool HandleShortcutKey(int vk, bool ctrl, bool shift);
 void ShowShieldsPanel();
 // تكافؤ بصري: تبويبات/قوائم/اقتراحات/عمودية/شريط جانبي
 void ShowTabMenu(CefRefPtr<CefMenuButton> button, const CefPoint& point);
+// EXT-002.1: قائمة puzzle — pin/unpin لكل إضافة
+// مثبتة (إعادة pin بعد الفك) + إدارة الإضافات.
+void ShowExtensionsMenu(int anchor_x = -1, int anchor_y = -1);
+std::vector<std::string> ext_menu_ids_;
 std::vector<DarkMenuEntry> ConvertMenu(CefRefPtr<CefMenuModel> model);
 void ShowDarkMenu(CefRefPtr<CefMenuModel> model, bool align_right,
                   const std::string& kind);
@@ -685,6 +689,11 @@ bool menu_align_right_ = true;
 int menu_anchor_x_ = 8;
 int menu_anchor_y_ = 76;
 int menu_avail_h_ = 0;
+// EXT-002.1.1: عرض خاص لقائمة puzzle (300) بدل
+// عرض القائمة العامة 390/501؛ 0 = العرض العام.
+int menu_width_ = 0;
+int ext_menu_anchor_x_ = -1;
+int ext_menu_anchor_y_ = -1;
 CefRefPtr<CefRunContextMenuCallback> ctx_menu_callback_;
 // FIX-C: أزرار صفّي التحكم المدمجين لتحديثها في
 // مكانها بلا إغلاق القائمة (تكبير +/−/% وثلاثي

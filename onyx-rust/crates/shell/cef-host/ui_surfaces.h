@@ -202,6 +202,19 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        ".cards{position:static;flex-direction:column;margin:22px 16px 40px}}"
        "@media (min-width:1600px){.wrap{max-width:880px;padding-top:88px}"
        "form{max-width:620px}.clock{font-size:76px}}"
+       // MTRR-04: إشعار إزالة بلاطة على NTP كما
+       // SiteRemovalNotification في Brave: شريط سفلي
+       // متمركز بنص وتراجع وإغلاق؛ شكله مؤقت حتى
+       // مقارنة جنب-بجنب وحكم عبد الله.
+       ".undo-notice{position:fixed;bottom:150px;left:50%;"
+       "transform:translateX(-50%);z-index:50;display:flex;"
+       "gap:18px;align-items:center;background:rgba(32,33,36,.94);"
+       "color:#e8eaed;border:1px solid rgba(255,255,255,.22);"
+       "border-radius:10px;padding:12px 20px;font-size:14px;"
+       "box-shadow:0 8px 30px rgba(0,0,0,.4);white-space:nowrap}"
+       ".undo-notice a{color:#8ab4f8;text-decoration:none;"
+       "font-weight:700}"
+       ".undo-notice .x{color:#e8eaed;font-weight:400}"
        ".choose{max-width:568px;margin:32px auto 0;background:#fff;color:#202124;"
        "border:1px solid rgba(199,178,128,.55);border-radius:18px;padding:22px;"
        "backdrop-filter:blur(10px);box-shadow:0 12px 36px rgba(0,0,0,.4)}"
@@ -346,6 +359,35 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
          L("إلغاء", "Cancel") + "</a></form>";
   }
   h += "</div></div>";
+  // MTRR-04: إشعار التراجع على NTP نفسه (لا رابط
+  // تخصيص فقط): يظهر بعد حجب frecency أو حذف مفضلة،
+  // وينتهي بعد 3ث كما notification.tsx في Brave
+  // (setTimeout 3000) أو بالإغلاق أو بالتراجع.
+  // انتهاؤه يُفحص عند العرض والفعل معًا في المضيف،
+  // وسكربت الصفحة يخفيه بصريًا عند المهلة نفسها.
+  if (!private_window && !g_ntp_undo.kind.empty() &&
+      NowS() < g_ntp_undo.expires_s) {
+    long long remain_ms = static_cast<long long>(
+        (g_ntp_undo.expires_s - NowS()) * 1000);
+    if (remain_ms < 0) remain_ms = 0;
+    h += "<div class=undo-notice role=alert id=ntp-undo-notice>"
+         "<span>" +
+         L("تمت إزالة الاختصار", "Shortcut removed") +
+         "</span><a href=\"onyx://newtab?action=tile-undo\">" +
+         L("تراجع", "Undo") + "</a>";
+    if (g_ntp_undo.kind == "blocked")
+      h += "<a href=\"onyx://newtab?action=tile-restore-blocked\">" +
+           L("استعادة الكل", "Restore all") + "</a>";
+    h += "<a class=x title=\"" + L("إغلاق", "Close") +
+         "\" aria-label=\"" + L("إغلاق", "Close") +
+         "\" href=\"onyx://newtab?action=tile-undo-dismiss\">×</a>"
+         "</div><script>setTimeout(function(){var e=document."
+         "getElementById('ntp-undo-notice');if(e)e.remove();}," +
+         std::to_string(remain_ms) + ");</script>";
+    Log("NTP_UNDO_NOTICE_SHOWN",
+        "kind=" + g_ntp_undo.kind +
+            " remain_ms=" + std::to_string(remain_ms));
+  }
   // WAVE11-UI: بطاقتا Stats/Rewards أسفل كما Brave
   // وترس تخصيص وحيد بزاوية النهاية. Talk/News خارج
   // NTP (محلي معلن). CORE-CUSTOMIZE: show_rewards
@@ -411,7 +453,8 @@ static std::string ChoiceLinks(const std::string& key,
          o.second + "</a>";
   return h + "</span>";
 }
-static std::string SettingsHtml() {
+static std::string SettingsHtml(const std::string& section = "get-started",
+                                int scroll = 0) {
   // WAVE11-UI: إعدادات Brave 1.101.67 بنيويًا —
   // تنقّل 266 بترتيب Brave الحرفي (Sync غائب كانحراف
   // محلي معلن فقط)، محتوى 682 فاتح، الافتتاح على
@@ -576,17 +619,34 @@ static std::string SettingsHtml() {
        "<path d='M15.2 15.2 20 20'/></svg>"
        "<input id=q placeholder=\"" +
        L("ابحث في الإعدادات", "Search settings") + "\"></div>"
-       "<script>document.addEventListener('DOMContentLoaded',function(){"
+       // MTR-03: القسم/التمرير الابتدائيان من المضيف
+       // (مطبّعان هناك)؛ كل رابط حفظ داخلي يحمل القسم
+       // الحالي وموضع التمرير لحظة النقر فيعود إليهما.
+       "<script>var MTR_SEC='sec-" + section +
+       "';var MTR_SCROLL=" + std::to_string(scroll) +
+       ";document.addEventListener('DOMContentLoaded',function(){"
        "var secs=[];"
        "document.querySelectorAll('section[data-sec]').forEach(function(sec)"
        "{secs.push(sec);});"
        "function setActive(id){document.querySelectorAll('nav a')"
        ".forEach(function(x){x.classList.toggle('active',"
        "x.getAttribute('href')==='#'+id);});}"
-       "function show(id){secs.forEach(function(sec){"
+       "var cur='sec-get-started';"
+       "function show(id,sc){var ok=false;secs.forEach(function(sec){"
+       "if(sec.dataset.sec===id)ok=true;});"
+       "if(!ok)id='sec-get-started';cur=id;"
+       "secs.forEach(function(sec){"
        "sec.style.display=sec.dataset.sec===id?'':'none';});"
        "setActive(id==='sec-profile'?'sec-get-started':id);"
-       "window.scrollTo(0,0);document.title='SETTINGS_SECTION:'+id;}"
+       "window.scrollTo(0,sc||0);"
+       "document.title='SETTINGS_SECTION:'+id;}"
+       "document.addEventListener('click',function(e){"
+       "var a=e.target.closest?e.target.closest('a'):null;"
+       "if(!a)return;var href=a.getAttribute('href')||'';"
+       "if(href.indexOf('onyx://settings?')!==0)return;"
+       "if(href.indexOf('sec=')>=0)return;"
+       "a.setAttribute('href',href+'&sec='+cur.slice(4)+"
+       "'&scroll='+Math.round(window.scrollY||0));},true);"
        "document.querySelectorAll('nav a[href^=\"#sec-\"]')"
        ".forEach(function(a){a.addEventListener('click',function(e){"
        "e.preventDefault();show(a.getAttribute('href').slice(1));});});"
@@ -602,7 +662,7 @@ static std::string SettingsHtml() {
        "document.querySelectorAll('.row').forEach(function(r){"
        "r.style.display=r.textContent.toLowerCase().includes(q)?'':'none';});"
        "});"
-       "show('sec-get-started');});"
+       "show(MTR_SEC,MTR_SCROLL);});"
        "</script>";
   auto row = [&](const std::string& label, const std::string& sub,
                  const std::string& control, const char* cls = "") {
@@ -684,7 +744,9 @@ static std::string SettingsHtml() {
          L("سمِّ بروفايل ONYX RUST", "Name your ONYX RUST profile") +
          "<div style='margin-top:10px'>"
          "<form onsubmit=\"location.href='onyx://settings?set=profile_name:'"
-         "+encodeURIComponent(this.n.value);return false\">"
+         "+encodeURIComponent(this.n.value)"
+         "+'&sec=profile&scroll='+Math.round(window.scrollY||0);"
+         "return false\">"
          "<input class=nameinput name=n value=\"" + HtmlEscape(name) +
          "\"></form></div></div><div></div></div>"
          "<div class=row><div>" +
@@ -729,6 +791,13 @@ static std::string SettingsHtml() {
   row(L("إظهار شريط الإشارات المرجعية دائمًا",
         "Always show bookmarks bar"), "",
       ToggleLink("bookmarks_bar_always", g_profile.bookmarks_bar_always));
+  // MTRR-03: مفتاح Brave في المظهر (toolbar.html:
+  // settings-toggle-button pref-key=
+  // brave.location_bar_is_wide، نصه "Use wide
+  // address bar")؛ افتراضيه false فيبقى سقف 1080.
+  row(L("استخدام شريط عنوان عريض", "Use wide address bar"), "",
+      ToggleLink("location_bar_is_wide",
+                 g_profile.location_bar_is_wide));
   row(L("علامات التبويب العمودية", "Vertical tabs"), "",
       ToggleLink("vertical_tabs", g_profile.vertical_tabs));
   row(L("طي علامات التبويب العمودية", "Collapsed vertical tabs"), "",

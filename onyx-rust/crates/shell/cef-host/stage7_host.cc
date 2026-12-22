@@ -147,8 +147,16 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
         "HttpsFirstMode,HttpsFirstModeV2,HttpsFirstBalancedMode,"
         "AutomaticHttps,BackForwardCache,"
         // تعطيلات Brave لميزات PDF الخادمية (Drive).
-        "PdfSaveToDrive,PdfSaveToDriveSurvey");
-    command_line->AppendSwitchWithValue("onyx-profile-dir", g_profile_dir);
+        "PdfSaveToDrive,PdfSaveToDriveSurvey,"
+        // EXT-002: Actor UI ينهار عند إرفاق Chrome view
+        // (TabInterface null، gdb InstaBox2).
+        "ActorUi,Actor,GlicActorUi,ActorTask");
+    // EXT-002: في العمليات الفرعية g_profile_dir فارغ؛
+    // قيمة فارغة تقتل CEF (FATAL !value.empty) وتفشل
+    // GPU/الشبكة، فلا تُمرَّر إلا بقيمة فعلية.
+    if (!g_profile_dir.empty())
+      command_line->AppendSwitchWithValue("onyx-profile-dir",
+                                          g_profile_dir);
     // TEAM9 اختبار فقط: خادم HTTPS محلي بشهادة ذاتية
     // (PSST https وحده)؛ بلا متغير البيئة لا مفتاح.
     if (std::getenv("ONYX_IGNORE_CERT_ERRORS"))
@@ -446,6 +454,8 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
         urls.push_back(t);
       }
     }
+    // EXT-002: نافذة الإضافات Chrome قبل الرئيسية.
+    if (!g_opt.private_window) onyx_ext::CreateExtWindowFirst();
     auto* shell = new ShellWindow(g_opt.private_window, urls);
     shell->Create();
     // Self-update: explicit flags act now; normal startup checks
@@ -707,10 +717,25 @@ static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
   }
   WritePrivateOwnerPid(g_initial_private_dir);
   WritePrivateOwnerPid(private_cache_dir);
+  // EXT-002: بروفايل Chromium دائم root=<profile> و
+  // cache=<profile>/Default حتى تعمل خدمة الإضافات
+  // الأصلية وتبقى الإضافات/أذوناتها بعد إعادة التشغيل.
+  // هجرة: cef-cache القديم يُنقل إلى Default مرة واحدة
+  // إن لم يوجد، فلا تضيع كوكيز/كاش المستخدم.
   std::string cache_dir = private_cache_dir.empty()
-                              ? g_profile_dir + "/cef-cache"
-                              : private_cache_dir;
+                              ? g_profile_dir + "/Default"
+                              : private_cache_dir + "/Default";
+  if (private_cache_dir.empty() &&
+      !std::filesystem::exists(cache_dir, cache_ec) &&
+      std::filesystem::exists(g_profile_dir + "/cef-cache", cache_ec)) {
+    std::filesystem::rename(g_profile_dir + "/cef-cache", cache_dir,
+                            cache_ec);
+    Log("PROFILE_MIGRATE",
+        cache_ec ? "cef-cache->Default FAILED" : "cef-cache->Default ok");
+  }
   std::filesystem::create_directories(cache_dir, cache_ec);
+  CefString(&settings.root_cache_path) =
+      private_cache_dir.empty() ? g_profile_dir : private_cache_dir;
   CefString(&settings.cache_path) = cache_dir;
   CefString(&settings.locale) = g_profile.Ar() ? "ar-EG" : "en-US";
   if (!CefInitialize(main_args, settings, app, sandbox_info)) {

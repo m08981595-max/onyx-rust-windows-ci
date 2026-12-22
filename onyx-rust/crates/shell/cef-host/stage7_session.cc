@@ -897,6 +897,14 @@ bool PageController::HandleInternalUrl(int browser_id,
   auto params = onyx::QueryParams(url);
   std::string base = url.substr(0, url.find('?'));
   std::string page = base.rfind("onyx://", 0) == 0 ? base.substr(7) : "";
+  // MTR-03: رابط حفظ من الإعدادات يحمل قسمه وتمريره؛
+  // يُخزنان في التبويب قبل أي إعادة تحميل فيبقى مكانه.
+  if (page == "settings" && params.count("sec") && !from_panel) {
+    host_->tabs().tabs_[i].settings_section =
+        NormalizeSettingsSection(params["sec"]);
+    host_->tabs().tabs_[i].settings_scroll = NormalizeSettingsScroll(
+        params.count("scroll") ? params["scroll"] : "");
+  }
   // TEAM16: بوابة تنقّل صفحة الحساب (مرآة throttle
   // الأصل): رابط من صفحة ليس تنقّلًا علويًا تلقائيًا،
   // فالميزة المفتوحة تلغيه برابط غير صالح؛ الميزة

@@ -690,7 +690,11 @@ void ChromeController::ChromeLoaded() {
   '.tab .close{width:32px;height:32px;padding:5px}'+
   '.tab .ico{display:grid;place-items:center}'+'.tab .ico img{width:22px;height:22px;display:block}'+
   '.gchip{flex:none;align-self:center;height:40px;padding:0 18px;border-radius:12px;display:flex;align-items:center;font-size:20px;font-weight:600;cursor:pointer;white-space:nowrap}'+
-  '.omnibox{flex:1 1 auto;max-width:none}'+  // GAPSR-02: لا سقف 1080 (قيمتنا المشتقة لا Brave)
+  // MTRR-03: سقف Brave الافتراضي على سطح HTML نفسه
+  // (kLocationBarMaxWidth=1080، wide=false)؛ فئة
+  // wide من مفتاح المظهر تزيل السقف وحده.
+  '.omnibox{flex:1 1 auto;max-width:1080px}'+
+  '.browser.wide .omnibox{max-width:none}'+
   // English: whole chrome mirrors LTR; window controls move to
   // the right with close outermost (min/max/close), tabs start
   // left, toolbar nav left and actions right.
@@ -722,7 +726,7 @@ void ChromeController::ChromeLoaded() {
   '.toolbar{height:40px;padding:0 8px;background:#fff;box-shadow:inset 0 -1px 0 #dadce0}'+
   '.tb{width:32px;height:32px;color:#5f6368;border-radius:50%}.tb:hover{background:#f1f3f4}.tb svg{width:20px;height:20px}.tb .badge{display:none}'+
   '.tb.profile,.tb[aria-label="القارئ"],.tb[aria-label="الإضافات"],.tag{display:none!important}'+
-  '.omnibox{height:34px;margin:0 8px;padding:0 12px;border-radius:17px;background:#f1f3f4;box-shadow:none;max-width:none}'+
+  '.omnibox{height:34px;margin:0 8px;padding:0 12px;border-radius:17px;background:#f1f3f4;box-shadow:none}'+
   '.omnibox .ob{width:28px;height:28px;color:#5f6368}.omnibox .ob svg{width:18px;height:18px}.omnibox .url{font-size:14px;color:#202124;margin-left:8px}'+
   '.browser.ltr .tabbar{flex-direction:row;padding:0 0 0 8px}.browser.ltr .wc{flex-direction:row;padding:0}.browser.ltr .tabs{margin:0}.browser.ltr .toolbar{flex-direction:row}'+
   '.browser:not(.ltr) .tabbar{flex-direction:row;padding:0 0 0 8px}.browser:not(.ltr) .toolbar{flex-direction:row}'+'.tabbar{background:#dee1e6!important}.toolbar{background:#fff!important}.tab{color:#3c4043!important;background:transparent!important}.tab.active{background:#fff!important;color:#202124!important;box-shadow:none!important}.omnibox{background:#f1f3f4!important;box-shadow:none!important}.tb,.wc button{color:#5f6368!important}'+
@@ -739,7 +743,10 @@ void ChromeController::ChromeLoaded() {
   '.wc{flex:0 0 138px}.wc button:hover{background:#c9ccd1}.wc button[aria-label="إغلاق"]:hover{background:#c42b1c;color:#fff}'+
   '.toolbar{padding:0 6px}'+
   '.tb[aria-label="الرئيسية"],.tb[aria-label="الشريط الجانبي"]{display:none!important}'+
-  '.omni-wrap{flex:1 1 auto;min-width:0;display:flex;align-items:center}'+
+  // توسيط الحبة المسقوفة داخل مساحتها كما هامش
+  // CalcLocationBarMargin في Brave (تقريب موثق؛
+  // لا مطابقة بكسل Brave بلا مقارنة جنب-بجنب).
+  '.omni-wrap{flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:center}'+
   '.omnibox{flex:1 1 auto;width:100%;margin:0;padding:0 8px}'+
   '.tb.bookmark{margin-inline-end:2px}'+
   '.omnibox .url{margin:0 6px;text-align:start}'+
@@ -943,6 +950,7 @@ void ChromeController::ChromeLoaded() {
    var br=document.querySelector('.browser');
    br.classList.toggle('ltr',ltr);
    br.classList.toggle('dark',s.appearance==='dark');
+   br.classList.toggle('wide',!!s.wide);
    document.documentElement.style.zoom=1;
    if(!editing)input.value=s.url;
    // WAVE12-CHROME: NTP عنوان فارغ + placeholder كما Brave،
@@ -1096,6 +1104,47 @@ void ChromeController::ChromeLoaded() {
      send({a:'dl-panel',x:1});
    }
    if(!active.length)window.__onyxDlSeen=0;
+   // EXT-002: زر لغز الإضافات + أيقونات المثبتة pin
+   // قبل المحفظة كما Brave؛ نقر يفتح popup، يمين يثبّت/
+   // يلغي، واللغز يفتح مدير Chromium الأصلي.
+   var extWrap=document.getElementById('onyx-ext-wrap');
+   if(!extWrap){
+     extWrap=document.createElement('span');
+     extWrap.id='onyx-ext-wrap';
+     extWrap.style.cssText='display:flex;align-items:center;gap:2px;flex:0 0 auto';
+     toolbarEl.insertBefore(extWrap,walletBtn);
+   }
+   var ext=s.ext||[];
+   var sig=ext.map(function(e){return e.id+(e.pinned?'*':'');}).join(',');
+   if(extWrap.dataset.sig!==sig){
+     extWrap.dataset.sig=sig;
+     extWrap.innerHTML='';
+     ext.filter(function(e){return e.pinned;}).forEach(function(e){
+       var b=document.createElement('button');
+       b.className='tb';b.title=e.name;
+       b.setAttribute('aria-label',e.name);
+       b.innerHTML=e.icon?'<img src="'+e.icon+'" style="width:20px;height:20px">':'🧩';
+       b.onclick=function(ev){ev.stopPropagation();
+         var r=b.getBoundingClientRect();
+         send({a:'ext-popup',q:e.id,
+               x:Math.round(ltr?r.right:r.left),
+               y:Math.round(r.bottom)});};
+       b.oncontextmenu=function(ev){ev.preventDefault();
+         send({a:'ext-pin',q:e.id});};
+       extWrap.appendChild(b);
+     });
+     var pz=document.createElement('button');
+     pz.className='tb';pz.id='onyx-puzzle';
+     pz.style.cssText='display:flex!important;align-items:center;justify-content:center';
+     pz.title=ltr?'Extensions':'الإضافات';
+     pz.setAttribute('aria-label',ltr?'Extensions':'الإضافات');
+     pz.innerHTML='<svg class="i" viewBox="0 0 24 24"><path d="M10 3a2 2 0 1 1 4 0v2h7v7h-2a2 2 0 1 0 0 4h2v5h-7v-2a2 2 0 1 0-4 0v2H3v-7h2a2 2 0 1 0 0-4H3V5h7z"/></svg>';
+     pz.onclick=function(ev){ev.stopPropagation();
+       var r=pz.getBoundingClientRect();
+       send({a:'ext-menu',x:Math.round(ltr?r.right:r.left),
+             y:Math.round(r.bottom)});};
+     extWrap.appendChild(pz);
+   }
  };
  var _br=document.querySelector('.browser').getBoundingClientRect();
  var _tab=document.querySelector('.tab').getBoundingClientRect();
@@ -1202,6 +1251,28 @@ bool ChromeController::HandleChromeQuery(CefRefPtr<CefBrowser> browser,
   else if (action == "shields") press(shields_btn_);
   else if (action == "site-info") press(site_info_btn_);
   else if (action == "extensions") press(extensions_btn_);
+  else if (action == "ext-manager") {
+    if (!host_->private_window_) host_->ShowExtensions("chrome://extensions/");
+  } else if (action == "ext-menu") {
+    if (!host_->private_window_)
+      host_->menus().ShowExtensionsMenu(x, y);
+  } else if (action == "ext-popup" || action == "ext-pin") {
+    std::string id;
+    ChromeJsonString(json, "q", &id);
+    if (!host_->private_window_ && id.size() == 32) {
+      if (action == "ext-pin")
+        onyx_ext::TogglePinned(g_profile_dir, id);
+      else
+        for (auto& e : onyx_ext::Installed(g_profile_dir))
+          if (e.id == id)
+            host_->ShowExtensions(
+                e.popup.empty() ? "chrome://extensions/"
+                                : "chrome-extension://" + e.id + "/" + e.popup,
+                x, y);
+    }
+    last_chrome_state_js_.clear();
+    PushChromeState();
+  }
   else if (action == "profile") press(profile_btn_);
   else if (action == "leo") press(leo_btn_);
   else if (action == "wallet") press(wallet_btn_);
@@ -1309,7 +1380,9 @@ void ChromeController::PushChromeState() {
                    // الواحد لا theme القديم وحده.
                    ",\"appearance\":\"" +
                    std::string(AppearanceDark() ? "dark" : "light") +
-                   "\",\"lang\":\"" + g_profile.lang +
+                   "\",\"wide\":" +
+                   (g_profile.location_bar_is_wide ? "true" : "false") +
+                   ",\"lang\":\"" + g_profile.lang +
                    "\",\"placeholder\":\"" +
                    ChromeJsonEscape(placeholder) +
                    "\",\"tabs\":[";
@@ -1362,6 +1435,20 @@ void ChromeController::PushChromeState() {
       js += "{\"id\":" + f[0] + ",\"name\":\"" +
             ChromeJsonEscape(f[3]) + "\",\"recv\":" + f[4] +
             ",\"total\":" + f[5] + ",\"state\":\"" + f[6] + "\"}";
+    }
+  }
+  // EXT-002: إضافات أصلية مثبتة لشريط الأدوات
+  // (مثبتة pin تظهر؛ الكل في قائمة اللغز/المدير).
+  js += "],\"ext\":[";
+  if (!host_->private_window_) {
+    bool first = true;
+    for (auto& e : onyx_ext::Installed(g_profile_dir)) {
+      if (!first) js += ",";
+      first = false;
+      js += "{\"id\":\"" + e.id + "\",\"name\":\"" +
+            ChromeJsonEscape(e.name) + "\",\"pinned\":" +
+            (e.pinned ? "true" : "false") + ",\"icon\":\"" +
+            onyx_ext::IconDataUri(e.icon_path) + "\"}";
     }
   }
   js += "]})";
@@ -1557,6 +1644,20 @@ void ChromeController::NavigateActive(const std::string& input) {
   if (!tab) return;
   std::string url = ResolveInput(input);
   Log("NAVIGATE", SafeUrlForLog(url));
+  // EXT-002: مدير الإضافات والمتجر في نافذة Chrome
+  // style الأصلية (Add to Chrome يعمل هناك فقط)؛
+  // تبويب Alloy لا يثبّت. الخاصة بلا إضافات كBrave.
+  if (!host_->private_window_ &&
+      (url == "onyx://extensions" || url == "chrome://extensions" ||
+       url == "chrome://extensions/")) {
+    host_->ShowExtensions("chrome://extensions/");
+    return;
+  }
+  if (!host_->private_window_ &&
+      url.rfind("https://chromewebstore.google.com", 0) == 0) {
+    host_->ShowExtensions(url);
+    return;
+  }
   if (url.rfind("onyx://", 0) == 0) {
     // S7-03: رابط فعل داخلي مكتوب يدويًا قد يحمل سرًا في
     // query؛ يُنزع من شريط العنوان فورًا حتى وهو مركز
@@ -1665,7 +1766,9 @@ void ChromeController::OnButtonPressed(CefRefPtr<CefButton> button) {
       // (بروفايل = إعدادات الحساب/المظهر عندنا معلنًا،
       // وإضافة جانبي = مدير الإشارات حيث تُدار المواقع).
       case kBtnShieldsIn: host_->menus().ShowShieldsPanel(); break;
-      case kBtnExtensions: NavigateActive("onyx://extensions"); break;
+      case kBtnExtensions:
+        if (!host_->private_window_) host_->ShowExtensions("chrome://extensions/");
+        break;
       // WAVE14-UI: Apps يفتح صفحة التطبيقات الحقيقية
       // onyx://apps (موجة 13 كانت تفتح extensions
       // لعدم وجود صفحة Apps بعد).

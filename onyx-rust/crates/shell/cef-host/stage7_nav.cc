@@ -302,7 +302,8 @@ bool TabLifecycleController::HostBackForward(bool back) {
   tab->current_post = false;
   tab->last_active_s = NowS();
   host_->tabs().ArmPendingScroll(*tab);
-  host_->tabs().CreateTabBrowser(*tab, host_->tabs().LoadUrlFor(tab->url));
+  host_->tabs().CreateTabBrowser(*tab, host_->tabs().LoadUrlFor(tab->url, tab->settings_section,
+                                       tab->settings_scroll));
   Log(back ? "TABSTATE_HOST_BACK" : "TABSTATE_HOST_FORWARD",
       "from=" + std::to_string(from) + " to=" + std::to_string(target) +
           " entries=" + std::to_string(tab->nav.entries.size()) +
@@ -456,7 +457,8 @@ void TabLifecycleController::ResumeTab(size_t index) {
     tab.scroll_y = tab.nav.entries[tab.nav.index].scroll_y;
     host_->tabs().ArmPendingScroll(tab);
   }
-  host_->tabs().CreateTabBrowser(tab, host_->tabs().LoadUrlFor(tab.url));
+  host_->tabs().CreateTabBrowser(tab, host_->tabs().LoadUrlFor(tab.url, tab.settings_section,
+                                       tab.settings_scroll));
   Log("TAB_RESUMED",
       "index=" + std::to_string(index) + " " +
           SafeUrlForLog(tab.url) +

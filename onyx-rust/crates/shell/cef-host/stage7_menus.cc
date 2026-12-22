@@ -121,12 +121,27 @@ void MenuController::ShowDarkMenu(CefRefPtr<CefMenuModel> model,
   // الكروم (41+49) بهامش 12 فتبدأ عند y=102، ومرآتها
   // يمينًا في LTR. قوائم التبويب تبقى عند شريطها.
   CefRect wb = host_->window_ ? host_->window_->GetBounds() : CefRect(0,0,g_opt.width,g_opt.height);
-  int menu_w = host_->chrome().Rtl() ? 501 : 390;
-  menu_anchor_x_ = align_right ? wb.width - menu_w - 8 : 8;
+  // EXT-002.1.1: قائمة puzzle عرضها 300 (هدف
+  // 280–320) في LTR وRTL معًا، ملتصقة بزرها
+  // وتحت التولبار فلا تغطيه؛ غيرها كما كان.
+  bool ext_menu = kind == "extensions";
+  menu_width_ = ext_menu ? 300 : 0;
+  int menu_w = ext_menu ? 300 : (host_->chrome().Rtl() ? 501 : 390);
+  if (ext_menu && ext_menu_anchor_x_ >= 0)
+    menu_anchor_x_ = align_right ? ext_menu_anchor_x_ - menu_w
+                                 : ext_menu_anchor_x_;
+  else
+    menu_anchor_x_ = align_right ? wb.width - menu_w - 8 : 8;
+  menu_anchor_x_ =
+      std::max(8, std::min(menu_anchor_x_, wb.width - menu_w - 8));
   // تحت كروم الويب المقاس (137) لقائمة التطبيق،
   // وتحت شريط التبويبات المقاس (66) لقائمة التبويبات فوق
-  // التولبار كما الأصل.
-  menu_anchor_y_ = kind == "app" ? layout::kChromeUiHeight : layout::kChromeTabStripHeight;
+  // التولبار كما الأصل. puzzle تحت زرها/التولبار.
+  menu_anchor_y_ = ext_menu
+      ? std::max(layout::kChromeUiHeight + 6,
+                 ext_menu_anchor_y_ >= 0 ? ext_menu_anchor_y_ + 6 : 0)
+      : (kind == "app" ? layout::kChromeUiHeight
+                       : layout::kChromeTabStripHeight);
   menu_avail_h_ =
       std::max(200, wb.height - menu_anchor_y_ - 8);
   RenderDarkMenu(menu_root_, "");
@@ -156,6 +171,7 @@ void MenuController::ShowContextMenu(
   menu_sub_titles_.clear();
   menu_root_ = ConvertMenu(model);
   menu_kind_ = "context";
+  menu_width_ = 0;
   ctx_menu_callback_ = callback;
   const int kWidth = 320;  // brave_layout MENU_WIDTH
   int rows = 0, seps = 0;
@@ -191,7 +207,8 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
   // زوايا 12، سطح بني داكن شبه شفاف تظهر الخلفية
   // خلفه، حد دافئ خافت، نص كريمي واختصار/أيقونة
   // كريمي خافت — لا خط ذهبي علوي ولا لوح أسود ملتصق.
-  const int kWidth = host_->chrome().Rtl() ? 501 : 390;
+  const int kWidth =
+      menu_width_ > 0 ? menu_width_ : (host_->chrome().Rtl() ? 501 : 390);
   const int kRadius = 8;
   // TEAM18-MENU حكم بصري: ألفا 242 لا 224 حتى لا
   // تنفذ شرائح NTP من صف خروج، وسطح أفتح قليلًا
@@ -657,9 +674,37 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
                        " height=" + std::to_string(view_h) +
                        " content_h=" + std::to_string(height) +
                        " scroll=" + (scroll ? "1" : "0") +
+                       " width=" + std::to_string(kWidth) +
                        " x=" + std::to_string(menu_anchor_x_) +
                        " y=" + std::to_string(menu_anchor_y_) +
                        " sub=" + (title.empty() ? "0" : "1"));
+}
+// EXT-002.1: أوامر قائمة puzzle. 7200 إدارة،
+// 7201+i تبديل pin للإضافة i في ext_menu_ids_.
+constexpr int kExtMenuManage = 7200;
+constexpr int kExtMenuPinBase = 7201;
+void MenuController::ShowExtensionsMenu(int anchor_x, int anchor_y) {
+  ext_menu_anchor_x_ = anchor_x;
+  ext_menu_anchor_y_ = anchor_y;
+  bool ar = host_->chrome().Rtl();
+  auto model = CefMenuModel::CreateMenuModel(host_);
+  ext_menu_ids_.clear();
+  for (auto& e : onyx_ext::Installed(g_profile_dir)) {
+    int id = kExtMenuPinBase + static_cast<int>(ext_menu_ids_.size());
+    ext_menu_ids_.push_back(e.id);
+    // علامة الصح = مثبّتة في الشريط؛ الاسم وحده
+    // حتى لا يُقصّ داخل عرض 300.
+    model->AddCheckItem(id, e.name);
+    model->SetChecked(id, e.pinned);
+  }
+  if (!ext_menu_ids_.empty()) model->AddSeparator();
+  model->AddItem(kExtMenuManage,
+                 ar ? "إدارة الإضافات" : "Manage extensions");
+  Log("EXT_MENU", "items=" + std::to_string(ext_menu_ids_.size()) +
+                      " anchor=" + std::to_string(anchor_x) + "," +
+                      std::to_string(anchor_y) + " rtl=" +
+                      (ar ? "1" : "0"));
+  ShowDarkMenu(model, !ar, "extensions");
 }
 void MenuController::OnMenuButtonPressed(
     CefRefPtr<CefMenuButton> button, const CefPoint& point,
@@ -896,6 +941,19 @@ void MenuController::ShowTabMenu(CefRefPtr<CefMenuButton> button,
 }
 void MenuController::ExecuteCommand(CefRefPtr<CefMenuModel>, int command_id,
                                  cef_event_flags_t) {
+  if (command_id == kExtMenuManage) {
+    host_->ShowExtensions("chrome://extensions/");
+    return;
+  }
+  if (command_id >= kExtMenuPinBase &&
+      command_id < kExtMenuPinBase +
+                       static_cast<int>(ext_menu_ids_.size())) {
+    onyx_ext::TogglePinned(
+        g_profile_dir, ext_menu_ids_[command_id - kExtMenuPinBase]);
+    host_->chrome().last_chrome_state_js_.clear();
+    host_->chrome().PushChromeState();
+    return;
+  }
   switch (command_id) {
     case kMenuNewTab: host_->tabs().OpenTab("onyx://newtab"); break;
     case kMenuPrivate: {
