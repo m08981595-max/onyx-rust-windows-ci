@@ -602,6 +602,43 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
       ShowWindow(hwnd, SW_SHOWNORMAL);
       SetForegroundWindow(hwnd);
       visible_after_show = IsWindowVisible(hwnd) != FALSE;
+      if (visible_after_show) {
+        // REL-008.1: النافذة أُنشئت مخفية، فأول إطار
+        // BrowserView (كروم/محتوى) قد لا يُبطل رسمه
+        // بالإظهار الأصلي وحده؛ bookmarks الأصلية
+        // ترسم وحدها. تغيير حدود فعلي + رجوع يجبر
+        // CEF على layout/resize/paint بلا تغيير حجم
+        // نهائي، ثم إبطال صريح للعروض الثلاثة.
+        const CefRect bounds = window->GetBounds();
+        window->SetBounds(
+            CefRect(bounds.x, bounds.y, bounds.width + 1, bounds.height));
+        window->Layout();
+        window->SetBounds(bounds);
+        window->InvalidateLayout();
+        window->Layout();
+        if (chrome().chrome_view_) {
+          chrome().chrome_view_->InvalidateLayout();
+          if (auto browser = chrome().chrome_view_->GetBrowser()) {
+            browser->GetHost()->WasResized();
+            browser->GetHost()->Invalidate(PET_VIEW);
+          }
+        }
+        if (content_) content_->InvalidateLayout();
+        for (auto& tab : tabs().tabs_) {
+          if (!tab.view || !tab.view->IsVisible()) continue;
+          tab.view->InvalidateLayout();
+          if (auto browser = tab.view->GetBrowser()) {
+            browser->GetHost()->WasResized();
+            browser->GetHost()->Invalidate(PET_VIEW);
+          }
+        }
+        const CefRect after = window->GetBounds();
+        Log("WINDOW_FIRST_RENDER_INVALIDATED",
+            "bounds=" + std::to_string(after.x) + "," +
+                std::to_string(after.y) + "," +
+                std::to_string(after.width) + "x" +
+                std::to_string(after.height));
+      }
     }
   }
 #endif

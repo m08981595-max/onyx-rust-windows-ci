@@ -97,7 +97,28 @@ class ShellWindow : public CefWindowDelegate,
   bool IsFrameless(CefRefPtr<CefWindow>) override { return true; }
 
   CefRect GetInitialBounds(CefRefPtr<CefWindow>) override {
-    return CefRect(0, 0, g_opt.width, g_opt.height);
+    // REL-008.1: لا 0,0 ثابتة؛ النافذة متمركزة في
+    // منطقة عمل الشاشة الأساسية بإحداثيات DIP،
+    // ومقصوصة عليها إن صغرت عن الحجم المطلوب.
+    CefRect work(0, 0, g_opt.width, g_opt.height);
+    float scale = 1.0f;
+    if (auto display = CefDisplay::GetPrimaryDisplay()) {
+      work = display->GetWorkArea();
+      scale = display->GetDeviceScaleFactor();
+    }
+    const int width = std::clamp(g_opt.width, 1, std::max(1, work.width));
+    const int height = std::clamp(g_opt.height, 1, std::max(1, work.height));
+    CefRect bounds(work.x + (work.width - width) / 2,
+                   work.y + (work.height - height) / 2, width, height);
+    Log("WINDOW_INITIAL_BOUNDS",
+        "work=" + std::to_string(work.x) + "," + std::to_string(work.y) +
+            "," + std::to_string(work.width) + "x" +
+            std::to_string(work.height) + " scale=" +
+            std::to_string(scale) + " bounds=" + std::to_string(bounds.x) +
+            "," + std::to_string(bounds.y) + "," +
+            std::to_string(bounds.width) + "x" +
+            std::to_string(bounds.height));
+    return bounds;
   }
 
   void OnWindowCreated(CefRefPtr<CefWindow> window) override;
