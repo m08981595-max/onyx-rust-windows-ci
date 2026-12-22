@@ -93,28 +93,60 @@ pub(crate) fn search_page(dir: &Path, private: bool, query: &str) -> String {
             local = "<p class=muted>لا نتائج محلية في السجل والإشارات.</p>".into();
         }
     }
+    // FIX-A: الصفحة احتياط فقط (المضيف يحوّل
+    // onyx://search?q= لمحرك البحث المختار مباشرة).
+    // إن عُرف المحرك المختار من بروفايل هذا المجلد
+    // فهو الإجراء الأساسي الوحيد؛ وإلا روابط اختيار
+    // صريح. عمود سائل متجاوب لا بطاقات بعرض النافذة.
+    let chosen = read_file(dir, "profile.txt")
+        .lines()
+        .find_map(|l| l.strip_prefix("search_engine="))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let (engine_name, engine_action) = match chosen.as_str() {
+        "duckduckgo" => ("DuckDuckGo", "https://duckduckgo.com/"),
+        "google" => ("Google", "https://www.google.com/search"),
+        "bing" => ("Bing", "https://www.bing.com/search"),
+        _ => ("", "onyx://search"),
+    };
     let enc = url_encode(&q);
+    let primary = if !engine_name.is_empty() && !q.trim().is_empty() {
+        format!(
+            "<p><a href=\"{engine_action}?q={enc}\"><strong>ابحث بـ{engine_name} عن «{}»</strong></a></p>",
+            esc(q.trim())
+        )
+    } else if engine_name.is_empty() {
+        format!(
+            "<p>ابحث خارجيًا باختيارك الصريح: \
+             <a href=\"https://duckduckgo.com/?q={enc}\">DuckDuckGo</a> · \
+             <a href=\"https://www.google.com/search?q={enc}\">Google</a> · \
+             <a href=\"https://www.bing.com/search?q={enc}\">Bing</a></p>"
+        )
+    } else {
+        String::new()
+    };
+    let placeholder = if engine_name.is_empty() {
+        "ابحث".to_string()
+    } else {
+        format!("ابحث بـ{engine_name}")
+    };
     let body = format!(
-        "<div class=card><form method=get action=\"onyx://search\">\
-         <input name=q value=\"{}\" placeholder=\"ابحث في ONYX\"> <button>بحث</button></form>\
-         <p class=warn>خدمة بحث ONYX الشبكية غير منشورة بعد؛ لم يُرسل استعلامك لأي جهة.\
-         النتائج أدناه محلية من جهازك فقط.</p></div>{local}\
-         <div class=card><p>ابحث خارجيًا باختيارك الصريح:</p>\
-         <p><a href=\"https://duckduckgo.com/?q={enc}\">DuckDuckGo</a> · \
-         <a href=\"https://www.google.com/search?q={enc}\">Google</a> · \
-         <a href=\"https://www.bing.com/search?q={enc}\">Bing</a></p>\
-         <p class=muted>غيّر المحرك الافتراضي من <a href=\"onyx://settings\">الإعدادات</a>.</p></div>",
+        "<style>.search-wrap{{width:min(680px,100%);margin:0 auto}}\
+         .search-wrap form{{display:flex;gap:8px;flex-wrap:wrap}}\
+         .search-wrap input[name=q]{{flex:1 1 min(320px,100%);min-width:0;box-sizing:border-box}}\
+         .search-wrap .row{{overflow-wrap:anywhere;padding:8px 0}}\
+         @media (max-width:640px){{.search-wrap form button{{flex:1 1 100%}}}}\
+         @media (min-width:1600px){{.search-wrap{{width:min(760px,92vw)}}}}</style>\
+         <div class=search-wrap><div class=card>\
+         <form method=get action=\"{engine_action}\" role=search>\
+         <input name=q type=search value=\"{}\" placeholder=\"{placeholder}\"> \
+         <button>بحث</button></form>{primary}\
+         <p class=warn>خدمة بحث ONYX الشبكية غير منشورة بعد؛ النتائج أدناه محلية من جهازك فقط.</p>\
+         <p class=muted>غيّر محرك البحث المختار من <a href=\"onyx://settings\">الإعدادات</a>.</p></div>{local}</div>",
         esc(&q)
     );
-    shell(
-        dir,
-        "بحث ONYX",
-        private,
-        &format!(
-            "{}{body}",
-            dedicated_service_card(dir, onyx_rust_services::ServiceId::Search, private)
-        ),
-    )
+    shell(dir, "بحث ONYX", private, &body)
 }
 
 pub(crate) fn reader_page(dir: &Path, private: bool) -> String {

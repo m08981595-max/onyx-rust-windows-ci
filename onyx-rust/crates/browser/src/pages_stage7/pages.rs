@@ -475,40 +475,68 @@ pub(crate) fn leo_page(dir: &Path, private: bool) -> String {
         );
     }
     if chat.is_empty() {
-        bubbles = "<p class=muted>لا محادثة بعد.</p>".into();
+        bubbles = "<div class=leo-empty><p><strong>لا محادثة بعد.</strong></p>\
+                   <p class=muted>اكتب رسالتك تحت. بلا نموذج مضبوط منك لن يُخترع أي جواب.</p></div>"
+            .into();
     }
+    // FIX-A: سطح مساعد متناسق كما Brave (عمود محادثة
+    // ومؤلّف رسالة أولًا، الضبط/الإعدادات مطوية تحت)
+    // ومتجاوب لا ثابت: عرض سائل بسقف قراءة، حشو/خط
+    // clamp، ومؤلّف لاصق أسفل الشاشة في كل المقاسات
+    // (صغيرة/مكبرة/ملء شاشة) بدل بطاقات إعدادات
+    // تملأ العرض وتدفع المحادثة لأسفل الصفحة.
+    // الصدق ثابت: واجهة فقط بلا ادعاء خدمة ذكاء.
     shell(
         dir, "مساعد ONYX RUST",
         private,
         &format!(
-            "{}<div class=card><p><strong>مساعد ONYX RUST — أولوية منخفضة:</strong> \
-             واجهة وإعدادات فقط بلا ادعاء خدمة: لا خدمة مساعد ONYX ولا بوابة \
-             نماذج عندنا ولا وعد بها، ولا خدمة Brave ولا مفتاحها ولا \
-             اشتراكها أبدًا. يعمل فقط بنموذج تضبطه أنت (BYOM: endpoint متوافق مع OpenAI \
-             ‏<code>/chat/completions</code> + اسم نموذج + مفتاحك إن لزم، أو نموذج \
-             محلي). بلا ضبط، لن يُخترع أي جواب.</p>\
+            "<style>\
+             .leo-wrap{{width:min(760px,100%);margin:0 auto}}\
+             .leo-note{{font-size:clamp(12.5px,1.6vw,14px);line-height:1.6}}\
+             .leo-chat{{min-height:min(38vh,420px)}}\
+             .leo-empty{{text-align:center;padding:clamp(24px,8vh,72px) 16px}}\
+             .leo-wrap .bubble{{max-width:min(82%,620px)}}\
+             .leo-composer{{position:sticky;bottom:12px}}\
+             .leo-composer textarea{{width:100%;box-sizing:border-box;\
+               min-width:0;min-height:clamp(52px,10vh,88px);resize:vertical}}\
+             .leo-composer .row{{display:flex;flex-wrap:wrap;gap:8px;\
+               align-items:center;justify-content:space-between}}\
+             .leo-wrap details.card summary{{cursor:pointer;font-weight:700}}\
+             .leo-wrap input:not([type=checkbox]){{width:min(100%,520px);\
+               box-sizing:border-box;min-width:0}}\
+             @media (max-width:640px){{.leo-wrap .bubble{{max-width:94%}}\
+               .leo-composer{{bottom:6px}}}}\
+             @media (min-width:1600px){{.leo-wrap{{width:min(820px,92vw)}}}}\
+             </style><div class=leo-wrap>\
+             <p class=\"card leo-note\"><strong>مساعد ONYX — واجهة فقط، أولوية منخفضة:</strong> \
+             بلا ادعاء خدمة: لا خدمة مساعد ONYX ولا بوابة نماذج عندنا ولا وعد بها، \
+             ولا خدمة Brave ولا مفتاحها ولا اشتراكها أبدًا. يعمل فقط بنموذج تضبطه \
+             أنت (BYOM: endpoint متوافق مع OpenAI <code>/chat/completions</code> + \
+             اسم نموذج + مفتاحك إن لزم، أو نموذج محلي).</p>\
+             <section class=leo-chat aria-label=\"المحادثة\">{bubbles}</section>\
+             <div class=\"card leo-composer\"><form method=get action=\"onyx://leo\">\
+             <label>رسالتك<textarea name=text maxlength=8000 \
+             placeholder=\"اكتب للمساعد…\"></textarea></label>\
+             <div class=row><label><input type=checkbox name=use_context value=1 \
+             style=\"min-width:auto\"> إرفاق سياق الصفحة المحفوظ ({} محرف)</label>\
+             <span><a href=\"onyx://leo?action=clear&amp;confirm=1\">مسح المحادثة</a> \
+             <button name=action value=send>إرسال</button></span></div></form></div>\
+             <details class=card><summary>ضبط نموذجك (BYOM)</summary>\
              <form method=post action=\"onyx://leo\"><input type=hidden name=action value=save-config>\
              <label>رابط الخدمة <input name=endpoint dir=ltr value=\"{}\" \
              placeholder=\"https://…/v1/chat/completions\"></label><br>\
              <label>اسم النموذج <input name=model dir=ltr value=\"{}\"></label> \
              <label>المفتاح (يُكتب فقط) <input name=key type=password autocomplete=off \
              placeholder=\"{}\"></label> <button>حفظ الضبط</button></form>\
-             <p class=muted>سياق صفحة محفوظ: {} محرف (يُمسح بعد إرسال ناجح؛ وتُرسل آخر 20 رسالة لخدمتك). لالتقاط سياق الصفحة الحالية اختر «مساعد ONYX: سياق الصفحة» من القائمة.</p></div>\
-             {bubbles}\
-             <div class=card><form method=get action=\"onyx://leo\">\
-             <label>رسالتك<textarea name=text maxlength=8000></textarea></label><br>\
-             <label><input type=checkbox name=use_context value=1 style=\"min-width:auto\"> إرفاق سياق الصفحة المحفوظ</label> \
-             <button name=action value=send>إرسال</button></form>\
-             <p><a href=\"onyx://leo?action=clear&amp;confirm=1\">مسح المحادثة</a></p></div>",
-            format_args!(
-                "{}{}",
-                dedicated_service_card(dir, onyx_rust_services::ServiceId::Leo, private),
-                leo_settings_card(dir, private)
-            ),
+             <p class=muted>سياق الصفحة يُمسح بعد إرسال ناجح، وتُرسل آخر 20 رسالة لخدمتك. \
+             لالتقاط سياق الصفحة الحالية اختر «مساعد ONYX: سياق الصفحة» من القائمة.</p></details>\
+             <details class=card><summary>حالة الخدمة والإعدادات</summary>{}{}</details></div>",
+            context.chars().count(),
             esc(&endpoint),
             esc(&model),
             if has_key { "محفوظ — اتركه فارغًا للإبقاء" } else { "غير محفوظ" },
-            context.chars().count(),
+            dedicated_service_card(dir, onyx_rust_services::ServiceId::Leo, private),
+            leo_settings_card(dir, private),
         ),
     )
 }

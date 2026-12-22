@@ -407,11 +407,29 @@ pub(crate) fn account_page(dir: &Path, private: bool) -> String {
 /// وودجت Talk فيها بقرار بروفايل هذا المجلد؛
 /// الخاصة بلا ودجت Talk.
 pub(crate) fn newtab_page(dir: &Path, private: bool) -> String {
+    // FIX-A: بحث NTP للمحرك المختار في بروفايل هذا
+    // المجلد مباشرة؛ خاصة بلا بروفايل تبقى على
+    // onyx://search الذي يحوّله المضيف لمحرك البروفايل
+    // العادي المختار — لا Leo/صفحة مؤقتة أبدًا.
+    let chosen = read_file(dir, "profile.txt")
+        .lines()
+        .find_map(|l| l.strip_prefix("search_engine="))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let (search_action, search_engine_name) = match chosen.as_str() {
+        "duckduckgo" => ("https://duckduckgo.com/", "DuckDuckGo"),
+        "google" => ("https://www.google.com/search", "Google"),
+        "bing" => ("https://www.bing.com/search", "Bing"),
+        _ => ("", ""),
+    };
     let view = crate::start_page::NtpView {
         widgets: crate::start_page::NtpWidgets {
             talk: !private && crate::service_fields::talk_widget_visible_for_dir(dir),
             ..Default::default()
         },
+        search_action,
+        search_engine_name,
         ..Default::default()
     };
     crate::start_page::render_start_page_html_with(&crate::start_page::NTP_SHORTCUTS, &view)

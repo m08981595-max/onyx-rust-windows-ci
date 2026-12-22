@@ -624,19 +624,15 @@ fn team10_page_model_and_sixteen_endpoints_live_pages() {
             .local_ready
     );
     // بطاقة النموذج حية في الصفحات المخصصة السبع.
-    for page in [
-        "sync",
-        "translate",
-        "leo",
-        "news",
-        "search",
-        "tor",
-        "rewards",
-    ] {
+    for page in ["sync", "translate", "leo", "news", "tor", "rewards"] {
         let html = render_page(page, &dir, "");
         assert!(html.contains("البوابة:"), "{page}");
         assert!(html.contains("onyx://services?service="), "{page}: {html}");
     }
+    // FIX-A: صفحة البحث لم تعد واجهة خدمة غريبة؛
+    // فعلها الأساسي محرك البحث المختار فقط.
+    let html = render_page("search", &dir, "");
+    assert!(!html.contains("البوابة:"), "search: {html}");
     // مجهول التفصيل صريح بلا نموذج تهيئة.
     let html = render_page("services", &dir, "service=nope");
     assert!(html.contains("خدمة غير معروفة") && !html.contains("name=endpoint"));
@@ -1706,5 +1702,67 @@ fn wave18_ads_card_reads_rewards_opt_in() {
     config_set(&dir, "service_rewards_enabled", "1");
     let html = render_page("services", &dir, "service=ads");
     assert!(html.contains("إعلانات الإشعارات مفعّلة بقراريك"), "{html}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix_a_leo_assistant_first_responsive_honest() {
+    // FIX-A: محادثة ومؤلّف أولًا، ضبط/إعدادات مطوية،
+    // واجهة فقط بلا ادعاء خدمة، وتجاوب صغير/مكبر/ملء.
+    let dir = tmpdir("fix-a-leo");
+    let html = render_page("leo", &dir, "");
+    assert!(html.contains("واجهة فقط"), "{html}");
+    assert!(html.contains("لا خدمة مساعد ONYX"), "{html}");
+    assert!(!html.contains("Leo AI"), "{html}");
+    let chat = html.find("leo-chat").unwrap();
+    let composer = html.find("leo-composer").unwrap();
+    let config = html.find("ضبط نموذجك").unwrap();
+    let settings = html.find("brave.ai_chat.storage_enabled").unwrap();
+    assert!(
+        chat < composer && composer < config && config < settings,
+        "{html}"
+    );
+    for needle in [
+        "width:min(760px,100%)",
+        "clamp(",
+        "position:sticky",
+        "@media (max-width:640px)",
+        "@media (min-width:1600px)",
+        "<details class=card>",
+    ] {
+        assert!(html.contains(needle), "missing {needle}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fix_a_search_chosen_engine_primary_responsive() {
+    // FIX-A: صفحة البحث الاحتياطية إجراءها الأساسي
+    // محرك البروفايل المختار وحده، بعمود متجاوب.
+    let dir = tmpdir("fix-a-search");
+    std::fs::write(dir.join("profile.txt"), "search_engine=google\n").unwrap();
+    let html = render_page("search", &dir, "q=rust");
+    assert!(html.contains("ابحث بـGoogle عن «rust»"), "{html}");
+    assert!(
+        html.contains("action=\"https://www.google.com/search\""),
+        "{html}"
+    );
+    assert!(!html.contains("duckduckgo.com/?q=rust"), "{html}");
+    assert!(!html.contains("onyx://leo"), "{html}");
+    for needle in [
+        "width:min(680px,100%)",
+        "@media (max-width:640px)",
+        "@media (min-width:1600px)",
+    ] {
+        assert!(html.contains(needle), "missing {needle}");
+    }
+    // NTP الاحتياطي بنفس المحرك المختار لا Leo.
+    let ntp = render_page("newtab", &dir, "");
+    assert!(
+        ntp.contains("action=\"https://www.google.com/search\""),
+        "{ntp}"
+    );
+    assert!(ntp.contains("ابحث بـGoogle"), "{ntp}");
+    assert!(!ntp.contains("action=\"onyx://leo\""), "{ntp}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -146,6 +146,12 @@ pub struct NtpView<'a> {
     /// (إعلان/متعقّب محجوب، في هذه الجلسة، ثوانٍ موفرة)
     pub stats: (u64, u64, u64),
     pub widgets: NtpWidgets,
+    /// FIX-A: وجهة بحث NTP = محرك البحث المختار
+    /// (مثل `https://duckduckgo.com/`) واسمه للعرض؛
+    /// فارغان = `onyx://search` الاحتياطي الذي يحوّله
+    /// المضيف للمحرك المختار، لا Leo أبدًا.
+    pub search_action: &'a str,
+    pub search_engine_name: &'a str,
 }
 
 fn escape_html(text: &str) -> String {
@@ -357,16 +363,31 @@ pub fn render_start_page_html_with(shortcuts: &[Shortcut], view: &NtpView<'_>) -
     .chips {{ justify-content: center; max-width: 100%; }}
     .stats {{ width: 100%; }}
   }}
+  @media (max-width: 640px) {{
+    body {{ padding: 28px 12px 32px; }}
+    .digits {{ font-size: 48px; }}
+    .search {{ height: 46px; padding: 0 14px; }}
+    .tile {{ width: 64px; }}
+  }}
+  @media (max-height: 640px) {{
+    body {{ padding-top: 24px; padding-bottom: 32px; }}
+    .widget {{ position: static; margin-top: 22px; }}
+  }}
+  @media (min-width: 1600px) {{
+    body {{ padding-top: 88px; }}
+    form {{ width: min(620px, 100%); }}
+    .digits {{ font-size: 84px; }}
+  }}
 </style>
 </head>
 <body>
   {bg}
   {brand}
   {clock}
-  <form action="onyx://search" method="get" role="search">
+  <form action="{search_action}" method="get" role="search">
     <div class="search"><svg class="lens" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5 L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-    <input name="q" type="search" placeholder="ابحث أو اكتب عنوان URL" autofocus
-           aria-label="ابحث أو اكتب عنوان URL"></div>
+    <input name="q" type="search" placeholder="{search_placeholder}" autofocus
+           aria-label="{search_placeholder}"></div>
   </form>
   <nav class="tiles" aria-label="اختصارات">{tiles}</nav>
   {stats}
@@ -385,6 +406,16 @@ pub fn render_start_page_html_with(shortcuts: &[Shortcut], view: &NtpView<'_>) -
         stats = stats,
         talk = talk,
         customize = customize,
+        search_action = if view.search_action.is_empty() {
+            "onyx://search"
+        } else {
+            view.search_action
+        },
+        search_placeholder = if view.search_engine_name.is_empty() {
+            "ابحث أو اكتب عنوان URL".to_string()
+        } else {
+            format!("ابحث بـ{}...", view.search_engine_name)
+        },
     )
 }
 
@@ -442,6 +473,7 @@ mod tests {
             greeting: "نهارك سعيد",
             stats: (0, 0, 0),
             widgets: NtpWidgets::default(),
+            ..NtpView::default()
         };
         let html = render_start_page_html_with(&NTP_SHORTCUTS, &view);
         assert!(html.contains("05:16") && html.contains("نهارك سعيد"));
@@ -464,6 +496,32 @@ mod tests {
         assert!(!html.contains("مكالمات"));
         assert!(html.contains("inset-inline-start"));
         assert!(html.contains("@media (max-width: 899px)"));
+    }
+
+    #[test]
+    fn fix_a_ntp_search_chosen_engine_responsive() {
+        // FIX-A: نموذج NTP لمحرك البحث المختار لا Leo،
+        // ومقاسات متجاوبة صغير/قصير/واسع لا ثابتة.
+        let view = NtpView {
+            search_action: "https://duckduckgo.com/",
+            search_engine_name: "DuckDuckGo",
+            ..NtpView::default()
+        };
+        let html = render_start_page_html_with(&NTP_SHORTCUTS, &view);
+        assert!(
+            html.contains("action=\"https://duckduckgo.com/\""),
+            "{html}"
+        );
+        assert!(html.contains("ابحث بـDuckDuckGo"), "{html}");
+        assert!(!html.contains("onyx://leo"), "{html}");
+        for needle in [
+            "@media (max-width: 640px)",
+            "@media (max-height: 640px)",
+            "@media (min-width: 1600px)",
+            "width: min(568px, 100%)",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
     }
 
     #[test]
