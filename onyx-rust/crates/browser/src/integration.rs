@@ -216,6 +216,10 @@ impl Integration {
         // بناء مخزن الموقع من قيمه قبل كل حدث تمنع حالة
         // قديمة من بروفايل/نافذة أخرى أن تحكم هذا التنقّل.
         let mut settings = SiteSettings::default();
+        // واجهة Shields تعرض Strict صراحة؛ بلا تفعيل
+        // feature إظهاره تُقرأ القيمة المخزنة Standard
+        // ويبقى farbling Balanced رغم اختيار المستخدم.
+        settings.show_strict_fingerprinting = true;
         settings.defaults.enabled = shields_default_enabled;
         settings.defaults.reduce_language = site_fields
             .split(';')
