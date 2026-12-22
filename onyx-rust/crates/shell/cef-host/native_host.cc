@@ -124,6 +124,27 @@ std::string ProfileValue(const std::string& key) {
   return "";
 }
 
+void SetProfileValue(const std::string& key, const std::string& value) {
+  const std::string path = g_profile_dir + "/profile.txt";
+  std::istringstream in(ReadFile(path));
+  std::string line;
+  std::string updated;
+  bool found = false;
+  const std::string prefix = key + "=";
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.rfind(prefix, 0) == 0) {
+      if (!found) updated += prefix + value + "\n";
+      found = true;
+    } else if (!line.empty()) {
+      updated += line + "\n";
+    }
+  }
+  if (!found) updated += prefix + value + "\n";
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (out) out << updated;
+}
+
 std::string ExeDir() {
 #ifdef _WIN32
   wchar_t buf[MAX_PATH] = {0};
@@ -439,6 +460,8 @@ class Client : public CefClient,
     if (url == "onyx://shields/toggle") {
       bool now = !g_shields_enabled.load();
       g_shields_enabled.store(now);
+      SetProfileValue("shields_enabled_default", now ? "1" : "0");
+      SetProfileValue("shields_default", now ? "1" : "0");
       Log(std::string("SHIELDS_TOGGLE enabled=") + (now ? "1" : "0"));
       browser->GetMainFrame()->LoadURL("onyx://shields/");
       return true;
@@ -700,7 +723,9 @@ int HostMain(int argc, char* argv[], void* sandbox_info
   std::string saved_lang = ProfileValue("language");
   if (!saved_lang.empty()) g_lang = saved_lang;
   if (!lang_override.empty()) g_lang = lang_override;
-  std::string shields_default = ProfileValue("shields_default");
+  std::string shields_default = ProfileValue("shields_enabled_default");
+  if (shields_default.empty())
+    shields_default = ProfileValue("shields_default");
   if (shields_default == "0" || shields_default == "false")
     g_shields_enabled.store(false);
 
