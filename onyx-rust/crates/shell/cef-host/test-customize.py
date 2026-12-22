@@ -291,9 +291,16 @@ def main():
         # 12 عمودية، 13 طي عمودية، 14 شريط جانبي؛
         # ثم عينات لون الخلفية وكل الإعدادات.
         def click_row(app, row, cluster_from_right=0, settle=2.2):
-            p = app.shot("tmp-row.png", settle=settle)
-            RESULTS.pop()  # لقطة وسيطة لا فحص
-            b = link_bands(pixels(p))
+            # إعادة رسم بعد تبديل شريط قد تلتقط إطارًا
+            # أسود عابرًا؛ أعد الالتقاط حتى محتوى حقيقي.
+            b = []
+            for _try in range(4):
+                p = app.shot("tmp-row.png", settle=settle)
+                RESULTS.pop()  # لقطة وسيطة لا فحص
+                b = link_bands(pixels(p))
+                if len(b) > row:
+                    break
+                time.sleep(1.5)
             if row >= len(b):
                 return False, b
             y, clusters = b[row]

@@ -645,14 +645,6 @@ enum AcceleratorId {
 // متغيرات ودوال مشتركة بين وحدات الترجمة (تعريفاتها في ملفات .cc).
 extern std::chrono::steady_clock::time_point g_t0;
 extern Options g_opt;
-inline CefRect ClampPopupToParent(CefRect r) {
-  CefRect p = PopupParentBounds();
-  r.width = std::min(r.width, std::max(200, p.width - 16));
-  r.height = std::min(r.height, std::max(160, p.height - 16));
-  r.x = std::clamp(r.x, p.x + 8, std::max(p.x + 8, p.x + p.width - r.width - 8));
-  r.y = std::clamp(r.y, p.y + 8, std::max(p.y + 8, p.y + p.height - r.height - 8));
-  return r;
-}
 extern int g_blocked_total;
 extern int g_pdf_switches_code;
 extern int g_windows_open;
