@@ -73,7 +73,7 @@ pub struct BuildFeedContext<'a> {
     /// `base::Time::Now()` بثواني Unix.
     pub now_unix_secs: i64,
     /// `base::RandomShuffle` على مؤشرات المطابقين.
-    pub shuffle: &'a mut dyn FnMut(&mut Vec<usize>),
+    pub shuffle: &'a mut dyn FnMut(&mut [usize]),
     /// `std::hash<std::string>` عند المضيف.
     pub hash_string: &'a dyn Fn(&str) -> u64,
 }
@@ -122,7 +122,7 @@ fn take_random<T>(
     results: &mut Vec<FeedItem>,
     create: fn(T) -> FeedItem,
     predicate: &dyn Fn(&T) -> bool,
-    shuffle: &mut dyn FnMut(&mut Vec<usize>),
+    shuffle: &mut dyn FnMut(&mut [usize]),
 ) {
     let mut matching_indices: Vec<usize> = articles
         .iter()
@@ -653,7 +653,7 @@ mod tests {
         )
     }
 
-    fn reverse_shuffle(indices: &mut Vec<usize>) {
+    fn reverse_shuffle(indices: &mut [usize]) {
         indices.reverse();
     }
 
