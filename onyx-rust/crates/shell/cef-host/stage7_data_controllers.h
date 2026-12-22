@@ -59,6 +59,7 @@ class DownloadsController {
                       const std::string& name, int64_t have);
   void ShowDownloadsPanel();
   void HideDownloadsPanel();
+  void RefreshDownloadsPanel();
 
  private:
   friend class ShellWindow;
@@ -77,6 +78,8 @@ class DownloadsController {
   bool dl_panel_open_ = false;
   CefRefPtr<DownloadsPopup> dl_popup_;
   int dl_popup_browser_id_ = 0;
+  std::string last_dl_json_;
+  std::string DownloadsJson(int* active_out);
 };
 
 // حفظ الجلسة وحالة اللقطة وأفعال الاختبار — يملكها ShellWindow.

@@ -449,7 +449,11 @@ void PageController::RecordNavigationVisit(int i, const std::string& url,
 void PageController::LoadEnded(int browser_id, const std::string& url,
                             int status) {
   int i = host_->tabs().TabIndexForBrowser(browser_id);
-  if (i >= 0) host_->tabs().tabs_[i].last_active_s = NowS();  // خمول من انتهاء التحميل
+  // REL-001: انتهاء تحميل خلفي ليس نشاط مستخدم؛
+  // تصفيره أبقى تبويبات nav ذاتية التنقل حية طوال
+  // soak. النشط وحده يُصفَّر، وبوابات التعليق كما هي.
+  if (i == static_cast<int>(host_->tabs().active_))
+    host_->tabs().tabs_[i].last_active_s = NowS();
   Log("LOAD_END", "tab=" + std::to_string(i) +
                       " browser=" + std::to_string(browser_id) +
                       " status=" + std::to_string(status) + " " +
@@ -630,10 +634,12 @@ void PageController::AddressChanged(int browser_id, const std::string& url) {
             CefRefPtr<ShellWindow>(host_), browser_id, url),
         1500);
   }
-  // H3: تغيّر العنوان بدء تنقّل فعلي؛ الخمول كان يُحسب
-  // من انتهاء التحميل فقط فيُعلَّق تبويب يتنقل كل 700ms
-  // وسط نشاطه إن تأخر LoadEnded تحت الحمل عن العتبة.
-  if (url.rfind("http", 0) == 0) host_->tabs().tabs_[i].last_active_s = NowS();
+  // REL-001: تغيّر عنوان تبويب خلفي (تنقّل ذاتي/SPA)
+  // لا يصفّر خموله؛ تنقّل المستخدم في النشط يصفّره.
+  // قياس الحالة الطازج وحماية الصوت/النموذج بلا تخفيف.
+  if (url.rfind("http", 0) == 0 &&
+      i == static_cast<int>(host_->tabs().active_))
+    host_->tabs().tabs_[i].last_active_s = NowS();
   // SUSP-01: عنوان جديد (تنقّل/SPA/هاش) يبطل قياس
   // الصفحة السابقة؛ لا حماية ولا سماح بقياس غير صفحته.
   if (url.rfind("http", 0) == 0 && url != host_->tabs().tabs_[i].url) {

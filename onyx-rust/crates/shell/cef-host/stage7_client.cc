@@ -590,6 +590,21 @@ CefSize ShellClient::GetPdfPaperSize(CefRefPtr<CefBrowser>,
   return CefSize(static_cast<int>(210.0 / 25.4 * device_units_per_inch),
                  static_cast<int>(297.0 / 25.4 * device_units_per_inch));
 }
+
+namespace {
+// Wave19: تقدم/بدء التنزيل يدفع حالة الكروم (فتح تلقائي
+// للوحة وأيقونة التولبار) ويحدّث اللوحة المفتوحة حيًا؛
+// قبلها كانت الحالة تُدفع عند تحديث كروم فقط فلا فتح
+// ولا تحديث أثناء التنزيل.
+void PushDownloadUi(CefRefPtr<ShellWindow> shell) {
+  CefPostTask(TID_UI, base::BindOnce(
+                          [](CefRefPtr<ShellWindow> sh) {
+                            sh->chrome().PushChromeState();
+                            sh->downloads().RefreshDownloadsPanel();
+                          },
+                          shell));
+}
+}  // namespace
 bool ShellClient::OnBeforeDownload(
     CefRefPtr<CefBrowser> browser, CefRefPtr<CefDownloadItem> item,
     const CefString& suggested_name,
@@ -652,6 +667,7 @@ bool ShellClient::OnBeforeDownload(
     std::string subject = item->GetURL().ToString();
     subject = subject.substr(0, subject.find('?'));
     HostSurfaceEvent("threat", subject + "\t\t999");
+    PushDownloadUi(shell_);
     return true;
   }
   UpsertDownloadRecord(shell_->DataDir(), id, item->GetURL().ToString(), name,
@@ -660,6 +676,7 @@ bool ShellClient::OnBeforeDownload(
   Log("DOWNLOAD_START",
       SafeUrlForLog(item->GetURL().ToString()) + " -> " + path +
           (shell_->IsPrivate() ? " private" : ""));
+  PushDownloadUi(shell_);
   callback->Continue(path, g_profile.ask_download_path &&
                                !shell_->IsPrivate());
   return true;
@@ -724,6 +741,7 @@ void ShellClient::OnDownloadUpdated(
                          item->GetTotalBytes(), state);
     last = {item->GetReceivedBytes(), state};
   }
+  PushDownloadUi(shell_);
   Log("DOWNLOAD_PROGRESS",
       std::to_string(id) + " " + std::to_string(item->GetReceivedBytes()) +
           "/" + std::to_string(item->GetTotalBytes()) + " " + state);

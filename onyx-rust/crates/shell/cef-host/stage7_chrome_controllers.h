@@ -295,8 +295,9 @@ class DownloadsPopup : public CefWindowDelegate {
         }());
     window->SetToFillLayout();
     window->AddChildView(view);
-    if (view->GetBrowser() && on_browser_)
-      on_browser_(view->GetBrowser()->GetIdentifier());
+    browser_ = view->GetBrowser();
+    if (browser_ && on_browser_)
+      on_browser_(browser_->GetIdentifier());
     window->Show();
   }
   void OnWindowActivationChanged(CefRefPtr<CefWindow>, bool active) override {
@@ -308,11 +309,22 @@ class DownloadsPopup : public CefWindowDelegate {
     // نافذة ميتة؛ الحارس كما بقية النوافذ.
     destroyed_ = true;
     window_ = nullptr;
+    browser_ = nullptr;
     if (on_close_) on_close_();
   }
   void Close() { if (!destroyed_ && window_) window_->Close(); }
+  void UpdateDownloads(const std::string& rows_json, int active) {
+    if (destroyed_ || !browser_) return;
+    auto frame = browser_->GetMainFrame();
+    if (frame)
+      frame->ExecuteJavaScript(
+          "window.__onyxDlUpdate&&__onyxDlUpdate(" + rows_json + "," +
+              std::to_string(active) + ")",
+          frame->GetURL(), 0);
+  }
  private:
   bool destroyed_ = false;
+  CefRefPtr<CefBrowser> browser_;
   std::string html_;
   CefRefPtr<ChromeUiClient> client_;
   CefRefPtr<CefRequestContext> context_;

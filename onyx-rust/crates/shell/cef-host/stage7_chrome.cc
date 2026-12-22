@@ -549,17 +549,15 @@ void DownloadsController::HideDownloadsPanel() {
     Log("DOWNLOAD_PANEL", "closed");
   }
 }
-void DownloadsController::ShowDownloadsPanel() {
-  if (dl_popup_) { HideDownloadsPanel(); return; }
-  bool en = !g_profile.Ar();
+std::string DownloadsController::DownloadsJson(int* active_out) {
   std::ifstream din(host_->DataDir() + "/downloads.txt");
   std::string line;
   std::vector<std::string> rows;
   while (std::getline(din, line))
     if (!line.empty()) rows.push_back(line);
   int active = 0;
-  std::string items;
   size_t shown = 0;
+  std::string json = "[";
   for (size_t ri = rows.size(); ri-- > 0 && shown < 6;) {
     std::vector<std::string> f;
     size_t st = 0;
@@ -570,28 +568,31 @@ void DownloadsController::ShowDownloadsPanel() {
       st = t + 1;
     }
     if (f.size() < 7) continue;
-    ++shown;
-    long long recv = std::atoll(f[4].c_str());
-    long long total = std::atoll(f[5].c_str());
-    int pc = total > 0 ? static_cast<int>(std::min<long long>(100, recv * 100 / total)) : 0;
+    if (shown++) json += ",";
     if (f[6] == "in_progress") ++active;
-    auto btn = [&](const char* op, const char* ar, const char* e) {
-      return std::string("<button data-dl=\"") + op + "\" data-id=\"" + f[0] +
-             "\">" + (en ? e : ar) + "</button>";
-    };
-    std::string btns;
-    if (f[6] == "in_progress") btns = btn("pause", "إيقاف", "Pause") + btn("cancel", "إلغاء", "Cancel");
-    else if (f[6] == "complete") btns = btn("open", "فتح", "Open") + btn("reveal", "المجلد", "Folder");
-    else btns = btn("resume", "استئناف", "Resume") + btn("cancel", "إلغاء", "Cancel");
-    items += "<div class=\"it\"><div class=\"row\"><span class=\"nm\">" +
-             ChromeJsonEscape(f[3]) + "</span><span class=\"pc\">" +
-             std::to_string(pc) + "%</span></div><div class=\"bar\"><div style=\"width:" +
-             std::to_string(pc) + "%\"></div></div><div class=\"btns\">" + btns +
-             "</div></div>";
+    json += "{\"id\":" + f[0] + ",\"name\":\"" + ChromeJsonEscape(f[3]) +
+            "\",\"recv\":" + f[4] + ",\"total\":" + f[5] +
+            ",\"state\":\"" + f[6] + "\"}";
   }
-  if (items.empty())
-    items = std::string("<div class=\"empty\">") +
-            (en ? "No downloads yet" : "لا تنزيلات بعد") + "</div>";
+  json += "]";
+  if (active_out) *active_out = active;
+  return json;
+}
+void DownloadsController::RefreshDownloadsPanel() {
+  if (!dl_popup_) return;
+  int active = 0;
+  std::string json = DownloadsJson(&active);
+  if (json == last_dl_json_) return;
+  last_dl_json_ = json;
+  dl_popup_->UpdateDownloads(json, active);
+  Log("DOWNLOAD_PANEL_REFRESH", "active=" + std::to_string(active));
+}
+void DownloadsController::ShowDownloadsPanel() {
+  if (dl_popup_) { HideDownloadsPanel(); return; }
+  bool en = !g_profile.Ar();
+  int active = 0;
+  std::string rows_json = DownloadsJson(&active);
+  last_dl_json_ = rows_json;
   std::string html =
       "<!doctype html><!--ONYX_DL_PANEL--><html lang=\"" + std::string(en ? "en" : "ar") +
       "\" dir=\"" + (en ? "ltr" : "rtl") + "\"><head><meta charset=\"utf-8\"><style>"
@@ -612,17 +613,30 @@ void DownloadsController::ShowDownloadsPanel() {
       "border-radius:8px;padding:4px 12px;font-size:13px;cursor:pointer}"
       ".empty{color:#ab9876}</style></head><body>"
       "<div class=\"hd\"><b>" + (en ? "Downloads" : "التنزيلات") +
-      "</b><span class=\"act\">" + std::to_string(active) + " " +
-      (en ? "active" : "نشط") +
-      "</span><button id=\"x\" title=\"" + (en ? "Close" : "إغلاق") +
-      "\">×</button></div>" + items +
+      "</b><span class=\"act\" id=\"act\"></span><button id=\"x\" title=\"" +
+      (en ? "Close" : "إغلاق") + "\">×</button></div><div id=\"items\"></div>"
       "<script>var send=function(o){if(window.cefQuery)cefQuery({request:JSON.stringify(o),onSuccess:function(){},onFailure:function(){}});};"
-      "var until=Date.now()+6000;"
+      "var until=Date.now()+6000;var L=" +
+      std::string(en ? "{active:'active',empty:'No downloads yet',pause:'Pause',cancel:'Cancel',open:'Open',reveal:'Folder',resume:'Resume'}"
+                     : "{active:'نشط',empty:'لا تنزيلات بعد',pause:'إيقاف',cancel:'إلغاء',open:'فتح',reveal:'المجلد',resume:'استئناف'}") +
+      ";function render(rows,active){document.getElementById('act').textContent=active+' '+L.active;"
+      "var box=document.getElementById('items');box.innerHTML='';"
+      "if(!rows.length){var e=document.createElement('div');e.className='empty';e.textContent=L.empty;box.appendChild(e);return;}"
+      "rows.forEach(function(d){var pc=d.total>0?Math.min(100,Math.floor(d.recv*100/d.total)):0;"
+      "var it=document.createElement('div');it.className='it';"
+      "var row=document.createElement('div');row.className='row';"
+      "var nm=document.createElement('span');nm.className='nm';nm.textContent=d.name;"
+      "var pct=document.createElement('span');pct.className='pc';pct.textContent=pc+'%';row.append(nm,pct);"
+      "var bar=document.createElement('div');bar.className='bar';var fill=document.createElement('div');fill.style.width=pc+'%';bar.appendChild(fill);"
+      "var btns=document.createElement('div');btns.className='btns';"
+      "var ops=d.state==='in_progress'?['pause','cancel']:d.state==='complete'?['open','reveal']:['resume','cancel'];"
+      "ops.forEach(function(op){var b=document.createElement('button');b.textContent=L[op];"
+      "b.onclick=function(){until=Date.now()+6000;send({a:'dl-control',op:op,i:d.id});};btns.appendChild(b);});"
+      "it.append(row,bar,btns);box.appendChild(it);});}"
+      "window.__onyxDlUpdate=function(rows,active){if(active>0)until=Date.now()+6000;render(rows,active);};"
+      "render(" + rows_json + "," + std::to_string(active) + ");"
       "setInterval(function(){if(Date.now()>until)send({a:'dl-close'});},500);"
       "document.getElementById('x').onclick=function(){send({a:'dl-close'});};"
-      "document.querySelectorAll('button[data-dl]').forEach(function(b){"
-      "b.onclick=function(){until=Date.now()+6000;"
-      "send({a:'dl-control',op:b.getAttribute('data-dl'),i:parseInt(b.getAttribute('data-id'),10)});};});"
       "</script></body></html>";
   CefRect wb = host_->window_ ? host_->window_->GetBounds() : CefRect(0, 0, g_opt.width, g_opt.height);
   int pw = 310, ph = 270;
@@ -1138,6 +1152,7 @@ bool ChromeController::HandleChromeQuery(CefRefPtr<CefBrowser> browser,
                      {"id", std::to_string(i)},
                      {"confirm", "1"}});
     PushChromeState();
+    host_->downloads().RefreshDownloadsPanel();
   } else if (action == "update-now") StartUpdateCheck(true, 0);
   else if (action == "new-tab") host_->tabs().OpenTab("onyx://newtab");
   else if (action == "tab" && i >= 0) host_->tabs().ActivateTab(static_cast<size_t>(i));

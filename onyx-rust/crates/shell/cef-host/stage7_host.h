@@ -136,7 +136,7 @@ int onyx_extension_scripts_frame(const char*, const char*, int, char*, int);
 int onyx_safe_download_name(const char*, const char*, const char*, char*, int);
 void onyx_release_download_name(const char*, const char*);
 int onyx_is_dangerous_file(const char*);
-int onyx_permission_names(int, char*, int);
+int onyx_permission_names(int, int, char*, int);
 int onyx_stage6_page(const char*, const char*, const char*, char*, int);
 int onyx_stage6_action(const char*, const char*, const char*, char*, int);
 int onyx_tab_should_suspend(long long, int, int, int, long long);

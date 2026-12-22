@@ -324,6 +324,17 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
       int seps = 4 + 1 + 5;
       for (size_t i = 0; i < shown; ++i) {
         std::string label = panel_entries[i].label;
+        if (ar && label.rfind("fingerprint:", 0) == 0) {
+          std::string surface = label.substr(12);
+          const std::pair<const char*, const char*> kSurfaces[] = {
+              {"canvas", "الرسم"}, {"audio", "الصوت"},
+              {"webgl-renderer", "عارض WebGL"},
+              {"webgl-debug-extension", "امتداد تصحيح WebGL"},
+              {"canvas-data-url", "رابط بيانات الرسم"}};
+          for (auto& [key, value] : kSurfaces)
+            if (surface == key) surface = value;
+          label = "بصمة: " + surface;
+        }
         if (label.size() > 54) {
           label = label.substr(0, 54);
           while (!label.empty() &&
@@ -394,15 +405,18 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
         }
       }
     };
-    const char* ads[] = {"Aggressive", "Standard", "Allow"};
+    const char* ads_en[] = {"Aggressive", "Standard", "Allow"};
+    const char* ads_ar[] = {"صارم", "قياسي", "سماح"};
     choice_row(2, t("حجب الإعلانات/المتعقبات", "Trackers & ads blocking"),
-               ads, settings_.ads, 20);
-    const char* cookies[] = {"Cross-site blocked", "Blocked", "Allow"};
-    choice_row(3, t("حجب الكوكيز", "Block cookies"), cookies,
-               settings_.cookies, 30);
-    const char* https[] = {"Strict", "Standard", "Disabled"};
+               ar ? ads_ar : ads_en, settings_.ads, 20);
+    const char* cookies_en[] = {"Cross-site blocked", "Blocked", "Allow"};
+    const char* cookies_ar[] = {"حجب عبر المواقع", "حجب", "سماح"};
+    choice_row(3, t("حجب الكوكيز", "Block cookies"),
+               ar ? cookies_ar : cookies_en, settings_.cookies, 30);
+    const char* https_en[] = {"Strict", "Standard", "Disabled"};
+    const char* https_ar[] = {"صارمة", "قياسية", "معطلة"};
     choice_row(4, t("ترقية الاتصالات إلى HTTPS", "Upgrade connections to HTTPS"),
-               https, settings_.https, 40);
+               ar ? https_ar : https_en, settings_.https, 40);
     add(t("الفلاتر التجميلية:  ", "Cosmetic filters:  ") +
             (settings_.cosmetic != 0 ? t("مفعلة", "On") : t("موقوفة", "Off")),
         color::kShieldsText, 5, true, 43, 14,
@@ -901,6 +915,9 @@ class PermissionPopup : public CefWindowDelegate, public CefButtonDelegate {
       btn->SetID(id);
       btn->SetBackgroundColor(color::kPopupBg);
       btn->SetEnabledTextColors(color::kPopupText);  // WAVE13-UI فاتح
+      btn->SetHorizontalAlignment(
+          g_profile.Ar() ? CEF_HORIZONTAL_ALIGNMENT_RIGHT
+                         : CEF_HORIZONTAL_ALIGNMENT_LEFT);
       btn->SetEnabled(enabled);
       btn->SetMinimumSize(CefSize(408, 36));
       btn->SetMaximumSize(CefSize(408, 36));
@@ -909,7 +926,7 @@ class PermissionPopup : public CefWindowDelegate, public CefButtonDelegate {
     };
     bool ar = g_profile.Ar();
     char names[512];
-    int nn = onyx_permission_names(static_cast<int>(bits_), names, sizeof(names));
+    int nn = onyx_permission_names(static_cast<int>(bits_), ar ? 1 : 0, names, sizeof(names));
     std::string perm_names = nn > 0 ? std::string(names, nn) : "";
     add((ar ? "طلب إذن من: " : "Permission request from: ") + origin_, 0,
         false);

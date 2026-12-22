@@ -146,7 +146,7 @@ class PermissionPopup : public CefWindowDelegate, public CefButtonDelegate {
     };
     bool ar = g_profile.Ar();
     char names[512];
-    int nn = onyx_permission_names(static_cast<int>(bits_), names, sizeof(names));
+    int nn = onyx_permission_names(static_cast<int>(bits_), ar ? 1 : 0, names, sizeof(names));
     std::string perm_names = nn > 0 ? std::string(names, nn) : "";
     add((ar ? "طلب إذن من: " : "Permission request from: ") + origin_, 0,
         false);
