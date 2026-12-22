@@ -196,14 +196,17 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
   // TEAM18-MENU حكم بصري: ألفا 242 لا 224 حتى لا
   // تنفذ شرائح NTP من صف خروج، وسطح أفتح قليلًا
   // نحو وسيط الصورة (35,32,27) فوق خلفية داكنة.
-  const cef_color_t kMenuBg = CefColorSetARGB(255, 255, 255, 255);  // TEAM19 زجاج أدفأ فوق الصورة
+  // Fix D: ألوان القائمة من لوحة المظهر الموحدة؛
+  // الفاتح حرفيًا كما كان والداكن مقابله.
+  const auto& mp = AppearancePalette();
+  const cef_color_t kMenuBg = AppearanceColor(mp.popup_bg);
   const cef_color_t kClear = CefColorSetARGB(0, 0, 0, 0);
-  const cef_color_t kMenuText = CefColorSetARGB(255, 32, 33, 36);
-  const cef_color_t kMenuMuted = CefColorSetARGB(255, 95, 99, 104);
-  const cef_color_t kMenuIcon = CefColorSetARGB(255, 95, 99, 104);
-  const cef_color_t kMenuDisabled = CefColorSetARGB(255, 120, 110, 92);
-  const cef_color_t kMenuSep = CefColorSetARGB(255, 218, 220, 224);
-  const cef_color_t kMenuBorder = CefColorSetARGB(255, 218, 220, 224);
+  const cef_color_t kMenuText = AppearanceColor(mp.popup_text);
+  const cef_color_t kMenuMuted = AppearanceColor(mp.popup_muted);
+  const cef_color_t kMenuIcon = AppearanceColor(mp.popup_muted);
+  const cef_color_t kMenuDisabled = AppearanceColor(mp.popup_muted);
+  const cef_color_t kMenuSep = AppearanceColor(mp.popup_border);
+  const cef_color_t kMenuBorder = AppearanceColor(mp.popup_border);
   int rows = 0, seps = 0;
   for (auto& e : entries) (e.separator ? seps : rows)++;
   if (!title.empty()) rows++;  // صف رجوع
@@ -311,6 +314,8 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
   // أيقونة له حتى تصطف التسميات. الخريطة بأوامر
   // قائمتنا وفرعياتها وأوامر سياق CEF المعروفة.
   int menu_icons = 0;
+  menu_zoom_pct_btn_ = nullptr;  // FIX-C تحديث في المكان
+  menu_sidebar_btns_.clear();
   auto menu_icon = [](int command, int /*submenu*/) -> int {
     // معرف الفرعية في command نفسه (GetCommandIdAt)؛
     // submenu فهرس داخلي لا معرف نموذج.
@@ -499,9 +504,17 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
     parts.push_back(pad(8));
     auto label_btn = mk(label, 40, 400002, false, true);
     parts.push_back(label_btn);
-    for (auto& c : controls)
-      parts.push_back(mk(std::get<0>(c), std::get<1>(c),
-                         100000 + std::get<2>(c), std::get<3>(c), false));
+    for (auto& c : controls) {
+      auto btn = mk(std::get<0>(c), std::get<1>(c),
+                    100000 + std::get<2>(c), std::get<3>(c), false);
+      // FIX-C: احتفظ بزر % وأزرار ثلاثي الشريط لتحديث
+      // القائمة المفتوحة في مكانها بلا إغلاق/إعادة رسم.
+      if (std::get<2>(c) == kMenuZoomReset) menu_zoom_pct_btn_ = btn;
+      if (std::get<2>(c) >= kMenuSidebarOn &&
+          std::get<2>(c) <= kMenuSidebarOff)
+        menu_sidebar_btns_.push_back(btn);
+      parts.push_back(btn);
+    }
     parts.push_back(pad(13));
     parts.push_back(pad(1, kMenuBorder));
     if (host_->chrome().Rtl()) std::reverse(parts.begin(), parts.end());
@@ -668,11 +681,17 @@ void MenuController::OnMenuButtonPressed(
   model->AddItem(kMenuNewWindow, t("نافذة جديدة", "New window"));
   model->AddItem(kMenuPrivate,
                  t("نافذة جديدة للتصفح المتخفي", "New private window"));
+  // FIX-A: Tor الحقيقي غير متاح (لا عميل Tor ولا
+  // وكيل SOCKS لكل نافذة) فلا ادعاء نافذة Tor:
+  // عنصر معطّل بتسمية صادقة، وحالة Tor من «المزيد
+  // من الأدوات». فتح خاصة عادية وتسميتها Tor ممنوع.
   model->AddItem(kMenuTorWindow,
-                 t("نافذة خاصة جديدة من خلال Tor",
-                   "New private window with Tor"));
+                 t("نافذة Tor — غير متاحة بعد",
+                   "Tor window — not available yet"));
+  model->SetEnabled(kMenuTorWindow, false);
   model->AddSeparator();
-  model->AddItem(kMenuLeo, t("الذكاء الاصطناعي Leo", "Leo AI"));
+  model->AddItem(kMenuLeo, t("مساعد ONYX (واجهة فقط)",
+                             "ONYX Assistant (interface only)"));
   model->AddItem(kMenuWallet, t("المحفظة", "Wallet"));
   model->AddSeparator();
   model->AddItem(kMenuSidebarRow, t("الشريط الجانبي", "Sidebar"));
@@ -736,8 +755,8 @@ void MenuController::OnMenuButtonPressed(
                  t("إضافة وسائط الصفحة إلى قائمة التشغيل",
                    "Add page media to Playlist"));
   tools->AddItem(kMenuLeoContext,
-                 t("Leo: استعمال هذه الصفحة سياقًا",
-                   "Leo: use this page as context"));
+                 t("مساعد ONYX: استعمال هذه الصفحة سياقًا",
+                   "ONYX Assistant: use this page as context"));
   tools->AddItem(kMenuTorVpnRewards,
                  t("حالة Tor / Rewards", "Tor / Rewards status"));
   tools->AddSeparator();
@@ -766,7 +785,6 @@ void MenuController::OnMenuButtonPressed(
   model->SetAccelerator(kMenuNewTab, 'T', false, true, false);
   model->SetAccelerator(kMenuNewWindow, 'N', false, true, false);
   model->SetAccelerator(kMenuPrivate, 'N', true, true, false);
-  model->SetAccelerator(kMenuTorWindow, 'N', true, false, true);
   model->SetAccelerator(kMenuDownloads, 'J', false, true, false);
   model->SetAccelerator(kMenuPrint, 'P', false, true, false);
   find_edit->SetAccelerator(kMenuFind, 'F', false, true, false);
@@ -953,12 +971,14 @@ void MenuController::ExecuteCommand(CefRefPtr<CefMenuModel>, int command_id,
     case kMenuCloseWindow: host_->CloseWindow(); break;
     case kMenuVerticalTabs: host_->strip().ToggleVerticalTabs(); break;
     case kMenuSidebar: host_->strip().ToggleSidebar(); break;
-    case kMenuTorWindow: {
-      auto* priv = new ShellWindow(true, {{"onyx://tor", "", false, false}});
-      priv->Create();
-      Log("TOR_WINDOW", "opened");
+    case kMenuTorWindow:
+      // FIX-A: معطّل في القائمة؛ أي وصول هنا (اختصار
+      // قديم/أمر مباشر) يفتح صفحة حالة Tor الصادقة
+      // في التبويب الحالي فقط — لا نافذة خاصة متنكرة
+      // باسم Tor أبدًا.
+      host_->chrome().NavigateActive("onyx://tor");
+      Log("TOR_UNAVAILABLE", "status-page");
       break;
-    }
     case kMenuSidebarOn: case kMenuSidebarAutohide: case kMenuSidebarOff: {
       // WAVE15-UI: ثلاثي Brave فعليًا عبر SetSidebarMode
       // (قبل: Autohide يُحفظ ويبقى الشريط ظاهرًا دائمًا).
@@ -1357,8 +1377,8 @@ void ChromeController::ShowSuggestions() {
   int panel_w = std::clamp(chrome_pill_w_ > 0 ? chrome_pill_w_ : 680,
                            320, std::max(320, g_opt.width - 16));
   auto panel = CefPanel::CreatePanel(
-      new SizedPanelDelegate(panel_w, height, color::kSurface));
-  panel->SetBackgroundColor(color::kSurface);
+      new SizedPanelDelegate(panel_w, height, AppearanceColor(AppearancePalette().surface)));
+  panel->SetBackgroundColor(AppearanceColor(AppearancePalette().surface));
   CefBoxLayoutSettings settings;
   settings.horizontal = false;
   settings.inside_border_horizontal_spacing = 6;
@@ -1367,8 +1387,8 @@ void ChromeController::ShowSuggestions() {
   panel->SetToBoxLayout(settings);
   // TEAM11: خط ذهبي علوي يربط اللوحة بهوية ONYX.
   auto gold_bar = CefPanel::CreatePanel(
-      new SizedPanelDelegate(panel_w - 12, 2, color::kAccent));
-  gold_bar->SetBackgroundColor(color::kAccent);
+      new SizedPanelDelegate(panel_w - 12, 2, AppearanceColor(AppearancePalette().accent)));
+  gold_bar->SetBackgroundColor(AppearanceColor(AppearancePalette().accent));
   panel->AddChildView(gold_bar);
   for (size_t i = 0; i < suggestions_.size(); ++i) {
     auto& sug = suggestions_[i];
@@ -1394,16 +1414,16 @@ void ChromeController::ShowSuggestions() {
     row->SetFontList("sans-serif, 13px");
     if (sel) {
       auto row_panel = CefPanel::CreatePanel(
-          new SizedPanelDelegate(panel_w - 12, 38, color::kSurfaceHover));
-      row_panel->SetBackgroundColor(color::kSurfaceHover);
-      host_->strip().pill_bgs_.push_back({row_panel, color::kSurfaceHover});
+          new SizedPanelDelegate(panel_w - 12, 38, AppearanceColor(AppearancePalette().hover)));
+      row_panel->SetBackgroundColor(AppearanceColor(AppearancePalette().hover));
+      host_->strip().pill_bgs_.push_back({row_panel, AppearanceColor(AppearancePalette().hover)});
       row_panel->SetToFillLayout();
       {
         auto bg = CefLabelButton::CreateLabelButton(host_, "");
         bg->SetID(kBtnSuggestionBase + static_cast<int>(i));
         bg->SetMinimumSize(CefSize(panel_w - 12, 38));
         bg->SetMaximumSize(CefSize(panel_w - 12, 38));
-        auto img = icon::Pill(panel_w - 12, 38, color::kSurfaceHover, 8);
+        auto img = icon::Pill(panel_w - 12, 38, AppearanceColor(AppearancePalette().hover), 8);
         bg->SetImage(CEF_BUTTON_STATE_NORMAL, img);
         bg->SetImage(CEF_BUTTON_STATE_HOVERED, img);
         row_panel->AddChildView(bg);
@@ -1428,7 +1448,7 @@ void ChromeController::ShowSuggestions() {
     suggest_overlay_->SetBounds(
         CefRect(x, layout::kChromeUiHeight + 6, w, height));
     suggest_overlay_->SetVisible(true);
-    panel->SetBackgroundColor(color::kSurface);
+    panel->SetBackgroundColor(AppearanceColor(AppearancePalette().surface));
   }
   // VIS-12: العدد وحالة خاصة فقط (لا نص استعلام) حتى
   // يُختبر تشغيلًا أن خاصة بلا سجل/إشارات.
@@ -1588,8 +1608,8 @@ void MenuController::ShowPermissionPrompt(
 void PageController::ShowFindBar() {
   if (!host_->window_) return;
   auto panel = CefPanel::CreatePanel(
-      new SizedPanelDelegate(420, 48, color::kSurface));
-  panel->SetBackgroundColor(color::kSurface);
+      new SizedPanelDelegate(420, 48, AppearanceColor(AppearancePalette().surface)));
+  panel->SetBackgroundColor(AppearanceColor(AppearancePalette().surface));
   CefBoxLayoutSettings settings;
   settings.horizontal = true;
   settings.inside_border_horizontal_spacing = 8;
@@ -1598,7 +1618,7 @@ void PageController::ShowFindBar() {
   find_field_ = CefTextfield::CreateTextfield(host_);
   find_field_->SetPlaceholderText(host_->chrome().Rtl() ? "بحث في الصفحة" : "Find in page");
   find_field_->SetAccessibleName(host_->chrome().Rtl() ? "بحث في الصفحة" : "Find in page");
-  find_field_->SetBackgroundColor(color::kBg);
+  find_field_->SetBackgroundColor(AppearanceColor(AppearancePalette().bg));
   auto find_prev = host_->chrome().MakeIconButton(host_->chrome().Rtl() ? icon::kChevronRight : icon::kChevronLeft,
                                   kBtnFindPrev, host_->chrome().Rtl() ? "السابق" : "Previous",
                                   color::kWhite, 30, 32, 16);
@@ -1610,7 +1630,7 @@ void PageController::ShowFindBar() {
                                    color::kWhite, 30, 32, 16);
   // TEAM14-INTEGRATION: عدّاد «نشط/عدد» من
   // CefFindHandler عبر Rust، بجانب الحقل كما الأصل.
-  find_count_ = host_->chrome().MakeButton("0/0", 0, 56, color::kSurface, color::kMuted);
+  find_count_ = host_->chrome().MakeButton("0/0", 0, 56, AppearanceColor(AppearancePalette().surface), AppearanceColor(AppearancePalette().muted));
   find_count_->SetAccessibleName(host_->chrome().Rtl() ? "عدد نتائج البحث"
                                        : "Find result count");
   std::vector<CefRefPtr<CefView>> find_views = {find_field_, find_count_,
@@ -1627,7 +1647,7 @@ void PageController::ShowFindBar() {
   if (find_overlay_) {
     find_overlay_->SetBounds(CefRect(host_->chrome().Rtl() ? 20 : g_opt.width - 440, 84, 420, 48));
     find_overlay_->SetVisible(true);
-    panel->SetBackgroundColor(color::kSurface);
+    panel->SetBackgroundColor(AppearanceColor(AppearancePalette().surface));
   }
   find_field_->RequestFocus();
   Log("FIND_BAR", "shown");

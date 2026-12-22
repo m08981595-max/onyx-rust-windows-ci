@@ -17,13 +17,13 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
       std::string(private_window_ ? "1" : "0") + "\t" +
           std::to_string(initial_urls_.size()));
   window->SetTitle(private_window_ ? "ONYX RUST — Private" : "ONYX RUST");
-  window->SetBackgroundColor(color::kBg);
+  window->SetBackgroundColor(AppearanceColor(AppearancePalette().bg));
   ApplyOnyxTheme(window);
-  // TEAM10: وضع داكن صريح لسياق الطلب؛ الافتراضي الفاتح
-  // كان يرسم الأزرار/القائمة/حقل العنوان فاتحة رغم
-  // SetThemeColor (لقطات قبل/بعد الأولى).
-  if (auto ctx = RequestContext())
-    ctx->SetChromeColorScheme(CEF_COLOR_VARIANT_DARK, 0);
+  // Fix D: وضع المظهر الموحد لسياق الطلب (system/light/
+  // dark كما Brave) بدل DARK القسري الذي كان يفرض
+  // prefers-color-scheme داكنًا على الويب ويخالف
+  // الكروم الفاتح. الداكن الفعلي وحده داكن للويب.
+  ApplyAppearanceToContext(RequestContext());
 
   // هيكل الكروم: [تبويبات عمودية][عمود رئيسي][شريط جانبي]
   // ومرآته كاملة في RTL (بداية الاتجاه يمينًا كما Brave/Chromium).
@@ -35,9 +35,9 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   strip().vertical_collapsed_ = g_profile.vertical_collapsed;
   strip().vtab_delegate_ = new SizedPanelDelegate(
       strip().vertical_collapsed_ ? 56 : layout::kVerticalTabsWidth, 0,
-      color::kStrip);
+      AppearanceColor(AppearancePalette().strip));
   strip().vtab_panel_ = CefPanel::CreatePanel(strip().vtab_delegate_);
-  strip().vtab_panel_->SetBackgroundColor(color::kStrip);
+  strip().vtab_panel_->SetBackgroundColor(AppearanceColor(AppearancePalette().strip));
   {
     CefBoxLayoutSettings vs;
     vs.horizontal = false;
@@ -56,8 +56,8 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   // متمركز بهامش 5/5، وهامش رأسي 8 وتباعد 8 فمراكز
   // الأيقونات كل 40 وأولها/آخرها 24 من الطرفين.
   strip().sidebar_rail_ = CefPanel::CreatePanel(new SizedPanelDelegate(
-      layout::kSidebarWidth, 0, color::kSidebarBg));
-  strip().sidebar_rail_->SetBackgroundColor(color::kSidebarBg);
+      layout::kSidebarWidth, 0, AppearanceColor(AppearancePalette().sidebar_bg)));
+  strip().sidebar_rail_->SetBackgroundColor(AppearanceColor(AppearancePalette().sidebar_bg));
   {
     CefBoxLayoutSettings ss;
     ss.horizontal = false;
@@ -69,8 +69,8 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
     strip().sidebar_rail_->SetToBoxLayout(ss);
   }
   strip().sidebar_wrap_ = CefPanel::CreatePanel(new SizedPanelDelegate(
-      layout::kSidebarWidth + layout::kSidebarEdge, 0, color::kSidebarBg));
-  strip().sidebar_wrap_->SetBackgroundColor(color::kSidebarBg);
+      layout::kSidebarWidth + layout::kSidebarEdge, 0, AppearanceColor(AppearancePalette().sidebar_bg)));
+  strip().sidebar_wrap_->SetBackgroundColor(AppearanceColor(AppearancePalette().sidebar_bg));
   {
     CefBoxLayoutSettings ws;
     ws.horizontal = true;
@@ -86,7 +86,7 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
     edge->SetID(kBtnSidebarToggle);
     edge->SetMinimumSize(CefSize(layout::kSidebarEdge, 0));
     edge->SetMaximumSize(CefSize(layout::kSidebarEdge, 100000));
-    edge->SetBackgroundColor(color::kSidebarEdge);
+    edge->SetBackgroundColor(AppearanceColor(AppearancePalette().sidebar_sep));
     edge->SetAccessibleName(rtl ? "الشريط الجانبي" : "Sidebar");
     // WAVE12-CHROME: السكة في نهاية الاتجاه كما Brave
     // (يمينًا EN، يسارًا AR) والحد على جهة المحتوى.
@@ -105,8 +105,8 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   strip().sidebar_wrap_->SetVisible(false);
 
   auto main_column =
-      CefPanel::CreatePanel(new SizedPanelDelegate(0, 0, color::kBg));
-  main_column->SetBackgroundColor(color::kBg);
+      CefPanel::CreatePanel(new SizedPanelDelegate(0, 0, AppearanceColor(AppearancePalette().bg)));
+  main_column->SetBackgroundColor(AppearanceColor(AppearancePalette().bg));
   CefBoxLayoutSettings main_settings;
   main_settings.horizontal = false;
   auto main_layout = main_column->SetToBoxLayout(main_settings);
@@ -171,8 +171,8 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   };
   (void)make_light_line;  // TEAM28: لا يُعرض؛ الكروم ويب
   strip().tab_strip_ = CefPanel::CreatePanel(
-      new SizedPanelDelegate(0, layout::kTabStripHeight, color::kStrip));
-  strip().tab_strip_->SetBackgroundColor(color::kStrip);
+      new SizedPanelDelegate(0, layout::kTabStripHeight, AppearanceColor(AppearancePalette().strip)));
+  strip().tab_strip_->SetBackgroundColor(AppearanceColor(AppearancePalette().strip));
   CefBoxLayoutSettings strip_settings;
   strip_settings.horizontal = true;
   strip_settings.inside_border_horizontal_spacing =
@@ -190,8 +190,8 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   // تولبار الكود 98 بتدرج أفقي، أزرار 55 أيقونتها
   // 34، حبة 70. ترتيب Brave ومرآته في RTL.
   chrome().toolbar_ = CefPanel::CreatePanel(
-      new SizedPanelDelegate(0, layout::kToolbarHeight, color::kToolbar));
-  chrome().toolbar_->SetBackgroundColor(color::kToolbar);
+      new SizedPanelDelegate(0, layout::kToolbarHeight, AppearanceColor(AppearancePalette().toolbar)));
+  chrome().toolbar_->SetBackgroundColor(AppearanceColor(AppearancePalette().toolbar));
   CefBoxLayoutSettings bar_settings;
   bar_settings.horizontal = true;
   bar_settings.inside_border_horizontal_spacing =
@@ -401,11 +401,11 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   // Brave النسبي؛ فاصل واحد كان يرمي كل الفراغ جهة
   // واحدة ويزحم الجهة الأخرى (لقطات TEAM10).
   auto bar_spacer_a = CefPanel::CreatePanel(
-      new SizedPanelDelegate(0, 1, color::kToolbar));
-  bar_spacer_a->SetBackgroundColor(color::kToolbar);
+      new SizedPanelDelegate(0, 1, AppearanceColor(AppearancePalette().toolbar)));
+  bar_spacer_a->SetBackgroundColor(AppearanceColor(AppearancePalette().toolbar));
   auto bar_spacer_b = CefPanel::CreatePanel(
-      new SizedPanelDelegate(0, 1, color::kToolbar));
-  bar_spacer_b->SetBackgroundColor(color::kToolbar);
+      new SizedPanelDelegate(0, 1, AppearanceColor(AppearancePalette().toolbar)));
+  bar_spacer_b->SetBackgroundColor(AppearanceColor(AppearancePalette().toolbar));
 
   // TEAM17: عدّاد Shields الخارجي كما الهدف (درع+
   // عدد) ثم التلات زراير الجانبية: إضافات (puzzle)،
@@ -419,7 +419,7 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   // TEAM22: درع+عدّاد صورة مرسومة بخلفية التولبار؛
   // زر النص+الأيقونة كان خانة ثيم مستطيلة.
   chrome().shields_btn_ = chrome().MakeButton("", kBtnShields,
-                            design::kToolbarButtonWidth, color::kToolbar,
+                            design::kToolbarButtonWidth, AppearanceColor(AppearancePalette().toolbar),
                             color::kCream);
   chrome().shields_btn_->SetMinimumSize(CefSize(
       design::kToolbarButtonWidth, design::kToolbarButtonHeight));
@@ -473,7 +473,7 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   chrome().menu_btn_ = CefMenuButton::CreateMenuButton(this, "");
   chrome().menu_btn_->SetInsets(CefInsets(0, 0, 0, 0));  // TEAM22
   chrome().menu_btn_->SetAccessibleName(rtl ? "القائمة الرئيسية" : "Main menu");
-  chrome().menu_btn_->SetBackgroundColor(color::kToolbar);
+  chrome().menu_btn_->SetBackgroundColor(AppearanceColor(AppearancePalette().toolbar));
   chrome().menu_btn_->SetEnabledTextColors(color::kCream);
   chrome().menu_btn_->SetMinimumSize(CefSize(design::kToolbarButtonWidth,
                                     design::kToolbarButtonHeight));
@@ -511,8 +511,8 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
 
   // شريط الإشارات (يظهر على صفحة البداية افتراضيًا كمنطق النواة).
   strip().bookmarks_bar_ = CefPanel::CreatePanel(new SizedPanelDelegate(
-      0, layout::kBookmarksBarHeight, color::kBookmarksBg));
-  strip().bookmarks_bar_->SetBackgroundColor(color::kBookmarksBg);
+      0, layout::kBookmarksBarHeight, AppearanceColor(AppearancePalette().bookmarks_bg)));
+  strip().bookmarks_bar_->SetBackgroundColor(AppearanceColor(AppearancePalette().bookmarks_bg));
   CefBoxLayoutSettings bm_settings;
   bm_settings.horizontal = true;
   bm_settings.inside_border_horizontal_spacing = 8;
@@ -524,30 +524,34 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   strip().RebuildSidebar();
 
   // منطقة الصفحة: عروض المتصفح مكدسة، النشط فقط ظاهر.
-  content_ = CefPanel::CreatePanel(new SizedPanelDelegate(0, 0, color::kBg));
-  content_->SetBackgroundColor(color::kBg);
+  content_ = CefPanel::CreatePanel(new SizedPanelDelegate(0, 0, AppearanceColor(AppearancePalette().bg)));
+  content_->SetBackgroundColor(AppearanceColor(AppearancePalette().bg));
   content_->SetToFillLayout();
   // WAVE12-CHROME: شريط الإشارات بعرض النافذة تحت
   // التولبار كما Brave، والسكة أسفله في نهاية الاتجاه
   // (يمينًا EN، يسارًا AR) لا يسارًا دائمًا.
   main_column->AddChildView(strip().bookmarks_bar_);
   auto content_row =
-      CefPanel::CreatePanel(new SizedPanelDelegate(0, 0, color::kBg));
+      CefPanel::CreatePanel(new SizedPanelDelegate(0, 0, AppearanceColor(AppearancePalette().bg)));
   strip().content_row_ = content_row;  // WAVE13-UI
-  content_row->SetBackgroundColor(color::kBg);
+  content_row->SetBackgroundColor(AppearanceColor(AppearancePalette().bg));
   CefBoxLayoutSettings cr_settings;
   cr_settings.horizontal = true;
   cr_settings.cross_axis_alignment = CEF_AXIS_ALIGNMENT_STRETCH;
   auto cr_layout = content_row->SetToBoxLayout(cr_settings);
+  strip().BuildSidebarPanel();  // FIX-C لوحة Leo/Talk/Wallet
   if (rtl) {
     content_row->AddChildView(strip().sidebar_wrap_);
+    content_row->AddChildView(strip().sidebar_panel_);
     content_row->AddChildView(content_);
   } else {
     content_row->AddChildView(content_);
+    content_row->AddChildView(strip().sidebar_panel_);
     content_row->AddChildView(strip().sidebar_wrap_);
   }
   if (cr_layout) {
     cr_layout->SetFlexForView(strip().sidebar_wrap_, 0);
+    cr_layout->SetFlexForView(strip().sidebar_panel_, 0);
     cr_layout->SetFlexForView(content_, 1);
   }
   main_column->AddChildView(content_row);
@@ -922,24 +926,23 @@ void TabController::LoadIntoTab(Tab& tab, const std::string& url) {
         if (page == "permissions")
           SyncPermissionContentSettings(host_->RequestContext(), host_->DataDir());
       }
-      // TEAM16: قرار بحث/Talk/حساب من Rust قبل
-      // العرض. بحث بموافقة ووجهة صالحة يتنقّل
-      // لخدمتنا وحدها (remote_url لا يُسجَّل)؛
-      // غيره صفحة محلية ببوابتها. Talk/حساب قرار
-      // صفحة علوي تلقائي مسجل ببوابته.
+      // FIX-A: onyx://search?q= بحث صريح يذهب لمحرك
+      // البحث المختار مباشرة (عادية وخاصة)، لا صفحة
+      // بحث داخلية غريبة ولا خدمة بحث تعترضه. بلا
+      // محرك مختار يبقى على صفحة البحث الداخلية
+      // بملاحظة الاختيار. Talk/حساب قرار صفحة علوي
+      // تلقائي مسجل ببوابته كما كان.
       bool cef_remote_search = false;
       if (page == "search" && query.find("action=") == std::string::npos) {
         auto params = onyx::QueryParams(url);
         if (params.count("q") && !params["q"].empty()) {
-          auto kv = CefServiceEvent(
-              "search-decide",
-              host_->DataDir() + "\t" + (host_->private_window_ ? "1" : "0") +
-                  "\t" + params["q"]);
-          if (kv["action"] == "remote" && !kv["remote_url"].empty()) {
-            load = kv["remote_url"];
+          std::string engine_url = ChosenSearchUrl(params["q"]);
+          if (!engine_url.empty()) {
+            load = engine_url;
             tab.url = load;
             tab.title = "search";
             cef_remote_search = true;
+            Log("SEARCH_CHOSEN_ENGINE", g_profile.search_engine);
           }
         }
       } else if (page == "talk") {
@@ -1070,7 +1073,7 @@ void TabController::OpenTab(const std::string& url_in, bool activate,
   tab.last_active_s = NowS();
   if (!title_in.empty()) tab.title = title_in;
   CefBrowserSettings settings;
-  settings.background_color = color::kBg;
+  settings.background_color = AppearanceColor(AppearancePalette().bg);
   std::string load = url;
   if (url == "onyx://newtab" || url.rfind("onyx://newtab?", 0) == 0) {
     auto params = onyx::QueryParams(url);
@@ -1095,21 +1098,19 @@ void TabController::OpenTab(const std::string& url_in, bool activate,
       std::string query;
       size_t q = url.find('?');
       if (q != std::string::npos) query = url.substr(q + 1);
-      // TEAM16: قرار بحث/Talk/حساب لرابط ابتدائي
-      // كما LoadIntoTab حرفيًا (remote_url لا يُسجَّل).
+      // FIX-A: رابط ابتدائي onyx://search?q= كما
+      // LoadIntoTab حرفيًا: محرك البحث المختار مباشرة.
       bool cef_remote_search = false;
       if (page == "search" &&
           query.find("action=") == std::string::npos) {
         auto params = onyx::QueryParams(url);
         if (params.count("q") && !params["q"].empty()) {
-          auto kv = CefServiceEvent(
-              "search-decide",
-              host_->DataDir() + "\t" + (host_->private_window_ ? "1" : "0") +
-                  "\t" + params["q"]);
-          if (kv["action"] == "remote" && !kv["remote_url"].empty()) {
-            load = kv["remote_url"];
+          std::string engine_url = ChosenSearchUrl(params["q"]);
+          if (!engine_url.empty()) {
+            load = engine_url;
             tab.url = load;
             cef_remote_search = true;
+            Log("SEARCH_CHOSEN_ENGINE", g_profile.search_engine);
           }
         }
       } else if (page == "talk") {

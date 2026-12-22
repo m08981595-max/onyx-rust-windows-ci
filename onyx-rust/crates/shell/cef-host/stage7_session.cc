@@ -869,7 +869,31 @@ bool PageController::HandleInternalUrl(int browser_id,
                                     int post_state) {
   if (host_->closing_) return true;  // H1: لا فعل داخلي بعد الإغلاق
   int i = host_->tabs().TabIndexForBrowser(browser_id);
-  if (i < 0) return true;
+  // FIX-C: فعل من داخل اللوحة الجانبية (Leo/Wallet/
+  // Talk) يُنفَّذ بنفس آثاره ثم يعيد تحميل اللوحة
+  // نفسها لا التبويب النشط؛ i تبقى فهرسًا صالحًا
+  // لمسارات الآثار الجانبية وحدها.
+  const bool from_panel = i < 0 && host_->strip().SidebarPanelBrowser(browser_id);
+  if (i < 0 && !from_panel) return true;
+  if (from_panel) i = static_cast<int>(host_->tabs().active_);
+  auto reload_target = [this, from_panel, i](const std::string& target) {
+    if (from_panel) {
+      std::string pg = target.rfind("onyx://", 0) == 0
+                           ? target.substr(7, target.find('?') == std::string::npos
+                                                  ? std::string::npos
+                                                  : target.find('?') - 7)
+                           : host_->strip().SidebarPanelPage();
+      host_->strip().ShowSidebarPanel(pg);
+      if (host_->strip().sidebar_panel_view_ &&
+          host_->strip().sidebar_panel_view_->GetBrowser())
+        host_->strip().sidebar_panel_view_->GetBrowser()
+            ->GetMainFrame()
+            ->LoadURL(host_->tabs().LoadUrlFor(target));
+    } else {
+      host_->tabs().LoadIntoTab(host_->tabs().tabs_[i], target);
+      host_->tabs().ActivateTab(static_cast<size_t>(i));
+    }
+  };
   auto params = onyx::QueryParams(url);
   std::string base = url.substr(0, url.find('?'));
   std::string page = base.rfind("onyx://", 0) == 0 ? base.substr(7) : "";
@@ -935,8 +959,7 @@ bool PageController::HandleInternalUrl(int browser_id,
       // رفض مغلق معلن، لا تنفيذ query ولا ابتلاع صامت.
       Log("INTERNAL_POST_REJECTED_PAGE", base);
     }
-    host_->tabs().LoadIntoTab(host_->tabs().tabs_[i], base);
-    host_->tabs().ActivateTab(static_cast<size_t>(i));
+    reload_target(base);
     host_->chrome().RefreshChrome();
     return true;
   }
@@ -950,7 +973,7 @@ bool PageController::HandleInternalUrl(int browser_id,
                             : url.substr(url.find('?') + 1);
     if (page == "reliability" && params["action"] == "suspend-inactive") {
       host_->lifecycle().SuspendInactive(true);
-      host_->tabs().LoadIntoTab(host_->tabs().tabs_[i], base);
+      reload_target(base);
       return true;
     }
     if (page == "reliability" && params["action"] == "print-pdf") {
@@ -975,8 +998,7 @@ bool PageController::HandleInternalUrl(int browser_id,
     }
     if (page == "permissions")
       SyncPermissionContentSettings(host_->RequestContext(), host_->DataDir());
-    host_->tabs().LoadIntoTab(host_->tabs().tabs_[i], base);
-    host_->tabs().ActivateTab(static_cast<size_t>(i));
+    reload_target(base);
     host_->chrome().RefreshChrome();
     return true;
   }
@@ -990,7 +1012,7 @@ bool PageController::HandleInternalUrl(int browser_id,
         (params["action"] == "bg-next" || params["action"] == "toggle-stats" ||
          params["action"] == "clear-history")))) {
     Log("PRIVATE_SETTING_BLOCKED", base);
-    host_->tabs().LoadIntoTab(host_->tabs().tabs_[i], base);
+    reload_target(base);
     return true;
   }
   bool changed = false;
@@ -1032,8 +1054,7 @@ bool PageController::HandleInternalUrl(int browser_id,
   }
   if (changed && !host_->private_window_) SaveProfileNow();
   // بلا فعل: query عرض (q/show) تمر كاملة (S45-04).
-  host_->tabs().LoadIntoTab(host_->tabs().tabs_[i], changed ? base : url);
-  host_->tabs().ActivateTab(static_cast<size_t>(i));
+  reload_target(changed ? base : url);
   host_->chrome().RefreshChrome();
   return true;
 }

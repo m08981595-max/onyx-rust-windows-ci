@@ -162,15 +162,15 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
                    CEF_ColorSysBaseContainer,
                    CEF_ColorSysNeutralContainer,
                    CEF_ColorSysTonalContainer}) {
-      window->SetThemeColor(id, color::kShieldsBg);
+      window->SetThemeColor(id, AppearanceColor(AppearancePalette().popup_bg));
     }
     window->SetThemeColor(CEF_ColorButtonBackgroundPressed,
-                          color::kShieldsSep);
+                          AppearanceColor(AppearancePalette().popup_border));
     window->SetThemeColor(CEF_ColorAppMenuRowBackgroundHovered,
-                          color::kShieldsSep);
+                          AppearanceColor(AppearancePalette().popup_border));
     // خلفية النافذة لون الحد: حشو 1px حول الصفوف
     // يرسم إطار اللوحة الدافئ كما حد الصورة.
-    window->SetBackgroundColor(color::kShieldsBorder);
+    window->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_border));
     CefBoxLayoutSettings settings;
     settings.horizontal = false;
     settings.inside_border_horizontal_spacing = 1;
@@ -179,7 +179,7 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
     window->SetToBoxLayout(settings);
     Build();
     window->Show();
-    window->SetBackgroundColor(color::kShieldsBorder);
+    window->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_border));
   }
   // قوائم اختيار موسعة داخل اللوحة (Brave advanced controls:
   // قيم منسدلة لا تدوير أعمى). أكواد الفعل للمضيف:
@@ -196,8 +196,8 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
     // يشمل فاصل الصف حتى تجمع الصفوف 569 بالحرف.
     auto separator = [&]() {
       auto line = CefPanel::CreatePanel(
-          new SizedPanelDelegate(378, 1, color::kShieldsSep));
-      line->SetBackgroundColor(color::kShieldsSep);
+          new SizedPanelDelegate(378, 1, AppearanceColor(AppearancePalette().popup_border)));
+      line->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_border));
       window_->AddChildView(line);
     };
     auto add = [&](const std::string& text, cef_color_t fg, int id,
@@ -207,7 +207,7 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
       auto btn = CefLabelButton::CreateLabelButton(this, text);
       btn->SetID(id);
       btn->SetInkDropEnabled(false);
-      btn->SetBackgroundColor(color::kShieldsBg);
+      btn->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
       // TEAM17: لون الصف نفسه (ذهبي/باهت) لا أبيض دائمًا،
       // وصفوف العرض المعطلة بنفس لونها لا رمادي 90 يبتلعها.
       btn->SetEnabledTextColors(fg);
@@ -223,7 +223,7 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
         // مفتاح الصورة أبيض صريح ولو نص الصف كريمي.
         cef_color_t icon_fg =
             (ic == icon::kToggleOn || ic == icon::kToggleOff)
-                ? color::kPopupAccent
+                ? AppearanceColor(AppearancePalette().accent)
                 : fg;
         auto img = icon::Make(ic, icon_size, icon_fg);
         btn->SetImage(CEF_BUTTON_STATE_NORMAL, img);
@@ -278,17 +278,17 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
     // 1px تحت كل صف عدا الذيل): موقع 36، عداد 50،
     // شرح 28، مفتاح 50، متقدم 31، متقدمة 44×5،
     // بصمة 38، إعادة ضبط 42، حد CNAME ‏26، ذيل 48.
-    add(site_.substr(0, 38), color::kPopupText, 0, false, 35, 16,
+    add(site_.substr(0, 38), AppearanceColor(AppearancePalette().popup_text), 0, false, 35, 16,
         icon::kShield, true, 24);
     separator();
     add(std::to_string(blocked_), CefColorSetARGB(255, 0xfb, 0x54, 0x2b), 0, false, 49, 38);
     separator();
     add(t("إعلان ومتعقب محجوب على هذا الموقع",
           "Ads & trackers blocked on this site"),
-        color::kPopupMuted, 0, false, 27, 13);
+        AppearanceColor(AppearancePalette().popup_muted), 0, false, 27, 13);
     separator();
     auto toggle = add(t("الحماية لهذا الموقع", "Shields for this site"),
-                      color::kShieldsText, 1, true, 49, 15,
+                      AppearanceColor(AppearancePalette().popup_text), 1, true, 49, 15,
                       settings_.enabled ? icon::kToggleOn : icon::kToggleOff,
                       true, 36);
     toggle->SetAccessibleName(
@@ -300,7 +300,7 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
       // وقائمة الموارد/الكوكيز المحجوبة، بنفس ارتفاع
       // اللوحة 569 (يحل محل قسم المتقدمة لا يطيلها).
       add(t("تفاصيل الحجب على هذا الموقع", "Blocked details on this site"),
-          color::kPopupMuted, 0, false, 30, 13);
+          AppearanceColor(AppearancePalette().popup_muted), 0, false, 30, 13);
       separator();
       const char* kind_ar[5] = {"إعلانات ومتعقبات", "سكربتات",
                                 "محاولات بصمة", "كوكيز",
@@ -311,7 +311,7 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
       for (int i = 0; i < 5; ++i) {
         add(std::string(ar ? kind_ar[i] : kind_en[i]) + ":  " +
                 std::to_string(panel_counters[i]),
-            color::kShieldsText, 0, false, 32, 14);
+            AppearanceColor(AppearancePalette().popup_text), 0, false, 32, 14);
         separator();
       }
       size_t shown = std::min<size_t>(panel_entries.size(), 5);
@@ -344,7 +344,7 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
         }
         if (panel_entries[i].count > 1)
           label += " ×" + std::to_string(panel_entries[i].count);
-        add(label, color::kPopupMuted, 0, false, 27, 12);
+        add(label, AppearanceColor(AppearancePalette().popup_muted), 0, false, 27, 12);
         separator();
         used += 27;
         seps += 1;
@@ -352,7 +352,7 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
       if (more) {
         add(t("والمزيد في سجل اللوحة: ", "More in panel log: ") +
                 std::to_string(panel_entries.size() - shown),
-            color::kPopupMuted, 0, false, 27, 12);
+            AppearanceColor(AppearancePalette().popup_muted), 0, false, 27, 12);
         separator();
         used += 27;
         seps += 1;
@@ -360,21 +360,21 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
       if (panel_entries.empty()) {
         add(t("لا موارد محجوبة بعد على هذه الصفحة",
               "Nothing blocked on this page yet"),
-            color::kPopupMuted, 0, false, 27, 12);
+            AppearanceColor(AppearancePalette().popup_muted), 0, false, 27, 12);
         separator();
         used += 27;
         seps += 1;
       }
-      add(t("عودة للإعدادات", "Back to settings"), color::kShieldsText, 9,
+      add(t("عودة للإعدادات", "Back to settings"), AppearanceColor(AppearancePalette().popup_text), 9,
           true, 41, 14);
       int tail_h = std::max(0, 567 - used - seps);
       auto tail = CefPanel::CreatePanel(
-          new SizedPanelDelegate(378, tail_h, color::kShieldsBg));
-      tail->SetBackgroundColor(color::kShieldsBg);
+          new SizedPanelDelegate(378, tail_h, AppearanceColor(AppearancePalette().popup_bg)));
+      tail->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
       window_->AddChildView(tail);
       window_->SetSize(CefSize(380, 569));
       window_->Layout();
-      window_->SetBackgroundColor(color::kShieldsBorder);
+      window_->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_border));
       Log("TEAM18_SHIELDS",
           "x=" + std::to_string(g_profile.Ar() ? 12 : g_opt.width - 392) +
               " y=87 width=380 height=569 site=" + site_ +
@@ -383,7 +383,7 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
               " rows=14 seps=13 toggle=34x13 identity=ONYX-RUST");
       return;
     }
-    add(t("الإعدادات المتقدمة", "Advanced settings"), color::kPopupMuted, 0,
+    add(t("الإعدادات المتقدمة", "Advanced settings"), AppearanceColor(AppearancePalette().popup_muted), 0,
         false, 30, 13);
     separator();
     auto choice_row = [&](int row, const std::string& label,
@@ -391,12 +391,12 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
                           int row_height = 43) {
       add(label + ":  " + values[current] +
               (expanded_ == row ? "  ⌄" : "  ›"),
-          color::kShieldsText, row, true, row_height, 14);
+          AppearanceColor(AppearancePalette().popup_text), row, true, row_height, 14);
       separator();
       if (expanded_ == row) {
         for (int v = 0; v < 3; ++v) {
           add(std::string(v == current ? "● " : "○ ") + values[v],
-              v == current ? color::kPopupAccent : color::kPopupMuted,
+              v == current ? AppearanceColor(AppearancePalette().accent) : AppearanceColor(AppearancePalette().popup_muted),
               code_base + v, true, 32, 13);
           separator();
         }
@@ -416,13 +416,13 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
                ar ? https_ar : https_en, settings_.https, 40);
     add(t("الفلاتر التجميلية:  ", "Cosmetic filters:  ") +
             (settings_.cosmetic != 0 ? t("مفعلة", "On") : t("موقوفة", "Off")),
-        color::kShieldsText, 5, true, 43, 14,
+        AppearanceColor(AppearancePalette().popup_text), 5, true, 43, 14,
         settings_.cosmetic != 0 ? icon::kToggleOn : icon::kToggleOff, true,
         36);
     separator();
     add(t("حجب السكربتات:  ", "Block scripts:  ") +
             (settings_.scripts_blocked ? t("مفعّل", "On") : t("موقوف", "Off")),
-        color::kShieldsText, 7, true, 43, 14,
+        AppearanceColor(AppearancePalette().popup_text), 7, true, 43, 14,
         settings_.scripts_blocked ? icon::kToggleOn : icon::kToggleOff,
         true, 36);
     separator();
@@ -442,13 +442,13 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
                  ar ? fp_ar : fp_en, fp_current, 50, 37);
     }
     add(t("إعادة ضبط إعدادات الموقع", "Reset site settings"),
-        color::kShieldsText, 6, true, 41, 14);
+        AppearanceColor(AppearancePalette().popup_text), 6, true, 41, 14);
     separator();
     // حد صريح بلا ادعاء: فك تمويه CNAME حي بانتظار
     // محدود (TEAM9)؛ أول طلب طرف ثالث مموّه قد يمر.
     add(t("حد حالي: فك تمويه CNAME حي بانتظار محدود",
           "Current limit: live CNAME uncloaking, bounded wait"),
-        color::kPopupMuted, 0, false, 25, 12);
+        AppearanceColor(AppearancePalette().popup_muted), 0, false, 25, 12);
     separator();
     // موجة 15ب: ذيل الصورة الفارغ (46) صار صف ملخص
     // عدّادات الأقسام يفتح عرض التفاصيل، بنفس ارتفاع
@@ -460,13 +460,13 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
             std::to_string(panel_counters[3]) + " · HTTPS " +
             std::to_string(panel_counters[4]) +
             t("  تفاصيل ›", "  Details ›"),
-        color::kPopupMuted, 8, true, 46, 12);
+        AppearanceColor(AppearancePalette().popup_muted), 8, true, 46, 12);
     // 569 كما الصورة؛ توسيع اختيار يضيف 3 صفوف
     // (32+فاصل)×3 أسفل صفها بلا قصّ بقية اللوحة.
     int height = 569 + (expanded_ ? 99 : 0);
     window_->SetSize(CefSize(380, height));
     window_->Layout();
-    window_->SetBackgroundColor(color::kShieldsBorder);
+    window_->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_border));
     Log("TEAM18_SHIELDS",
         "x=" + std::to_string(g_profile.Ar() ? 12 : g_opt.width - 392) +
             " y=87 width=380 height=" + std::to_string(height) +
@@ -559,11 +559,11 @@ class GroupEditorPopup : public CefWindowDelegate,
     bool ar = g_profile.Ar();
     auto t = [&](const char* a, const char* e) { return std::string(ar ? a : e); };
     window->SetTitle(t("تحرير المجموعة", "Edit group"));
-    window->SetBackgroundColor(color::kPopupBg);
-    window->SetThemeColor(CEF_ColorSysSurface, color::kPopupBg);
-    window->SetThemeColor(CEF_ColorButtonBackground, color::kPopupBg);
-    window->SetThemeColor(CEF_ColorTextfieldBackground, color::kPopupHover);
-    window->SetThemeColor(CEF_ColorTextfieldForeground, color::kPopupText);
+    window->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
+    window->SetThemeColor(CEF_ColorSysSurface, AppearanceColor(AppearancePalette().popup_bg));
+    window->SetThemeColor(CEF_ColorButtonBackground, AppearanceColor(AppearancePalette().popup_bg));
+    window->SetThemeColor(CEF_ColorTextfieldBackground, AppearanceColor(AppearancePalette().popup_hover));
+    window->SetThemeColor(CEF_ColorTextfieldForeground, AppearanceColor(AppearancePalette().popup_text));
     CefBoxLayoutSettings settings;
     settings.horizontal = false;
     settings.inside_border_horizontal_spacing = 18;
@@ -574,7 +574,7 @@ class GroupEditorPopup : public CefWindowDelegate,
                    int height = 38) {
       auto btn = CefLabelButton::CreateLabelButton(this, text);
       btn->SetID(id);
-      btn->SetBackgroundColor(color::kPopupBg);
+      btn->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
       btn->SetEnabledTextColors(fg);  // TEAM11: لون الصف فعلًا
       btn->SetHorizontalAlignment(ar ? CEF_HORIZONTAL_ALIGNMENT_RIGHT
                                      : CEF_HORIZONTAL_ALIGNMENT_LEFT);
@@ -585,19 +585,19 @@ class GroupEditorPopup : public CefWindowDelegate,
       window->AddChildView(btn);
       return btn;
     };
-    add(t("اسم المجموعة ولونها", "Group name and color"), color::kPopupMuted, 0,
+    add(t("اسم المجموعة ولونها", "Group name and color"), AppearanceColor(AppearancePalette().popup_muted), 0,
         26);
     name_field_ = CefTextfield::CreateTextfield(this);
     name_field_->SetText(name_);
     name_field_->SetPlaceholderText(t("اسم المجموعة", "Group name"));
     name_field_->SetAccessibleName(t("اسم المجموعة", "Group name"));
-    name_field_->SetBackgroundColor(color::kPopupHover);
+    name_field_->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_hover));
     name_field_->SetSize(CefSize(320, 40));
     name_field_->SetFontList("sans-serif, 14px");
     window->AddChildView(name_field_);
     // صف ألوان: رقاقة ملونة لكل فهرس لوحة.
-    auto row = CefPanel::CreatePanel(new SizedPanelDelegate(320, 40, color::kPopupBg));
-    row->SetBackgroundColor(color::kPopupBg);
+    auto row = CefPanel::CreatePanel(new SizedPanelDelegate(320, 40, AppearanceColor(AppearancePalette().popup_bg)));
+    row->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
     CefBoxLayoutSettings rs;
     rs.horizontal = true;
     rs.between_child_spacing = 4;
@@ -633,14 +633,14 @@ class GroupEditorPopup : public CefWindowDelegate,
     window->AddChildView(row);
     // TEAM11: حفظ هو الفعل الرئيسي: ذهبي الهوية بنص أسود.
     auto save = add(t("حفظ", "Save"), color::kWhite, 1);
-    save->SetBackgroundColor(color::kPopupAccent);
+    save->SetBackgroundColor(AppearanceColor(AppearancePalette().accent));
     save->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
     add(collapsed_ ? t("توسيع المجموعة", "Expand group")
                    : t("طي المجموعة", "Collapse group"),
-        color::kPopupText, 3);
-    add(t("إخراج التبويبات من المجموعة", "Ungroup tabs"), color::kPopupMuted, 4);
-    add(t("إغلاق المجموعة", "Close group"), color::kPopupMuted, 5);
-    add(t("إلغاء", "Cancel"), color::kPopupMuted, 2);
+        AppearanceColor(AppearancePalette().popup_text), 3);
+    add(t("إخراج التبويبات من المجموعة", "Ungroup tabs"), AppearanceColor(AppearancePalette().popup_muted), 4);
+    add(t("إغلاق المجموعة", "Close group"), AppearanceColor(AppearancePalette().popup_muted), 5);
+    add(t("إلغاء", "Cancel"), AppearanceColor(AppearancePalette().popup_muted), 2);
     window->Show();
     name_field_->RequestFocus();
     name_field_->SelectAll(false);
@@ -764,9 +764,9 @@ class SiteInfoPopup : public CefWindowDelegate, public CefButtonDelegate {
     bool ar = g_profile.Ar();
     auto t = [&](const char* a, const char* e) { return std::string(ar ? a : e); };
     window->SetTitle(t("معلومات الموقع", "Site information"));
-    window->SetBackgroundColor(color::kPopupBg);
-    window->SetThemeColor(CEF_ColorSysSurface, color::kPopupBg);
-    window->SetThemeColor(CEF_ColorButtonBackground, color::kPopupBg);
+    window->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
+    window->SetThemeColor(CEF_ColorSysSurface, AppearanceColor(AppearancePalette().popup_bg));
+    window->SetThemeColor(CEF_ColorButtonBackground, AppearanceColor(AppearancePalette().popup_bg));
     CefBoxLayoutSettings settings;
     settings.horizontal = false;
     settings.inside_border_horizontal_spacing = 18;
@@ -778,8 +778,8 @@ class SiteInfoPopup : public CefWindowDelegate, public CefButtonDelegate {
                    bool with_icon = false) {
       auto btn = CefLabelButton::CreateLabelButton(this, text);
       btn->SetID(id);
-      btn->SetBackgroundColor(color::kPopupBg);
-      btn->SetEnabledTextColors(color::kPopupText);  // WAVE13-UI فاتح
+      btn->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
+      btn->SetEnabledTextColors(AppearanceColor(AppearancePalette().popup_text));  // WAVE13-UI فاتح
       btn->SetTextColor(CEF_BUTTON_STATE_DISABLED,
                         CefColorSetARGB(255, 90, 90, 90));
       btn->SetEnabled(enabled);
@@ -797,16 +797,16 @@ class SiteInfoPopup : public CefWindowDelegate, public CefButtonDelegate {
       window->AddChildView(btn);
       return btn;
     };
-    add(origin_.substr(0, 42), color::kPopupText, 0, false,
+    add(origin_.substr(0, 42), AppearanceColor(AppearancePalette().popup_text), 0, false,
         secure_ ? icon::kLock : icon::kGlobe, true);
     add(secure_ ? t("الاتصال آمن (HTTPS)", "Connection is secure (HTTPS)")
                 : t("الاتصال غير آمن", "Connection is not secure"),
-        secure_ ? color::kPopupText : color::kPopupMuted, 0, false);
+        secure_ ? AppearanceColor(AppearancePalette().popup_text) : AppearanceColor(AppearancePalette().popup_muted), 0, false);
     add(t("محجوب بالحماية على هذا الموقع: ", "Blocked by Shields here: ") +
             std::to_string(blocked_),
-        color::kPopupMuted, 0, false, icon::kShield, true);
+        AppearanceColor(AppearancePalette().popup_muted), 0, false, icon::kShield, true);
     add(t("أذونات الموقع (اضغط للتبديل)", "Site permissions (tap to change)"),
-        color::kPopupMuted, 0, false);
+        AppearanceColor(AppearancePalette().popup_muted), 0, false);
     const std::map<std::string, std::pair<const char*, const char*>> kLabels = {
         {"camera", {"الكاميرا", "Camera"}},
         {"microphone", {"الميكروفون", "Microphone"}},
@@ -826,14 +826,14 @@ class SiteInfoPopup : public CefWindowDelegate, public CefButtonDelegate {
               ? t("سماح", "Allow")
               : perms_[i].second == "block" ? t("حظر", "Block")
                                              : t("سؤال", "Ask");
-      add(label + ":  " + decision + "  ›", color::kPopupText,
+      add(label + ":  " + decision + "  ›", AppearanceColor(AppearancePalette().popup_text),
           100 + static_cast<int>(i), true);
     }
     add(t("مسح كوكيز هذا الموقع", "Clear this site's cookies"),
-        color::kPopupText, 1, true);
-    add(t("كل أذونات المواقع", "All site permissions"), color::kPopupMuted, 2,
+        AppearanceColor(AppearancePalette().popup_text), 1, true);
+    add(t("كل أذونات المواقع", "All site permissions"), AppearanceColor(AppearancePalette().popup_muted), 2,
         true);
-    add(t("إغلاق", "Close"), color::kPopupMuted, 3, true);
+    add(t("إغلاق", "Close"), AppearanceColor(AppearancePalette().popup_muted), 3, true);
     window->Show();
     Log("SITE_INFO_SHOWN", origin_);
   }
@@ -900,7 +900,7 @@ class PermissionPopup : public CefWindowDelegate, public CefButtonDelegate {
   void OnWindowCreated(CefRefPtr<CefWindow> window) override {
     window_ = window;
     window->SetTitle("Permission");
-    window->SetBackgroundColor(color::kPopupBg);
+    window->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
     CefBoxLayoutSettings settings;
     settings.horizontal = false;
     settings.inside_border_horizontal_spacing = 16;
@@ -910,8 +910,8 @@ class PermissionPopup : public CefWindowDelegate, public CefButtonDelegate {
     auto add = [&](const std::string& text, int id, bool enabled) {
       auto btn = CefLabelButton::CreateLabelButton(this, text);
       btn->SetID(id);
-      btn->SetBackgroundColor(color::kPopupBg);
-      btn->SetEnabledTextColors(color::kPopupText);  // WAVE13-UI فاتح
+      btn->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
+      btn->SetEnabledTextColors(AppearanceColor(AppearancePalette().popup_text));  // WAVE13-UI فاتح
       btn->SetHorizontalAlignment(
           g_profile.Ar() ? CEF_HORIZONTAL_ALIGNMENT_RIGHT
                          : CEF_HORIZONTAL_ALIGNMENT_LEFT);
@@ -1103,7 +1103,7 @@ class WalletPopup : public CefWindowDelegate,
     // بيضاء بنص #202124 كما Permission، والموافقة
     // بنص لهجة زرقاء مرئي على الأبيض.
     ApplyOnyxTheme(window);
-    window->SetBackgroundColor(color::kPopupBg);
+    window->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
     CefBoxLayoutSettings settings;
     settings.horizontal = false;
     settings.inside_border_horizontal_spacing = 16;
@@ -1121,10 +1121,10 @@ class WalletPopup : public CefWindowDelegate,
       // Shields) فزر مملوء بنص أبيض ظهر أبيض على أبيض
       // في لقطة بعد الأولى. الرفض ثانوي، وصفوف العرض
       // المعطلة بنفس لونها لا رمادي يبتلعها.
-      cef_color_t fg = id == 1   ? color::kPopupAccent
-                       : id == 3 ? color::kPopupMuted
-                                 : color::kPopupText;
-      btn->SetBackgroundColor(color::kPopupBg);
+      cef_color_t fg = id == 1   ? AppearanceColor(AppearancePalette().accent)
+                       : id == 3 ? AppearanceColor(AppearancePalette().popup_muted)
+                                 : AppearanceColor(AppearancePalette().popup_text);
+      btn->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_bg));
       btn->SetHorizontalAlignment(ar ? CEF_HORIZONTAL_ALIGNMENT_RIGHT
                                      : CEF_HORIZONTAL_ALIGNMENT_LEFT);
       btn->SetEnabledTextColors(fg);
@@ -1159,7 +1159,7 @@ class WalletPopup : public CefWindowDelegate,
         ar ? "كلمة مرور المحفظة (إن كانت مقفلة)"
            : "Wallet password (if locked)");
     password_->SetPasswordInput(true);
-    password_->SetBackgroundColor(color::kPopupHover);
+    password_->SetBackgroundColor(AppearanceColor(AppearancePalette().popup_hover));
     // TEAM11-VIS: CefTextfield بلا SetMinimum/MaximumSize؛
     // SetSize كما محرر المجموعة (كان يكسر بناء المضيف).
     password_->SetSize(CefSize(is_sign_ ? 488 : 408, 36));

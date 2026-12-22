@@ -376,7 +376,11 @@ std::string Stage45PageHtml(const std::string& page,
                             query.c_str(), buf.data(),
                             static_cast<int>(buf.size()));
   if (n == -2) Log("PAGE_TOO_LARGE", page);
-  return n > 0 ? std::string(buf.data(), n) : std::string("<p>error</p>");
+  // Fix D: كل صفحات Rust الداخلية (تنزيلات/إشارات/
+  // مرحلتا 6 و7) تأخذ مظهر المحلل الواحد هنا، فلا
+  // داكن/ذهبي منفصل عن الكروم والإعدادات.
+  return n > 0 ? ThemedInternalHtml(std::string(buf.data(), n))
+               : std::string("<p>error</p>");
 }
 std::string Stage45Action(const std::string& page,
                                  const std::string& query,
@@ -893,7 +897,7 @@ std::string StartPageHtml(int blocked, int edit_index,
                           bool private_window) {
   return StartPageHtmlImpl(blocked, edit_index, private_window);
 }
-std::string SettingsHtml() { return SettingsHtmlImpl(); }
+std::string SettingsHtml() { return ThemedInternalHtml(SettingsHtmlImpl()); }
 
 // WAVE14-UI: صفحة onyx://apps الحقيقية (Brave:
 // brave://apps) بدل فتح extensions كما موجة 13:
@@ -976,7 +980,7 @@ static std::string AppsPageHtml() {
   static const App kApps[] = {
       {"onyx://wallet", "المحفظة", "Wallet", "Web3", "Web3", "#7c4dff",
        "<path d='M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v1h1a1 1 0 0 1 1 1v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z' fill='currentColor'/><circle cx='17' cy='13.5' r='1.6' fill='#7c4dff'/>"},
-      {"onyx://leo", "ليو", "Leo AI", "مساعد ذكاء اصطناعي", "AI assistant",
+      {"onyx://leo", "مساعد ONYX", "ONYX Assistant", "واجهة فقط — بنموذجك", "Interface only — your model",
        "#fb542b",
        "<path d='M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z' fill='currentColor'/><path d='M18.5 15.5l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9z' fill='currentColor'/>"},
       {"onyx://talk", "المكالمات", "Talk", "مكالمات فيديو", "Video calls",
@@ -1072,7 +1076,7 @@ static std::string AppsPageHtml() {
 // صفحتا onyx://version وonyx://shortcuts (Brave: brave://version
 // وbrave://settings/shortcuts) بقيم حقيقية من هذا البناء.
 std::string HostPageHtml(const std::string& page) {
-  if (page == "apps") return AppsPageHtml();
+  if (page == "apps") return ThemedInternalHtml(AppsPageHtml());
   bool ar = g_profile.Ar();
   std::string h = "<!doctype html><html lang=" + g_profile.lang +
       " dir=" + (ar ? "rtl" : "ltr") +
@@ -1279,7 +1283,7 @@ std::string HostPageHtml(const std::string& page) {
     h += "</table>";
   }
   h += "</div></body></html>";
-  return h;
+  return ThemedInternalHtml(h);  // Fix D
 }
 std::string InternalPageHtml(const std::string& page,
                                     const std::vector<std::string>& history,
@@ -1316,5 +1320,5 @@ std::string InternalPageHtml(const std::string& page,
   }
   (void)bookmarks_bar;
   h += "</div></body></html>";
-  return h;
+  return ThemedInternalHtml(h);  // Fix D
 }

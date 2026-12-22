@@ -376,6 +376,9 @@ class ShellWindow : public CefWindowDelegate,
 // لم يعودا سماحًا: محتوى ويب يملك سياق about:blank أو
 // تبويب لم يُحدَّث بعد لا يجتاز إلى فعل داخلي GET/POST.
 inline bool TabController::InternalNavigationAllowed(int browser_id) {
+    // FIX-C: متصفح اللوحة الجانبية داخلي ببنائه
+    // (لا يحمل إلا صفحات onyx:// عندنا).
+    if (host_->strip().SidebarPanelBrowser(browser_id)) return true;
     int i = TabIndexForBrowser(browser_id);
     if (i < 0) return false;
     const std::string& cur = tabs_[i].url;

@@ -246,8 +246,25 @@ def main():
         strip_bg = count_pixels(
             shot, lambda r, g, b: (r, g, b) == (0xDE, 0xE1, 0xE6),
             y_min=0, y_max=40)
-        dark = count_pixels(shot, lambda r, g, b: r < 60 and g < 60 and b < 60,
-                            y_max=40)
+        # GAPSR-03: عدّ بكسلات <60 في الشريط كله كان
+        # يقيس تغطية حبر عنوان قصير (وكان يمر بفضل
+        # لوح الثيم الداكن القديم) لا التباين. القياس
+        # الصحيح: حبر عنوان التبويب النشط ونسبة تباين
+        # أغمق حبر له على سطحه الأبيض (WCAG). لون
+        # Brave/Chromium ‏#202124 على أبيض ≈ 15.9:1.
+        def _lum(c):
+            def f(v):
+                v = v / 255.0
+                return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+            return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+        ink = [_im.getpixel((x, y))
+               for y in range(4, 40)
+               for x in range(active_x0, active_x0 + mid_w)
+               if max(_im.getpixel((x, y))) < 100
+               and _im.getpixel((x, y)) != (255, 0, 0)]
+        darkest = min(ink, key=_lum) if ink else (255, 255, 255)
+        contrast = 1.05 / (_lum(darkest) + 0.05)
+        dark = len(ink)
         red_box = exact_color_bbox(shot, (255, 0, 0), y_max=40)
         check("active tab white Brave surface on dee1e6 strip, "
               "rounded top, no theme plate",
@@ -261,8 +278,9 @@ def main():
         check("single tab width capped (not stretched across strip)",
               200 <= mid_w <= 260,
               "active_width=%d" % mid_w)
-        check("tab strip dark text contrast (CLOSE-02)", dark > 200,
-              "dark=%d" % dark)
+        check("tab strip dark text contrast (CLOSE-02/GAPSR-03)",
+              dark > 60 and contrast > 12,
+              "ink=%d darkest=%s contrast=%.1f" % (dark, darkest, contrast))
         # favicon ‏16×16 DIP بنسبة 1:1 بمقياس 1.
         check("favicon red 16x16 box in strip",
               red_box[0] >= 240

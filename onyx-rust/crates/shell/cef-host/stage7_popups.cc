@@ -6,107 +6,198 @@
 
 #include "stage7_popups.h"
 
+#include <cctype>
 
-// WAVE13-UI: ثيم فاتح كما Brave بدل الداكن الذهبي
-// السابق (حد موجة 12 المعلن): أسطح بيضاء، شريط
-// تبويبات #dee1e6، نص #202124، ثانوي #5f6368،
-// حد #dadce0، مرور #f1f3f4، لهجة #1a73e8.
+// Fix D: غراء محلل المظهر الموحد (appearance.h).
+// كشف نظام التشغيل هنا وحده؛ القرار النقي هناك.
+// Windows: AppsUseLightTheme في السجل (نفس ما يقرأه
+// Chromium لوضع system). Linux: GTK_THEME الداكن أو
+// gsettings color-scheme=prefer-dark. غياب الدليل =
+// فاتح (افتراضي Brave على نظام بلا داكن)، لا فرض.
+static bool SystemDark() {
+#ifdef _WIN32
+  DWORD value = 1;
+  DWORD size = sizeof(value);
+  if (RegGetValueW(HKEY_CURRENT_USER,
+                   L"Software\\Microsoft\\Windows\\CurrentVersion\\"
+                   L"Themes\\Personalize",
+                   L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr,
+                   &value, &size) == ERROR_SUCCESS)
+    return value == 0;
+  return false;
+#else
+  if (const char* gtk = std::getenv("GTK_THEME")) {
+    std::string theme = gtk;
+    for (char& c : theme) c = std::tolower(static_cast<unsigned char>(c));
+    if (theme.find("dark") != std::string::npos) return true;
+  }
+  // قراءة واحدة مخزنة: gsettings عملية فرعية لا تُطلق
+  // مع كل سطح/إعادة رسم.
+  static int cached = -1;
+  if (cached < 0) {
+    cached = 0;
+    if (FILE* pipe = popen(
+            "gsettings get org.gnome.desktop.interface "
+            "color-scheme 2>/dev/null",
+            "r")) {
+      char buf[128] = {};
+      if (std::fgets(buf, sizeof(buf), pipe) &&
+          std::string(buf).find("prefer-dark") != std::string::npos)
+        cached = 1;
+      pclose(pipe);
+    }
+  }
+  return cached == 1;
+#endif
+}
+
+onyx::appearance::Mode AppearanceMode() {
+  std::string legacy;
+  for (auto& u : g_profile.unknown_lines)
+    if (u.rfind("theme=", 0) == 0) legacy = u.substr(6);
+  return onyx::appearance::ParseMode(g_profile.appearance_mode, legacy);
+}
+
+bool AppearanceDark() {
+  return onyx::appearance::EffectiveDark(AppearanceMode(), SystemDark());
+}
+
+const onyx::appearance::Palette& AppearancePalette() {
+  return onyx::appearance::PaletteFor(AppearanceDark());
+}
+
+cef_color_t AppearanceColor(onyx::appearance::Rgb c) {
+  return CefColorSetARGB(255, c.r, c.g, c.b);
+}
+
+std::string ThemedInternalHtml(const std::string& html) {
+  return onyx::appearance::InjectInternalCss(html, AppearanceDark());
+}
+
+// وضع CEF للويب من الوضع نفسه: system يتبع النظام،
+// وlight/dark صريحان. لا DARK قسري بعد اليوم، فلا
+// prefers-color-scheme داكن على example.com في وضع
+// فاتح/نظام فاتح؛ والداكن الفعلي وحده يعطيه كما Brave.
+void ApplyAppearanceToContext(CefRefPtr<CefRequestContext> ctx) {
+  if (!ctx) return;
+  cef_color_variant_t variant = CEF_COLOR_VARIANT_SYSTEM;
+  if (AppearanceMode() == onyx::appearance::Mode::kLight)
+    variant = CEF_COLOR_VARIANT_LIGHT;
+  else if (AppearanceMode() == onyx::appearance::Mode::kDark)
+    variant = CEF_COLOR_VARIANT_DARK;
+  ctx->SetChromeColorScheme(variant, 0);
+  Log("APPEARANCE",
+      std::string("mode=") +
+          onyx::appearance::ModeName(AppearanceMode()) +
+          " effective=" + (AppearanceDark() ? "dark" : "light"));
+}
+
+// WAVE13-UI + Fix D: ثيم المنبثقات من لوحة المظهر
+// الموحدة؛ الفاتح حرفيًا كما كان (أبيض، شريط
+// #dee1e6، نص #202124، ثانوي #5f6368، حد #dadce0،
+// مرور #f1f3f4، لهجة #1a73e8) والداكن مقابله من
+// اللوحة نفسها لا سطح منفصل.
 // نمط CEF الموثق: SetThemeColor قبل الإظهار ثم
 // ThemeChanged، وإعادة التطبيق في OnThemeColorsChanged
 // لأن تغير ثيم النظام يعيد الألوان القياسية.
 void ApplyOnyxTheme(CefRefPtr<CefWindow> window) {
-  const cef_color_t kStripLight = CefColorSetARGB(255, 0xde, 0xe1, 0xe6);
-  const cef_color_t kPillLight = CefColorSetARGB(255, 0xf1, 0xf3, 0xf4);
+  const auto& p = AppearancePalette();
+  const cef_color_t kStrip = AppearanceColor(p.strip);
+  const cef_color_t kPill = AppearanceColor(p.omnibox);
+  const cef_color_t kBg = AppearanceColor(p.popup_bg);
+  const cef_color_t kText = AppearanceColor(p.popup_text);
+  const cef_color_t kMuted = AppearanceColor(p.popup_muted);
+  const cef_color_t kBorder = AppearanceColor(p.popup_border);
+  const cef_color_t kHover = AppearanceColor(p.popup_hover);
+  const cef_color_t kAccent = AppearanceColor(p.accent);
+  const cef_color_t kOnAccent = AppearanceColor(p.on_accent);
   const struct { int id; cef_color_t c; } kTheme[] = {
-      {CEF_ColorSysSurface, color::kPopupBg},
-      {CEF_ColorSysBase, color::kPopupBg},
-      {CEF_ColorSysHeader, kStripLight},
-      {CEF_ColorSysHeaderInactive, kStripLight},
-      {CEF_ColorFrameActive, kStripLight},
-      {CEF_ColorFrameInactive, kStripLight},
-      {CEF_ColorButtonBackground, color::kPopupBg},
-      {CEF_ColorButtonBackgroundTonal, kPillLight},
-      {CEF_ColorButtonBackgroundProminent, color::kPopupAccent},
-      {CEF_ColorMenuButtonBackground, color::kPopupBg},
-      {CEF_ColorTabBackgroundHighlighted, color::kPopupBg},
-      {CEF_ColorButtonBackgroundPressed, color::kPopupHover},
-      {CEF_ColorMenuBackground, color::kPopupBg},
-      {CEF_ColorTabForeground, color::kPopupMuted},
-      {CEF_ColorTabForegroundSelected, color::kPopupText},
-      {CEF_ColorSysOnSurface, color::kPopupText},
-      {CEF_ColorSysOnHeaderPrimary, color::kPopupText},
-      {CEF_ColorBubbleBackground, color::kPopupBg},
-      {CEF_ColorDialogBackground, color::kPopupBg},
-      {CEF_ColorMenuBorder, color::kPopupBorder},
-      {CEF_ColorMenuItemForeground, color::kPopupText},
-      {CEF_ColorMenuItemForegroundSecondary, color::kPopupMuted},
+      {CEF_ColorSysSurface, kBg},
+      {CEF_ColorSysBase, kBg},
+      {CEF_ColorSysHeader, kStrip},
+      {CEF_ColorSysHeaderInactive, kStrip},
+      {CEF_ColorFrameActive, kStrip},
+      {CEF_ColorFrameInactive, kStrip},
+      {CEF_ColorButtonBackground, kBg},
+      {CEF_ColorButtonBackgroundTonal, kPill},
+      {CEF_ColorButtonBackgroundProminent, kAccent},
+      {CEF_ColorMenuButtonBackground, kBg},
+      {CEF_ColorTabBackgroundHighlighted, kBg},
+      {CEF_ColorButtonBackgroundPressed, kHover},
+      {CEF_ColorMenuBackground, kBg},
+      {CEF_ColorTabForeground, kMuted},
+      {CEF_ColorTabForegroundSelected, kText},
+      {CEF_ColorSysOnSurface, kText},
+      {CEF_ColorSysOnHeaderPrimary, kText},
+      {CEF_ColorBubbleBackground, kBg},
+      {CEF_ColorDialogBackground, kBg},
+      {CEF_ColorMenuBorder, kBorder},
+      {CEF_ColorMenuItemForeground, kText},
+      {CEF_ColorMenuItemForegroundSecondary, kMuted},
       {CEF_ColorMenuItemForegroundDisabled,
        CefColorSetARGB(255, 0x9a, 0xa0, 0xa6)},
-      {CEF_ColorMenuItemForegroundHighlighted, color::kPopupText},
-      {CEF_ColorMenuItemForegroundSelected, color::kPopupText},
-      {CEF_ColorMenuItemBackgroundHighlighted, color::kPopupHover},
-      {CEF_ColorMenuItemBackgroundSelected, color::kPopupHover},
-      {CEF_ColorMenuSeparator, color::kPopupBorder},
-      {CEF_ColorMenuIcon, color::kPopupMuted},
-      {CEF_ColorMenuDropmarker, color::kPopupMuted},
-      {CEF_ColorMenuButtonBackgroundSelected, color::kPopupHover},
-      {CEF_ColorButtonForeground, color::kPopupText},
-      {CEF_ColorButtonForegroundTonal, color::kPopupText},
-      {CEF_ColorButtonBorder, color::kPopupBorder},
-      {CEF_ColorTabBorderSelected, color::kPopupBg},
-      {CEF_ColorTabContentSeparator, color::kPopupBorder},
-      {CEF_ColorAppMenuRowBackgroundHovered, color::kPopupHover},
-      {CEF_ColorPrimaryBackground, color::kPopupBg},
-      {CEF_ColorPrimaryForeground, color::kPopupText},
-      {CEF_ColorSysSurfaceVariant, kPillLight},
-      {CEF_ColorSysSurface1, color::kPopupBg},
-      {CEF_ColorSysSurface2, color::kPopupBg},
-      {CEF_ColorSysSurface3, color::kPopupHover},
-      {CEF_ColorSysSurface4, color::kPopupHover},
-      {CEF_ColorSysSurface5, color::kPopupHover},
-      {CEF_ColorSysSurfaceContainerLowest, color::kPopupBg},
-      {CEF_ColorSysSurfaceContainerLow, color::kPopupBg},
-      {CEF_ColorSysSurfaceContainer, color::kPopupBg},
-      {CEF_ColorSysSurfaceContainerHigh, color::kPopupHover},
-      {CEF_ColorSysSurfaceContainerHighest, color::kPopupHover},
-      {CEF_ColorSysBaseContainer, color::kPopupBg},
-      {CEF_ColorSysBaseContainerElevated, color::kPopupBg},
-      {CEF_ColorSysHeaderContainer, kStripLight},
-      {CEF_ColorSysHeaderContainerInactive, kStripLight},
-      {CEF_ColorSysPrimary, color::kPopupAccent},
-      {CEF_ColorSysOnPrimary, color::kWhite},
+      {CEF_ColorMenuItemForegroundHighlighted, kText},
+      {CEF_ColorMenuItemForegroundSelected, kText},
+      {CEF_ColorMenuItemBackgroundHighlighted, kHover},
+      {CEF_ColorMenuItemBackgroundSelected, kHover},
+      {CEF_ColorMenuSeparator, kBorder},
+      {CEF_ColorMenuIcon, kMuted},
+      {CEF_ColorMenuDropmarker, kMuted},
+      {CEF_ColorMenuButtonBackgroundSelected, kHover},
+      {CEF_ColorButtonForeground, kText},
+      {CEF_ColorButtonForegroundTonal, kText},
+      {CEF_ColorButtonBorder, kBorder},
+      {CEF_ColorTabBorderSelected, kBg},
+      {CEF_ColorTabContentSeparator, kBorder},
+      {CEF_ColorAppMenuRowBackgroundHovered, kHover},
+      {CEF_ColorPrimaryBackground, kBg},
+      {CEF_ColorPrimaryForeground, kText},
+      {CEF_ColorSysSurfaceVariant, kPill},
+      {CEF_ColorSysSurface1, kBg},
+      {CEF_ColorSysSurface2, kBg},
+      {CEF_ColorSysSurface3, kHover},
+      {CEF_ColorSysSurface4, kHover},
+      {CEF_ColorSysSurface5, kHover},
+      {CEF_ColorSysSurfaceContainerLowest, kBg},
+      {CEF_ColorSysSurfaceContainerLow, kBg},
+      {CEF_ColorSysSurfaceContainer, kBg},
+      {CEF_ColorSysSurfaceContainerHigh, kHover},
+      {CEF_ColorSysSurfaceContainerHighest, kHover},
+      {CEF_ColorSysBaseContainer, kBg},
+      {CEF_ColorSysBaseContainerElevated, kBg},
+      {CEF_ColorSysHeaderContainer, kStrip},
+      {CEF_ColorSysHeaderContainerInactive, kStrip},
+      {CEF_ColorSysPrimary, kAccent},
+      {CEF_ColorSysOnPrimary, kOnAccent},
       {CEF_ColorSysPrimaryContainer,
-       CefColorSetARGB(255, 0xe8, 0xf0, 0xfe)},
-      {CEF_ColorSysOnPrimaryContainer, color::kPopupText},
-      {CEF_ColorSysSecondaryContainer, kPillLight},
-      {CEF_ColorSysOnSecondaryContainer, color::kPopupText},
-      {CEF_ColorSysOnSurfaceVariant, color::kPopupMuted},
-      {CEF_ColorSysOnSurfaceSecondary, color::kPopupMuted},
-      {CEF_ColorSysOnSurfacePrimary, color::kPopupText},
-      {CEF_ColorSysOutline, color::kPopupBorder},
-      {CEF_ColorSysDivider, color::kPopupBorder},
-      {CEF_ColorSysNeutralContainer, kPillLight},
-      {CEF_ColorSysTonalContainer, kPillLight},
-      {CEF_ColorSysOnTonalContainer, color::kPopupText},
+       AppearanceDark() ? CefColorSetARGB(255, 0x39, 0x4a, 0x63)
+                        : CefColorSetARGB(255, 0xe8, 0xf0, 0xfe)},
+      {CEF_ColorSysOnPrimaryContainer, kText},
+      {CEF_ColorSysSecondaryContainer, kPill},
+      {CEF_ColorSysOnSecondaryContainer, kText},
+      {CEF_ColorSysOnSurfaceVariant, kMuted},
+      {CEF_ColorSysOnSurfaceSecondary, kMuted},
+      {CEF_ColorSysOnSurfacePrimary, kText},
+      {CEF_ColorSysOutline, kBorder},
+      {CEF_ColorSysDivider, kBorder},
+      {CEF_ColorSysNeutralContainer, kPill},
+      {CEF_ColorSysTonalContainer, kPill},
+      {CEF_ColorSysOnTonalContainer, kText},
   };
   for (const auto& t : kTheme) window->SetThemeColor(t.id, t.c);
-  // حقل العنوان بحبة فاتحة #f1f3f4 ونص داكن كما Brave.
-  window->SetThemeColor(CEF_ColorTextfieldBackground, kPillLight);
-  window->SetThemeColor(CEF_ColorTextfieldFilledBackground, kPillLight);
-  window->SetThemeColor(CEF_ColorTextfieldHover, kPillLight);
-  window->SetThemeColor(CEF_ColorTextfieldBackgroundDisabled, kPillLight);
-  window->SetThemeColor(CEF_ColorTextfieldOutline, kPillLight);
-  window->SetThemeColor(CEF_ColorTextfieldOutlineDisabled, kPillLight);
+  // حقل العنوان بحبة اللوحة ونصها كما Brave في الوضعين.
+  window->SetThemeColor(CEF_ColorTextfieldBackground, kPill);
+  window->SetThemeColor(CEF_ColorTextfieldFilledBackground, kPill);
+  window->SetThemeColor(CEF_ColorTextfieldHover, kPill);
+  window->SetThemeColor(CEF_ColorTextfieldBackgroundDisabled, kPill);
+  window->SetThemeColor(CEF_ColorTextfieldOutline, kPill);
+  window->SetThemeColor(CEF_ColorTextfieldOutlineDisabled, kPill);
 #ifndef _WIN32
-  window->SetThemeColor(CEF_ColorNativeTextfieldBorderUnfocused,
-                        kPillLight);
+  window->SetThemeColor(CEF_ColorNativeTextfieldBorderUnfocused, kPill);
 #endif
-  window->SetThemeColor(CEF_ColorTextfieldFilledUnderline, kPillLight);
-  window->SetThemeColor(CEF_ColorTextfieldForeground, color::kPopupText);
-  window->SetThemeColor(CEF_ColorTextfieldForegroundPlaceholder,
-                        color::kPopupMuted);
-  window->SetThemeColor(CEF_ColorTextfieldSelectionBackground,
-                        color::kPopupAccent);
-  window->SetThemeColor(CEF_ColorTextfieldSelectionForeground,
-                        color::kWhite);
+  window->SetThemeColor(CEF_ColorTextfieldFilledUnderline, kPill);
+  window->SetThemeColor(CEF_ColorTextfieldForeground, kText);
+  window->SetThemeColor(CEF_ColorTextfieldForegroundPlaceholder, kMuted);
+  window->SetThemeColor(CEF_ColorTextfieldSelectionBackground, kAccent);
+  window->SetThemeColor(CEF_ColorTextfieldSelectionForeground, kOnAccent);
 }

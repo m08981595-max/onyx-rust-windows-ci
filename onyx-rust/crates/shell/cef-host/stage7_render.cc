@@ -723,7 +723,12 @@ class Stage1RenderHandler : public CefRenderProcessHandler {
             main_frame_url.rfind("http", 0) == 0
                 ? profile.ForHost(onyx::HostOf(main_frame_url))
                 : site;
-        if (site.enabled || main_site.enabled) {
+        // بوابة حارس: ads=Allow (2) عند الإطار والرئيسي
+        // معًا يعني قرار Rust مرور دائمًا، فلا لفّ
+        // WebSocket/object/setAttribute ولا BroadcastChannel
+        // في الصفحة أصلًا (عبء + كشف بلا أي حجب).
+        if ((site.enabled && site.ads != 2) ||
+            (main_site.enabled && main_site.ads != 2)) {
           global->SetValue(
               "__onyxShieldsGuardDecide",
               CefV8Value::CreateFunction(
@@ -866,10 +871,9 @@ try{
         frame->ExecuteJavaScript(std::string(ext_buf2.data(), en), url, 0);
       return;
     }
-    std::ifstream fin(dir + "/filters.txt");
-    std::string custom = fin ? std::string((std::istreambuf_iterator<char>(fin)),
-                                           std::istreambuf_iterator<char>())
-                             : "";
+    // كاش mtime+حجم نفسه لمسار الطلبات، بدل قراءة
+    // filters.txt كاملة من القرص مع كل سياق إطار.
+    std::string custom = CustomFiltersTextFor(dir);
     // TEAM7-INTEGRATION: الحقن عبر LinkRuntime بإعدادات
     // موقع محسومة ثلاثية التجميل بصيغة تسلسل Rust،
     // وفلاتر المستخدم تُزامن قبل الحقن فلا تضيع،

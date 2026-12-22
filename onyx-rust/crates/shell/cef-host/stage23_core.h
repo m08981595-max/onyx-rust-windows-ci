@@ -244,6 +244,11 @@ struct Profile {
   // وبروفايل قائم بمفتاح sidebar_on وحده يهاجر منه.
   bool sidebar_on = false;
   std::string sidebar_mode = "off";  // on | autohide | off
+  // Fix D: وضع المظهر الموحد كما Brave
+  // (BrowserColorScheme): system افتراضيًا أو
+  // light/dark صريح؛ فارغ = لم يُختر بعد فتُقرأ
+  // هجرة theme القديمة ثم system (appearance.h).
+  std::string appearance_mode;
   bool ask_download_path = false;     // سؤال مكان الحفظ كل تنزيل
   bool show_shortcuts = false;        // قرارنا: بلا بلاطات حتى التفعيل؛ نسبة «إيقاف طازج» لBrave غير مثبتة من brave-core (تسجيل kNtpShortcutsVisible في Chromium) — CUSR-06
   // CORE-NTP-FRECENCY: وضعا بلاطات Brave — مفضلة
@@ -388,6 +393,11 @@ inline Profile LoadProfile(const std::string& dir) {
       if (v == "on" || v == "autohide" || v == "off")
         p.sidebar_mode = v;
     }
+    else if (k == "appearance_mode") {
+      // الفاسد يُسقط فيبقى الافتراضي system/الهجرة.
+      if (v == "system" || v == "light" || v == "dark")
+        p.appearance_mode = v;
+    }
     else if (k == "ask_download_path")
       p.ask_download_path = ParseBool(v, p.ask_download_path);
     else if (k == "show_shortcuts") p.show_shortcuts = ParseBool(v, p.show_shortcuts);
@@ -509,6 +519,7 @@ inline void SaveProfile(const std::string& dir, const Profile& p) {
         << "\nvertical_collapsed=" << (p.vertical_collapsed ? "true" : "false")
         << "\nsidebar_on=" << (p.sidebar_on ? "true" : "false")
         << "\nsidebar_mode=" << p.sidebar_mode
+        << "\nappearance_mode=" << p.appearance_mode
         << "\nask_download_path=" << (p.ask_download_path ? "true" : "false")
         << "\nshow_shortcuts=" << (p.show_shortcuts ? "true" : "false")
         << "\nshortcuts_mode=" << p.shortcuts_mode

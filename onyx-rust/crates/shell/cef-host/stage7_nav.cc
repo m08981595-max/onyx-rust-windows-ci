@@ -241,7 +241,7 @@ void TabController::CreateTabBrowser(Tab& tab, const std::string& load_url) {
   // HARD-01: عرض قديم لم يُدمَّر بعد لا يُكتب فوقه فيتسرب.
   if (tab.view) DestroyTabBrowser(tab);
   CefBrowserSettings settings;
-  settings.background_color = color::kBg;
+  settings.background_color = AppearanceColor(AppearancePalette().bg);
   tab.view = CefBrowserView::CreateBrowserView(
       host_->client_, load_url, settings, host_->PrivateExtraInfo(), host_->request_context_, host_);
   size_t index = static_cast<size_t>(&tab - tabs_.data());
@@ -533,6 +533,28 @@ void SessionController::RunTestAction(const std::string& action,
     } else {
       Log("TEST_CLICK_FORM", "rejected-non-internal");
     }
+  } else if (action == "app-menu") {
+    // FIX-C اختبار فقط: قائمة التطبيق بنفس مسار زرها.
+    host_->menus().OnMenuButtonPressed(host_->chrome().menu_btn_,
+                                       CefPoint(0, 0), nullptr);
+  } else if (action == "menu-command") {
+    // FIX-C اختبار فقط: صف قائمة برقم أمره بنفس
+    // مسار نقره المؤجل (HandleDarkMenuRow).
+    host_->menus().HandleDarkMenuRow(
+        100000 + std::atoi(arg.c_str()),
+        host_->menus().menu_generation_);
+    Log("TEST_MENU_STATE",
+        std::string("open=") + (host_->menus().MenuOpen() ? "1" : "0"));
+  } else if (action == "sidebar-panel") {
+    // FIX-C اختبار فقط: لوحة جانبية بنفس مسار زرها.
+    host_->strip().ToggleSidebarPanel(arg);
+  } else if (action == "sidebar-on") {
+    host_->strip().SetSidebarMode("on", false);
+  } else if (action == "fullscreen") {
+    if (host_->window_)
+      host_->window_->SetFullscreen(!host_->window_->IsFullscreen());
+    Log("TEST_FULLSCREEN",
+        host_->window_ && host_->window_->IsFullscreen() ? "1" : "0");
   } else if (action == "suspend-inactive") {
     host_->lifecycle().SuspendInactive(true);
   } else if (action == "downloads-panel") {

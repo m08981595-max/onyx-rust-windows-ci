@@ -62,6 +62,7 @@
 #endif
 #include "sandbox_gate.h"
 #include "chrome_soft_geometry.h"  // TEAM21: طرفا الحبة وجناحا النشط
+#include "appearance.h"  // Fix D: محلل المظهر الموحد الواحد
 // ntp_background.h (TEAM19) يُضمَّن في stage7_icon.cc وstage7_pages.cc
 // فقط (بيانات static كبيرة لا تُنسخ في كل وحدة ترجمة).
 #include "stage23_core.h"
@@ -218,6 +219,7 @@ int onyx_location_bar_layout(int, int, int, int*);
 // TEAM17 UI-CHROME: عنقود تولبار متجاوب بمنطق
 // brave_layout::toolbar_cluster (بتات أزرار اختيارية).
 int onyx_toolbar_cluster(int);
+int onyx_sidebar_panel_width(int);  // FIX-C لوحة نسبية
 int onyx_group_chip_layout(int, int, int*);
 int onyx_favicon_cache_fresh(long long, long long);
 }
@@ -307,9 +309,21 @@ constexpr int kTabMaxWidth = design::kTabMaxWidth;
 constexpr int kTabMinWidth = design::kTabMinWidth;
 constexpr int kPinnedTabWidth = 40;
 constexpr int kVerticalTabsWidth = 220;
-constexpr int kSidebarWidth = 42;
+// FIX-C: نسب Brave حرفيًا (sidebar_button_view.h:
+// زر 28 + هامش 4×2 = عرض 36، أيقونة 20، تباعد رأسي
+// kMargin=4 فالخطوة 32) بدل 42/42×32/خطوة 40 التي
+// وصفها عبد الله ضخمة ومهدرة.
+constexpr int kSidebarWidth = 36;
 constexpr int kSidebarEdge = 1;
-constexpr int kSidebarButton = 32;
+constexpr int kSidebarButton = 28;
+constexpr int kSidebarGap = 4;
+// FIX-C: لوحة جانبية بعرض Chromium الافتراضي
+// kSidePanelDefaultContentWidth=360 (يستعمله
+// brave_multi_contents_view.cc:153 لعرض لوحة الويب؛
+// الثابت نفسه في Chromium upstream لا لقطة
+// brave-core) بدل فتح Leo/Talk/Wallet صفحة كاملة.
+constexpr int kSidebarPanelWidth = 360;
+constexpr int kSidebarPanelHeader = 40;
 // مقياس كروم عبد الله: كوده عند 1344 بارتفاع 190 وثلاثة
 // تبويبات ~298؛ بلا مقياس صار التبويب الوحيد ~800 والشريط
 // ربع نافذة 800 (لقطة جهاز عبد الله). 72% يحفظ الهوية
@@ -594,6 +608,7 @@ enum ButtonId {
   // TEAM17: إضافات/بروفايل (التلات زراير الجانبية مع
   // زر اللوحة)، درع داخل حبة العنوان، إضافة للجانبي.
   kBtnExtensions, kBtnProfile, kBtnShieldsIn, kBtnSidebarAdd,
+  kBtnSidebarPanelClose = 48,  // FIX-C: إغلاق اللوحة الجانبية
   kBtnSidebarGlass = 49,      // زجاج سكة خامل (فواصل/مسافة)
   kBtnSidebarBase = 50,       // + فهرس عنصر الشريط الجانبي
   kBtnSuggestionBase = 70,    // + فهرس اقتراح (حتى 8)
@@ -773,6 +788,9 @@ std::string InternalLoadUrl(const std::string& page,
 bool IsPlayerFileUrl(const std::string& url);
 void RemovePlayerFile(const std::string& dir);
 std::string ResolveInput(const std::string& raw);
+// FIX-A: رابط بحث بمحرك البروفايل المختار، أو فارغ
+// إن لم يُختر محرك بعد (لا بحث قبل الاختيار).
+std::string ChosenSearchUrl(const std::string& query);
 std::string HostPageHtml(const std::string& page);
 std::string InternalPageHtml(const std::string& page,
                                     const std::vector<std::string>& history,
@@ -787,6 +805,18 @@ std::string SessionPath();
 std::string UnescField(std::string v);
 std::string EscField(std::string v);
 void ApplyOnyxTheme(CefRefPtr<CefWindow> window);
+// Fix D: مظهر موحد من محلل واحد (appearance.h).
+// الوضع من البروفايل (appearance_mode، وهجرة theme
+// القديمة)، والفعلي داكن/فاتح بعد كشف نظام التشغيل.
+// كل الأسطح تأخذ من هنا: كروم HTML، صفحات داخلية،
+// منبثقات/قوائم CEF، شريط جانبي وإشارات، وCEF
+// color scheme للويب (لا فرض داكن إلا فعليًا داكن).
+onyx::appearance::Mode AppearanceMode();
+bool AppearanceDark();
+const onyx::appearance::Palette& AppearancePalette();
+cef_color_t AppearanceColor(onyx::appearance::Rgb c);
+std::string ThemedInternalHtml(const std::string& html);
+void ApplyAppearanceToContext(CefRefPtr<CefRequestContext> ctx);
 CefRefPtr<CefImage> MakeFaviconImage(const std::string& bytes);
 std::string FaviconDataUri(const std::string& bytes);
 cef_color_t GroupChipColor(int group_id, bool* black_text,

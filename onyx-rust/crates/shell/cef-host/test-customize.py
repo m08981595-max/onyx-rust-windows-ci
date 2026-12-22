@@ -259,7 +259,8 @@ def main():
         # --- قبل: لقطتا تخصيص/NTP وغياب الجديد موثق ---
         fixture(profile)
         app = Launch(display, profile,
-                     ["--tabs=1", "--url=onyx://customize"])
+                     ["--tabs=1", "--url=onyx://customize"],
+                     hold=900)
         app.wait_for(["WINDOW_SHOWN", "LOAD_END"], timeout=50)
         path = app.shot("01-customize-ar.png", settle=5.0)
         bands = link_bands(pixels(path))
@@ -313,7 +314,8 @@ def main():
             return True, b
 
         app = Launch(display, profile,
-                     ["--tabs=1", "--url=onyx://customize"])
+                     ["--tabs=1", "--url=onyx://customize"],
+                     hold=900)
         app.wait_for(["WINDOW_SHOWN", "LOAD_END"], timeout=50)
         path = app.shot("01-customize-ar.png", settle=5.0)
         bands = link_bands(pixels(path))
@@ -366,7 +368,7 @@ def main():
         path = app.shot("02-ntp-clock-nosearch-norewards.png", settle=5.0)
         im = pixels(path)
         search_white = count_color(
-            im, lambda c: min(c) > 240, (420, 150, 860, 320))
+            im, lambda c: min(c) > 240, (420, 215, 860, 320))  # تحت الساعة
         cardish = lambda c: c[0] < 40 and c[1] < 55 and c[2] < 65
         rewards_card = count_color(im, cardish, (60, 660, 520, 770))
         stats_card = count_color(im, cardish, (760, 660, 1240, 770))
@@ -407,7 +409,7 @@ def main():
         im = pixels(path)
         corner = im.getpixel((70, 130))
         search_white = count_color(
-            im, lambda c: min(c) > 240, (420, 150, 860, 320))
+            im, lambda c: min(c) > 240, (420, 215, 860, 320))  # تحت الساعة
         check("ntp plain background + search back",
               max(corner) < 70 and search_white > 8000,
               "corner=%s white=%d" % (corner, search_white))
@@ -620,8 +622,11 @@ def main():
                     "search_engine=duckduckgo\nshow_clock=true\n"
                     "show_shortcuts=true\nshortcuts_mode=favorites\n"
                     "sidebar_mode=off\nsidebar_on=false\n")
+        # مرحلة الانتقالات طويلة: hold أطول من الافتراضي
+        # حتى لا تنتهي النافذة وسط النقرات (إطار أسود)
         app = Launch(display, profile,
-                     ["--tabs=1", "--url=onyx://customize"])
+                     ["--tabs=1", "--url=onyx://customize"],
+                     hold=900)
         app.wait_for(["WINDOW_SHOWN", "LOAD_END"], timeout=50)
         app.shot("12-customize-repeat.png", settle=5.0)
         # الصفوف: 0 ساعة 1 تنسيق 2 صورة 3 تالية 4 اختصارات
@@ -657,20 +662,19 @@ def main():
                   ok and ("sidebar_mode=" + mode)
                   in profile_text(profile))
         # مفاتيح ثنائية ذهابًا وإيابًا
-        for row, key in [(6, "show_search_box"),
-                         (7, "show_shields_stats"),
-                         (8, "show_rewards"),
-                         (9, "hide_all_widgets"),
-                         (11, "bookmarks_bar"),
-                         (12, "bookmarks_bar_always")]:
-            ok1, _ = click_expect(app, row,
-                                  "SETTING_SET %s=false" % key
-                                  if key != "hide_all_widgets"
-                                  else "SETTING_SET %s=true" % key)
-            ok2, _ = click_expect(app, row,
-                                  "SETTING_SET %s=true" % key
-                                  if key != "hide_all_widgets"
-                                  else "SETTING_SET %s=false" % key)
+        # القيمة الأولى هي عكس الافتراضي الحقيقي لكل
+        # مفتاح (bookmarks افتراضيه false فأول نقرة true)
+        for row, key, first in [(6, "show_search_box", "false"),
+                                (7, "show_shields_stats", "false"),
+                                (8, "show_rewards", "false"),
+                                (9, "hide_all_widgets", "true"),
+                                (11, "bookmarks_bar", "true"),
+                                (12, "bookmarks_bar_always", "true")]:
+            second = "false" if first == "true" else "true"
+            ok1, _ = click_expect(
+                app, row, "SETTING_SET %s=%s" % (key, first))
+            ok2, _ = click_expect(
+                app, row, "SETTING_SET %s=%s" % (key, second))
             check("repeat toggle " + key, ok1 and ok2)
         # ما يعرضه NTP فارغة/لوحة مرتين
         for cfr, needle in [(1, "SETTING_SET ntp_shows=blankpage"),
@@ -712,7 +716,8 @@ def main():
         p = app.shot("tmp-grad.png", settle=2.2)
         RESULTS.pop()
         im = pixels(p)
-        pts = [(x, y) for y in range(110, 760)
+        # صف التدرجات أسفل صف الألوان الصلبة
+        pts = [(x, y) for y in range(700, 760)
                for x in range(180, 1100)
                if abs(im.getpixel((x, y))[0] - 0x39) < 16
                and abs(im.getpixel((x, y))[1] - 0x2D) < 16
@@ -727,15 +732,19 @@ def main():
         p = app.shot("tmp-imgsw.png", settle=2.2)
         RESULTS.pop()
         im = pixels(p)
-        pts = [(x, y) for y in range(110, 760)
-               for x in range(180, 1100)
-               if abs(im.getpixel((x, y))[0] - 0x7F) < 18
-               and abs(im.getpixel((x, y))[1] - 0xB3) < 18
-               and abs(im.getpixel((x, y))[2] - 0xB0) < 18]
-        ok = bool(pts)
+        # عينة الصورة أول عينة (أقصى اليمين RTL) في صف
+        # العينات الصلبة: صفّها أكثف صف مشبّع الألوان
+        def saturated(x, y):
+            c = im.getpixel((x, y))
+            return max(c) - min(c) > 40
+        row_y = max(range(500, 760),
+                    key=lambda y: sum(1 for x in range(1280)
+                                      if saturated(x, y)))
+        xs = [x for x in range(1280) if saturated(x, row_y)]
+        pts = xs
+        ok = bool(xs)
         if ok:
-            mouse.click(min(q[0] for q in pts) + 6,
-                        sum(q[1] for q in pts) // len(pts))
+            mouse.click(max(xs) - 13, row_y)
             time.sleep(1.5)
             ok = "background_color=\n" in profile_text(profile) or \
                 "background_color=" in profile_text(profile) and \

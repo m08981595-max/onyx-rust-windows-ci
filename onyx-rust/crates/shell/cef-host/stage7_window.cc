@@ -557,17 +557,17 @@ void TabStripController::RebuildBookmarksBar() {
     auto apps = host_->chrome().MakeIconButton(
         icon::kApps, kBtnApps,
         host_->chrome().Rtl() ? "التطبيقات" : "Apps",
-        color::kSidebarIcon, 32, 32, 18);
+        AppearanceColor(AppearancePalette().sidebar_icon), 32, 32, 18);
     const cef_color_t hover = CefColorSetARGB(255, 0xf1, 0xf3, 0xf4);
     auto img = icon::MakeRect(icon::kApps, 32, 32, 18,
-                              color::kSidebarIcon,
-                              color::kBookmarksBg);
+                              AppearanceColor(AppearancePalette().sidebar_icon),
+                              AppearanceColor(AppearancePalette().bookmarks_bg));
     auto img_hover = icon::MakeRect(icon::kApps, 32, 32, 18,
-                                    color::kSidebarIcon, hover);
+                                    AppearanceColor(AppearancePalette().sidebar_icon), hover);
     apps->SetImage(CEF_BUTTON_STATE_NORMAL, img);
     apps->SetImage(CEF_BUTTON_STATE_HOVERED, img_hover);
     apps->SetImage(CEF_BUTTON_STATE_PRESSED, img_hover);
-    apps->SetBackgroundColor(color::kBookmarksBg);
+    apps->SetBackgroundColor(AppearanceColor(AppearancePalette().bookmarks_bg));
     views.push_back(apps);
   }
   for (size_t i = 0; i < g_profile.shortcuts.size() && i < 12; ++i) {
@@ -582,19 +582,19 @@ void TabStripController::RebuildBookmarksBar() {
     auto b = host_->chrome().MakeIconButton(icon::kGlobe,
                             kBtnBookmarkBase + static_cast<int>(i),
                             g_profile.shortcuts[i].first,
-                            color::kBookmarksText, w, 32, 16);
+                            AppearanceColor(AppearancePalette().bookmarks_text), w, 32, 16);
     const cef_color_t hover = CefColorSetARGB(255, 0xf1, 0xf3, 0xf4);
     auto img = icon::MakeTextImage(
-        g_profile.shortcuts[i].first, w, 32, color::kBookmarksText,
-        color::kBookmarksBg, host_->chrome().Rtl(), 13, icon::kGlobe,
-        color::kSidebarIcon);
+        g_profile.shortcuts[i].first, w, 32, AppearanceColor(AppearancePalette().bookmarks_text),
+        AppearanceColor(AppearancePalette().bookmarks_bg), host_->chrome().Rtl(), 13, icon::kGlobe,
+        AppearanceColor(AppearancePalette().sidebar_icon));
     auto img_hover = icon::MakeTextImage(
-        g_profile.shortcuts[i].first, w, 32, color::kBookmarksText, hover,
-        host_->chrome().Rtl(), 13, icon::kGlobe, color::kSidebarIcon);
+        g_profile.shortcuts[i].first, w, 32, AppearanceColor(AppearancePalette().bookmarks_text), hover,
+        host_->chrome().Rtl(), 13, icon::kGlobe, AppearanceColor(AppearancePalette().sidebar_icon));
     b->SetImage(CEF_BUTTON_STATE_NORMAL, img);
     b->SetImage(CEF_BUTTON_STATE_HOVERED, img_hover);
     b->SetImage(CEF_BUTTON_STATE_PRESSED, img_hover);
-    b->SetBackgroundColor(color::kBookmarksBg);
+    b->SetBackgroundColor(AppearanceColor(AppearancePalette().bookmarks_bg));
     b->SetHorizontalAlignment(host_->chrome().Rtl() ? CEF_HORIZONTAL_ALIGNMENT_RIGHT
                                     : CEF_HORIZONTAL_ALIGNMENT_LEFT);
     views.push_back(b);
@@ -602,8 +602,8 @@ void TabStripController::RebuildBookmarksBar() {
   // TEAM11: فاصل مرن في نهاية الاتجاه فيبدأ الشريط من
   // بداية الاتجاه (يمينًا في RTL) لا ملتصقًا باليسار.
   auto spacer = CefPanel::CreatePanel(
-      new SizedPanelDelegate(0, 1, color::kBookmarksBg));
-  spacer->SetBackgroundColor(color::kBookmarksBg);
+      new SizedPanelDelegate(0, 1, AppearanceColor(AppearancePalette().bookmarks_bg)));
+  spacer->SetBackgroundColor(AppearanceColor(AppearancePalette().bookmarks_bg));
   views.push_back(spacer);
   if (host_->chrome().Rtl()) std::reverse(views.begin(), views.end());
   for (auto& v : views) bookmarks_bar_->AddChildView(v);
@@ -640,16 +640,20 @@ void TabStripController::RelayoutDirection() {
   }
   if (content_row_ && sidebar_wrap_ && host_->content_) {
     content_row_->RemoveAllChildViews();
+    // FIX-C: اللوحة ملاصقة للسكة من جهة المحتوى.
     if (rtl) {
       content_row_->AddChildView(sidebar_wrap_);
+      if (sidebar_panel_) content_row_->AddChildView(sidebar_panel_);
       content_row_->AddChildView(host_->content_);
     } else {
       content_row_->AddChildView(host_->content_);
+      if (sidebar_panel_) content_row_->AddChildView(sidebar_panel_);
       content_row_->AddChildView(sidebar_wrap_);
     }
     if (auto layout_ptr = content_row_->GetLayout()) {
       if (auto box = layout_ptr->AsBoxLayout()) {
         box->SetFlexForView(sidebar_wrap_, 0);
+        if (sidebar_panel_) box->SetFlexForView(sidebar_panel_, 0);
         box->SetFlexForView(host_->content_, 1);
       }
     }
@@ -704,30 +708,30 @@ void TabStripController::RebuildSidebar() {
   const cef_color_t hover = CefColorSetARGB(255, 0xf1, 0xf3, 0xf4);
   auto gap = [&](int h) {
     auto panel = CefPanel::CreatePanel(
-        new SizedPanelDelegate(layout::kSidebarWidth, h, color::kSidebarBg));
-    panel->SetBackgroundColor(color::kSidebarBg);
+        new SizedPanelDelegate(layout::kSidebarWidth, h, AppearanceColor(AppearancePalette().sidebar_bg)));
+    panel->SetBackgroundColor(AppearanceColor(AppearancePalette().sidebar_bg));
     sidebar_rail_->AddChildView(panel);
     return panel;
   };
   auto add_item = [&](const Item& item) {
     auto btn = host_->chrome().MakeChromeIconButton(
         item.ic, item.id, host_->chrome().Rtl() ? item.ar : item.en,
-        color::kSidebarIcon, layout::kSidebarWidth,
-        layout::kSidebarButton, layout::kSidebarIcon, color::kSidebarBg,
+        AppearanceColor(AppearancePalette().sidebar_icon), layout::kSidebarButton,
+        layout::kSidebarButton, layout::kSidebarIcon, AppearanceColor(AppearancePalette().sidebar_bg),
         hover);
     sidebar_rail_->AddChildView(btn);
   };
-  gap(8);
+  gap(layout::kSidebarGap);
   for (const auto& item : kItems) {
     add_item(item);
-    gap(8);
+    gap(layout::kSidebarGap);
   }
   auto spacer = gap(1);
   if (auto layout_ptr = sidebar_rail_->GetLayout()) {
     if (auto box = layout_ptr->AsBoxLayout()) box->SetFlexForView(spacer, 1);
   }
   add_item({icon::kGear, kBtnSidebarBase + 6, "الإعدادات", "Settings"});
-  gap(8);
+  gap(layout::kSidebarGap);
   static bool logged = false;
   if (!logged) {
     logged = true;
@@ -738,6 +742,146 @@ void TabStripController::RebuildSidebar() {
             " bottom=settings menu=hamburger");
   }
 }
+
+// FIX-C: لوحة جانبية كما Brave: Leo/Talk/Wallet تفتح
+// لوحة بجوار السكة بعرض نسبي (onyx_sidebar_panel_
+// width: ~27% محبوس 300..480، ≈360 عند 1344) لا
+// صفحة كاملة ضخمة تهدر النافذة. العنوان + إغلاق في
+// رأس 40 كما لوحة Brave، والمحتوى نفس صفحة onyx://
+// الداخلية بمحتواها الحقيقي (أفعالها تمر
+// HandleInternalUrl بمعرف متصفح اللوحة).
+void TabStripController::BuildSidebarPanel() {
+  if (sidebar_panel_) return;
+  const cef_color_t bg = AppearanceColor(AppearancePalette().sidebar_bg);
+  int width = onyx_sidebar_panel_width(g_opt.width);
+  sidebar_panel_delegate_ = new SizedPanelDelegate(width, 0, bg);
+  sidebar_panel_ = CefPanel::CreatePanel(sidebar_panel_delegate_);
+  sidebar_panel_->SetBackgroundColor(bg);
+  CefBoxLayoutSettings vs;
+  vs.horizontal = false;
+  vs.inside_border_horizontal_spacing = 0;
+  vs.inside_border_vertical_spacing = 0;
+  vs.between_child_spacing = 0;
+  // العرض المضمون من تخطيط اللوحة نفسه (درس TEAM17:
+  // مفوّض الحجم وحده لا يُحترم مع BoxLayout).
+  vs.minimum_cross_axis_size = width;
+  vs.cross_axis_alignment = CEF_AXIS_ALIGNMENT_STRETCH;
+  sidebar_panel_->SetToBoxLayout(vs);
+  auto header = CefPanel::CreatePanel(
+      new SizedPanelDelegate(width, layout::kSidebarPanelHeader, bg));
+  header->SetBackgroundColor(bg);
+  CefBoxLayoutSettings hs;
+  hs.horizontal = true;
+  hs.inside_border_horizontal_spacing = 8;
+  hs.inside_border_vertical_spacing = 4;
+  hs.between_child_spacing = 4;
+  hs.cross_axis_alignment = CEF_AXIS_ALIGNMENT_CENTER;
+  auto header_layout = header->SetToBoxLayout(hs);
+  sidebar_panel_title_ = CefLabelButton::CreateLabelButton(host_, "");
+  sidebar_panel_title_->SetID(kBtnSidebarPanelClose);
+  sidebar_panel_title_->SetInkDropEnabled(false);
+  sidebar_panel_title_->SetBackgroundColor(bg);
+  sidebar_panel_title_->SetEnabledTextColors(color::kPopupText);
+  sidebar_panel_title_->SetFontList("sans-serif, 15px");
+  sidebar_panel_title_->SetMinimumSize(
+      CefSize(40, layout::kSidebarPanelHeader - 8));
+  sidebar_panel_title_->SetHorizontalAlignment(
+      host_->chrome().Rtl() ? CEF_HORIZONTAL_ALIGNMENT_RIGHT
+                            : CEF_HORIZONTAL_ALIGNMENT_LEFT);
+  auto close_btn = host_->chrome().MakeChromeIconButton(
+      icon::kClose, kBtnSidebarPanelClose,
+      host_->chrome().Rtl() ? "إغلاق اللوحة" : "Close panel",
+      AppearanceColor(AppearancePalette().sidebar_icon), 28, 28, 16, bg,
+      CefColorSetARGB(255, 0xf1, 0xf3, 0xf4));
+  if (host_->chrome().Rtl()) {
+    header->AddChildView(close_btn);
+    header->AddChildView(sidebar_panel_title_);
+  } else {
+    header->AddChildView(sidebar_panel_title_);
+    header->AddChildView(close_btn);
+  }
+  if (header_layout) header_layout->SetFlexForView(sidebar_panel_title_, 1);
+  sidebar_panel_->AddChildView(header);
+  sidebar_panel_->SetVisible(false);
+}
+void TabStripController::LayoutSidebarPanel() {
+  if (!sidebar_panel_ || !sidebar_panel_->IsVisible() || !host_->window_)
+    return;
+  int window_width = host_->window_->GetBounds().width;
+  int width = onyx_sidebar_panel_width(window_width);
+  if (sidebar_panel_->GetBounds().width == width) return;
+  // FIX-C متجاوب: تكبير/ملء شاشة يعيد نسبة اللوحة
+  // فورًا (استطلاع 75ms القائم) لا عرض نافذة صغيرة.
+  if (sidebar_panel_delegate_) sidebar_panel_delegate_->SetWidth(width);
+  CefBoxLayoutSettings vs;
+  vs.horizontal = false;
+  vs.minimum_cross_axis_size = width;
+  vs.cross_axis_alignment = CEF_AXIS_ALIGNMENT_STRETCH;
+  auto box = sidebar_panel_->SetToBoxLayout(vs);
+  if (box && sidebar_panel_view_) box->SetFlexForView(sidebar_panel_view_, 1);
+  host_->window_->Layout();
+  auto after = sidebar_panel_->GetBounds();
+  Log("SIDEBAR_PANEL",
+      "page=" + sidebar_panel_page_ +
+          " window=" + std::to_string(window_width) +
+          " width=" + std::to_string(after.width) +
+          " x=" + std::to_string(after.x));
+}
+bool TabStripController::SidebarPanelBrowser(int browser_id) const {
+  return browser_id != 0 && browser_id == sidebar_panel_browser_id_;
+}
+void TabStripController::ShowSidebarPanel(const std::string& page) {
+  BuildSidebarPanel();
+  if (!sidebar_panel_) return;
+  bool same = sidebar_panel_page_ == page && sidebar_panel_view_;
+  sidebar_panel_page_ = page;
+  std::string url = "onyx://" + page;
+  if (sidebar_panel_title_)
+    sidebar_panel_title_->SetText(InternalTabTitle(page));
+  if (!sidebar_panel_view_) {
+    CefBrowserSettings settings;
+    settings.background_color =
+        AppearanceColor(AppearancePalette().sidebar_bg);
+    sidebar_panel_view_ = CefBrowserView::CreateBrowserView(
+        host_->client_, host_->tabs().LoadUrlFor(url), settings,
+        host_->PrivateExtraInfo(), host_->request_context_, host_);
+    sidebar_panel_->AddChildView(sidebar_panel_view_);
+    if (auto layout_ptr = sidebar_panel_->GetLayout())
+      if (auto box = layout_ptr->AsBoxLayout())
+        box->SetFlexForView(sidebar_panel_view_, 1);
+    if (sidebar_panel_view_->GetBrowser())
+      sidebar_panel_browser_id_ =
+          sidebar_panel_view_->GetBrowser()->GetIdentifier();
+  } else if (!same) {
+    if (auto browser = sidebar_panel_view_->GetBrowser())
+      browser->GetMainFrame()->LoadURL(host_->tabs().LoadUrlFor(url));
+  }
+  sidebar_panel_->SetVisible(true);
+  LayoutSidebarPanel();
+  if (host_->window_) host_->window_->Layout();
+  auto bounds = sidebar_panel_->GetBounds();
+  int window_width =
+      host_->window_ ? host_->window_->GetBounds().width : g_opt.width;
+  Log("SIDEBAR_PANEL",
+      "page=" + page + " open=1 window=" + std::to_string(window_width) +
+          " width=" + std::to_string(bounds.width) +
+          " x=" + std::to_string(bounds.x) +
+          " rail=" + std::to_string(layout::kSidebarWidth));
+}
+void TabStripController::HideSidebarPanel() {
+  if (!sidebar_panel_ || !sidebar_panel_->IsVisible()) return;
+  sidebar_panel_->SetVisible(false);
+  if (host_->window_) host_->window_->Layout();
+  Log("SIDEBAR_PANEL", "page=" + sidebar_panel_page_ + " open=0");
+}
+void TabStripController::ToggleSidebarPanel(const std::string& page) {
+  if (sidebar_panel_ && sidebar_panel_->IsVisible() &&
+      sidebar_panel_page_ == page)
+    HideSidebarPanel();
+  else
+    ShowSidebarPanel(page);
+}
+
 void TabStripController::SetVerticalTabs(bool on, bool persist) {
   vertical_tabs_ = on;
   if (vtab_panel_) vtab_panel_->SetVisible(vertical_tabs_);
@@ -964,22 +1108,38 @@ void PageController::ApplySetting(const std::string& key,
     host_->chrome().RefreshChrome();
     return;
   }
-  else if (key == "theme") {
-    if (val == "onyx" || val == "classic") {
-      std::string line = "theme=" + val;
-      bool replaced = false;
-      for (auto& u : g_profile.unknown_lines)
-        if (u.rfind("theme=", 0) == 0) { u = line; replaced = true; }
-      if (!replaced) g_profile.unknown_lines.push_back(line);
+  else if (key == "appearance_mode" || key == "theme") {
+    // Fix D: وضع موحد system/light/dark؛ theme القديم
+    // (onyx/classic) يهاجر إليه فلا يبقى مساران.
+    std::string mode = val;
+    if (key == "theme" && val == "onyx") mode = "dark";
+    else if (key == "theme" && val == "classic") mode = "light";
+    if (mode == "system" || mode == "light" || mode == "dark") {
+      g_profile.appearance_mode = mode;
+      g_profile.unknown_lines.erase(
+          std::remove_if(g_profile.unknown_lines.begin(),
+                         g_profile.unknown_lines.end(),
+                         [](const std::string& u) {
+                           return u.rfind("theme=", 0) == 0;
+                         }),
+          g_profile.unknown_lines.end());
       if (!host_->private_window_) SaveProfileNow();
-      Log("THEME_SET", val);
+      // تطبيق حي: CEF scheme للويب، ثيم النافذة/
+      // المنبثقات، كروم HTML، وإعادة تحميل الداخلية.
+      ApplyAppearanceToContext(host_->RequestContext());
+      if (host_->window_) {
+        host_->window_->SetBackgroundColor(
+            AppearanceColor(AppearancePalette().bg));
+        ApplyOnyxTheme(host_->window_);
+        host_->window_->ThemeChanged();
+      }
       host_->chrome().RefreshChrome();
       for (auto& t : host_->tabs().tabs_)
         if (t.url.rfind("onyx://", 0) == 0 && t.view &&
             t.view->GetBrowser())
           t.view->GetBrowser()->GetMainFrame()->LoadURL(
               host_->tabs().LoadUrlFor(t.url));
-      Log("SETTING_SET", key + "=" + val);
+      Log("SETTING_SET", "appearance_mode=" + mode);
       return;
     }
     Log("SETTING_REJECTED", key + "=" + val);

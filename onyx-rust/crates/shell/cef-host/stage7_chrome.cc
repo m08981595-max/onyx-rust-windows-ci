@@ -78,6 +78,7 @@ void TabController::StartTabDragPoll() {
 void TabController::PollTabDrag() {
   drag_polling_ = false;
   if (host_->closing_ || !host_->window_) return;  // H1: لا إعادة جدولة بعد الإغلاق
+  host_->strip().LayoutSidebarPanel();  // FIX-C نسبة عند تكبير/ملء
   int px = 0, py = 0;
   unsigned int mask = 0;
   if (Pointer().Query(&px, &py, &mask)) {
@@ -262,7 +263,7 @@ void TabStripController::RebuildTabStrip() {
     if (host_->window_) host_->window_->Layout();
     // CEF يعيد ضبط خلفية العرض عند تغير الثيم؛ أعد تطبيقها بعد
     // الإضافة للشجرة حتى تُرسم الحبة فعلًا.
-    vtab_panel_->SetBackgroundColor(color::kStrip);
+    vtab_panel_->SetBackgroundColor(AppearanceColor(AppearancePalette().strip));
     for (auto& pb : pill_bgs_) pb.first->SetBackgroundColor(pb.second);
     return;
   }
@@ -386,7 +387,7 @@ void TabStripController::RebuildTabStrip() {
     if (auto box = layout_ptr->AsBoxLayout()) box->SetFlexForView(spacer, 1);
   }
   if (host_->window_) host_->window_->Layout();
-  tab_strip_->SetBackgroundColor(color::kStrip);
+  tab_strip_->SetBackgroundColor(AppearanceColor(AppearancePalette().strip));
   for (auto& pb : pill_bgs_) pb.first->SetBackgroundColor(pb.second);
 }
 
@@ -485,20 +486,20 @@ void ChromeController::BuildChromeUi(CefRefPtr<CefPanel> main_column) {
         SetChromeDragRegions(r);
       };
   CefBrowserSettings settings;
-  settings.background_color = CefColorSetARGB(255, 11, 11, 13);
+  settings.background_color = AppearanceColor(AppearancePalette().strip);
   chrome_view_ = CefBrowserView::CreateBrowserView(
       chrome_client_, DataUrl(onyx::chrome_ui::kHtml), settings,
       host_->BrowserExtraInfo("chrome"), host_->request_context_,
       new ChromeUiDelegate());
   // الحجم 137 (190×0.72) من مفوّض العرض.
-  chrome_view_->SetBackgroundColor(CefColorSetARGB(255, 11, 11, 13));
+  chrome_view_->SetBackgroundColor(AppearanceColor(AppearancePalette().strip));
   // ارتفاع 137 مضمون بلوحة حاوية (مفوّض حجم العرض
   // وحده أعطى ارتفاع صفر حيًا فملأ المحتوى النافذة).
   chrome_delegate_ = new SizedPanelDelegate(
-      0, layout::kChromeUiHeight, CefColorSetARGB(255, 11, 11, 13));
+      0, layout::kChromeUiHeight, AppearanceColor(AppearancePalette().strip));
   auto chrome_panel = CefPanel::CreatePanel(chrome_delegate_);
   chrome_panel_ = chrome_panel;
-  chrome_panel->SetBackgroundColor(CefColorSetARGB(255, 11, 11, 13));
+  chrome_panel->SetBackgroundColor(AppearanceColor(AppearancePalette().strip));
   // تخطيط أفقي بحد أدنى للمحور العرضي 137 كما شريط
   // التبويبات تمامًا: FillLayout حسب المفضل من عرض
   // المتصفح (صفر) فانهار الارتفاع حيًا.
@@ -638,6 +639,7 @@ void DownloadsController::ShowDownloadsPanel() {
       "setInterval(function(){if(Date.now()>until)send({a:'dl-close'});},500);"
       "document.getElementById('x').onclick=function(){send({a:'dl-close'});};"
       "</script></body></html>";
+  html = ThemedInternalHtml(html);  // Fix D: لا داكن/ذهبي منفصل
   CefRect wb = host_->window_ ? host_->window_->GetBounds() : CefRect(0, 0, g_opt.width, g_opt.height);
   int pw = 310, ph = 270;
   int px = en ? wb.x + wb.width - 510 : wb.x + 274;
@@ -750,7 +752,22 @@ void ChromeController::ChromeLoaded() {
   '.browser .tabs{flex:none;width:max-content;max-width:calc(100% - 230px)}.browser .tab{width:240px}'+
   '.browser .tabs-menu{width:28px;height:28px;background:transparent!important;border:0!important;color:#5f6368;align-self:center}'+
   '.tab.active .close{opacity:1}'+
-  '@media(min-width:1400px){.omni-wrap{margin-inline-end:106px}}';
+  '@media(min-width:1400px){.omni-wrap{margin-inline-end:106px}}'+
+  // Fix D: كروم داكن من لوحة المظهر الموحدة حين
+  // الوضع الفعلي داكن فقط؛ الفاتح حرفيًا كما كان.
+  // آخر قواعد في الورقة فتغلب !important الفاتحة.
+  '.browser.dark{background:#202124!important;color:#e8eaed!important}'+
+  '.browser.dark .tabbar{background:#202124!important}'+
+  '.browser.dark .toolbar{background:#35363a!important;box-shadow:inset 0 -1px 0 #3c4043!important}'+
+  '.browser.dark .tab{color:#9aa0a6!important;background:transparent!important}'+
+  '.browser.dark .tab.active{background:#35363a!important;color:#e8eaed!important}'+
+  '.browser.dark .tab .ico,.browser.dark .tabs-menu{color:#9aa0a6!important}'+
+  '.browser.dark .omnibox{background:#202124!important}'+
+  '.browser.dark .omnibox .url{color:#e8eaed!important}'+
+  '.browser.dark .omnibox .url::placeholder{color:#9aa0a6!important}'+
+  '.browser.dark .tb,.browser.dark .wc button,.browser.dark .tabbar .plus{color:#9aa0a6!important}'+
+  '.browser.dark .tb:hover,.browser.dark .wc button:hover,.browser.dark .tabbar .plus:hover,.browser.dark .tabs-menu:hover{background:#3c4043!important}'+
+  '.browser.dark .wc button[aria-label="إغلاق"]:hover{background:#c42b1c!important;color:#fff!important}';
  document.head.appendChild(st);
  var urlEl=document.querySelector('.omnibox .url');
  var input=document.createElement('input');
@@ -925,7 +942,7 @@ void ChromeController::ChromeLoaded() {
    document.documentElement.dir=ltr?'ltr':'rtl';
    var br=document.querySelector('.browser');
    br.classList.toggle('ltr',ltr);
-   br.classList.toggle('classic',s.theme==='classic');
+   br.classList.toggle('dark',s.appearance==='dark');
    document.documentElement.style.zoom=1;
    if(!editing)input.value=s.url;
    // WAVE12-CHROME: NTP عنوان فارغ + placeholder كما Brave،
@@ -940,13 +957,13 @@ void ChromeController::ChromeLoaded() {
      : svg('<circle cx="11" cy="11" r="6.5"/>'+
            '<path d="M16 16l4.5 4.5"/>');
    var titles=ltr
-     ? {'القائمة':'Main menu','سريع':'Leo AI','المحفظة':'Wallet',
+     ? {'القائمة':'Main menu','سريع':'ONYX Assistant','المحفظة':'Wallet',
         'الحماية':'Shields','إضافة للمفضلة':'Bookmark this tab',
         'الأمان':'Site information','إعادة تحميل':'Reload',
         'رجوع':'Back','تقدم':'Forward','تبويب جديد':'New tab',
         'كل التبويبات':'Search tabs','تصغير':'Minimize',
         'تكبير':'Maximize','إغلاق':'Close','المكافآت':'Rewards'}
-     : {'القائمة':'القائمة الرئيسية','سريع':'Leo AI',
+     : {'القائمة':'القائمة الرئيسية','سريع':'ONYX Assistant',
         'المحفظة':'المحفظة','الحماية':'الحماية',
         'إضافة للمفضلة':'إضافة إشارة مرجعية',
         'الأمان':'معلومات الموقع','إعادة تحميل':'إعادة تحميل',
@@ -1030,7 +1047,7 @@ void ChromeController::ChromeLoaded() {
    if(s.upd&&!window.__onyxUpdDismissed){
      if(!ub){ub=document.createElement('div');
        ub.id='onyx-update-banner';
-       ub.style.cssText='position:fixed;bottom:6px;inset-inline-start:10px;z-index:99;background:#fff;color:#202124;border:1px solid #dadce0;border-radius:12px;padding:8px 14px;font-size:14px;display:flex;gap:12px;align-items:center;box-shadow:0 4px 18px rgba(0,0,0,.25)';
+       ub.style.cssText='position:fixed;bottom:6px;inset-inline-start:10px;z-index:99;border-radius:12px;padding:8px 14px;font-size:14px;display:flex;gap:12px;align-items:center;box-shadow:0 4px 18px rgba(0,0,0,.25);'+(s.appearance==='dark'?'background:#292a2d;color:#e8eaed;border:1px solid #3c4043':'background:#fff;color:#202124;border:1px solid #dadce0');
        document.body.appendChild(ub);}
      ub.innerHTML='';
      var tx=document.createElement('span');
@@ -1288,12 +1305,10 @@ void ChromeController::PushChromeState() {
                    }() +
                    "\",\"scale\":" +
                    std::to_string(chrome_scale_milli_) +
-                   ",\"theme\":\"" +
-                   [&] {
-                     for (auto& u : g_profile.unknown_lines)
-                       if (u.rfind("theme=", 0) == 0) return u.substr(6);
-                     return std::string("onyx");
-                   }() +
+                   // Fix D: الكروم يأخذ الفعلي من المحلل
+                   // الواحد لا theme القديم وحده.
+                   ",\"appearance\":\"" +
+                   std::string(AppearanceDark() ? "dark" : "light") +
                    "\",\"lang\":\"" + g_profile.lang +
                    "\",\"placeholder\":\"" +
                    ChromeJsonEscape(placeholder) +
@@ -1393,11 +1408,11 @@ void ChromeController::RefreshChrome() {
               " strip_bg=" + hex(host_->strip().tab_strip_->GetBackgroundColor()));
     }
   }
-  if (toolbar_) toolbar_->SetBackgroundColor(color::kToolbar);
-  if (host_->strip().bookmarks_bar_) host_->strip().bookmarks_bar_->SetBackgroundColor(color::kBookmarksBg);
-  if (host_->strip().tab_strip_) host_->strip().tab_strip_->SetBackgroundColor(color::kStrip);
-  if (host_->strip().sidebar_rail_) host_->strip().sidebar_rail_->SetBackgroundColor(color::kSidebarBg);
-  if (host_->strip().vtab_panel_) host_->strip().vtab_panel_->SetBackgroundColor(color::kStrip);
+  if (toolbar_) toolbar_->SetBackgroundColor(AppearanceColor(AppearancePalette().toolbar));
+  if (host_->strip().bookmarks_bar_) host_->strip().bookmarks_bar_->SetBackgroundColor(AppearanceColor(AppearancePalette().bookmarks_bg));
+  if (host_->strip().tab_strip_) host_->strip().tab_strip_->SetBackgroundColor(AppearanceColor(AppearancePalette().strip));
+  if (host_->strip().sidebar_rail_) host_->strip().sidebar_rail_->SetBackgroundColor(AppearanceColor(AppearancePalette().sidebar_bg));
+  if (host_->strip().vtab_panel_) host_->strip().vtab_panel_->SetBackgroundColor(AppearanceColor(AppearancePalette().strip));
   for (auto& pb : host_->strip().pill_bgs_) pb.first->SetBackgroundColor(pb.second);
   Tab* tab = host_->tabs().ActiveTab();
   if (!tab || !omnibox_) return;
@@ -1529,9 +1544,9 @@ void ChromeController::RefreshChrome() {
               for (auto& pb : self->strip().pill_bgs_)
                 pb.first->SetBackgroundColor(pb.second);
               if (self->strip().tab_strip_)
-                self->strip().tab_strip_->SetBackgroundColor(color::kStrip);
+                self->strip().tab_strip_->SetBackgroundColor(AppearanceColor(AppearancePalette().strip));
               if (self->strip().vtab_panel_)
-                self->strip().vtab_panel_->SetBackgroundColor(color::kStrip);
+                self->strip().vtab_panel_->SetBackgroundColor(AppearanceColor(AppearancePalette().strip));
             },
             CefRefPtr<ShellWindow>(host_)),
         400);
@@ -1626,6 +1641,10 @@ void ChromeController::OnButtonPressed(CefRefPtr<CefButton> button) {
     return;
   } else if (id >= kBtnSuggestionBase && id < kBtnSuggestionBase + 8) {
     ChooseSuggestion(static_cast<size_t>(id - kBtnSuggestionBase));
+  } else if (id == kBtnSidebarBase + 7) {
+    // FIX-C: Talk من السكة يفتح اللوحة الجانبية لا
+    // صفحة كاملة (كـLeo/Wallet أدناه).
+    host_->strip().ToggleSidebarPanel("talk");
   } else if (id >= kBtnSidebarBase && id < kBtnSidebarBase + 8) {
     // WAVE12-CHROME: فهارس السكة بترتيب Brave؛ Talk
     // فهرس 7 جديد، والباقي بفهارسه القديمة نفسها.
@@ -1657,13 +1676,14 @@ void ChromeController::OnButtonPressed(CefRefPtr<CefButton> button) {
       case kBtnProfile: NavigateActive("onyx://settings"); break;
       case kBtnSidebarAdd: NavigateActive("onyx://bookmarks"); break;
       case kBtnStar: host_->history().AddBookmarkForActive(); break;
-      case kBtnWallet: NavigateActive("onyx://wallet"); break;
-      case kBtnLeo: NavigateActive("onyx://leo"); break;
+      case kBtnWallet: host_->strip().ToggleSidebarPanel("wallet"); break;
+      case kBtnLeo: host_->strip().ToggleSidebarPanel("leo"); break;
       case kBtnVerticalToggle: host_->strip().ToggleVerticalTabs(); break;
       // kBtnVerticalCollapse/kBtnNewTab مؤجلان أعلاه
       // (HandleDeferredChromeButton) لا هنا.
       case kBtnSiteInfo: host_->menus().ShowSiteInfo(); break;
       case kBtnSidebarToggle: host_->strip().ToggleSidebar(); break;
+      case kBtnSidebarPanelClose: host_->strip().HideSidebarPanel(); break;
       case kBtnMin: if (host_->window_) host_->window_->Minimize(); break;
       case kBtnMax:
         if (host_->window_) {
@@ -1741,8 +1761,46 @@ void MenuController::HandleDarkMenuRow(int id, int generation) {
       host_->chrome().RefreshChrome();
       return;
     }
-    HideDarkMenu();
+    // FIX-C: صفّا التحكم المدمجان كما Brave لا
+    // يغلقان القائمة: التكبير +/−/% يأخذ النقرة
+    // وينتظر حتى ينتهي المستخدم (كان يغلق فيضطر
+    // لإعادة فتح القائمة لكل خطوة)، وثلاثي الشريط
+    // الجانبي كذلك. التحديث في المكان: نسبة % ولون
+    // المحدد، بلا إعادة رسم تفقد موضع التمرير.
+    // ملء الشاشة وبقية الأوامر تغلق كما كانت.
+    const bool keep_open =
+        command == kMenuZoomIn || command == kMenuZoomOut ||
+        command == kMenuZoomReset || command == kMenuSidebarOn ||
+        command == kMenuSidebarAutohide || command == kMenuSidebarOff;
+    if (!keep_open) HideDarkMenu();
     ExecuteCommand(nullptr, command, static_cast<cef_event_flags_t>(0));
+    if (keep_open) {
+      Tab* tab = host_->tabs().ActiveTab();
+      double zoom = tab ? tab->zoom : 0.0;
+      int pct = static_cast<int>(std::lround(100.0 * std::pow(1.2, zoom)));
+      if (menu_zoom_pct_btn_)
+        menu_zoom_pct_btn_->SetText(std::to_string(pct) + "%");
+      std::string mode = host_->strip().SidebarMode();
+      const char* modes[] = {"on", "autohide", "off"};
+      for (size_t k = 0; k < menu_sidebar_btns_.size() && k < 3; ++k) {
+        bool selected = mode == modes[k];
+        auto& btn = menu_sidebar_btns_[k];
+        if (!btn) continue;
+        btn->SetBackgroundColor(selected
+            ? CefColorSetARGB(255, 232, 240, 254)
+            : CefColorSetARGB(255, 255, 255, 255));
+        btn->SetEnabledTextColors(selected
+            ? CefColorSetARGB(255, 26, 115, 232)
+            : CefColorSetARGB(255, 32, 33, 36));
+        btn->SetTextColor(CEF_BUTTON_STATE_NORMAL, selected
+            ? CefColorSetARGB(255, 26, 115, 232)
+            : CefColorSetARGB(255, 32, 33, 36));
+      }
+      Log("DARK_MENU_KEEP_OPEN",
+          "command=" + std::to_string(command) +
+              " zoom_pct=" + std::to_string(pct) +
+              " sidebar=" + mode + " open=1");
+    }
     host_->chrome().RefreshChrome();
     return;
   }

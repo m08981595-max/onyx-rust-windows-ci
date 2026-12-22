@@ -523,6 +523,16 @@ CefRefPtr<CefView> MakeGroupChip(size_t index, int width,
 void RebuildTabStrip();
 void RebuildBookmarksBar();
 void RebuildSidebar();
+// FIX-C: لوحة جانبية (Leo/Talk/Wallet) بعرض نسبي
+// بجوار السكة كما Brave، بدل فتحها صفحة كاملة ضخمة.
+// نفس الزر يغلق، وزر آخر يبدّل المحتوى في اللوحة.
+void BuildSidebarPanel();
+void ToggleSidebarPanel(const std::string& page);
+void ShowSidebarPanel(const std::string& page);
+void HideSidebarPanel();
+bool SidebarPanelBrowser(int browser_id) const;
+const std::string& SidebarPanelPage() const { return sidebar_panel_page_; }
+void LayoutSidebarPanel();
 // WAVE13-UI: إعادة ترتيب السكة/المحتوى/الإشارات عند
 // تبديل اللغة حيًا داخل الجلسة بلا إعادة تشغيل.
 void RelayoutDirection();
@@ -549,6 +559,14 @@ CefRefPtr<CefPanel> bookmarks_bar_;
 // ترتيبهما عند تبديل الاتجاه حيًا.
 CefRefPtr<CefPanel> content_row_;
 CefRefPtr<CefLabelButton> sidebar_edge_;
+// FIX-C: اللوحة الجانبية وعنوانها وعرضها؛ المتصفح
+// يُنشأ مرة ويُعاد تحميله عند تبديل الصفحة.
+CefRefPtr<CefPanel> sidebar_panel_;
+SizedPanelDelegate* sidebar_panel_delegate_ = nullptr;
+CefRefPtr<CefBrowserView> sidebar_panel_view_;
+CefRefPtr<CefLabelButton> sidebar_panel_title_;
+std::string sidebar_panel_page_;
+int sidebar_panel_browser_id_ = 0;
 bool vertical_tabs_ = false;
 bool vertical_collapsed_ = false;
 bool sidebar_on_ = false;
@@ -668,6 +686,11 @@ int menu_anchor_x_ = 8;
 int menu_anchor_y_ = 76;
 int menu_avail_h_ = 0;
 CefRefPtr<CefRunContextMenuCallback> ctx_menu_callback_;
+// FIX-C: أزرار صفّي التحكم المدمجين لتحديثها في
+// مكانها بلا إغلاق القائمة (تكبير +/−/% وثلاثي
+// الشريط الجانبي كما Brave: تنتظر حتى ينتهي).
+CefRefPtr<CefLabelButton> menu_zoom_pct_btn_;
+std::vector<CefRefPtr<CefLabelButton>> menu_sidebar_btns_;
 CefRefPtr<ShieldsPopup> shields_popup_;
 };
 

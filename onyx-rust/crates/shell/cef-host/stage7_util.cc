@@ -63,6 +63,14 @@ std::string SafeInternalTabUrl(const std::string& url) {
   }
   return StripQuery(url);
 }
+// FIX-A: بحث صريح (NTP/onyx://search?q=) يذهب لمحرك
+// البحث المختار في البروفايل وحده — لا Leo ولا صفحة
+// بحث داخلية/مؤقتة. بلا اختيار: فارغ والمستدعي يعرض
+// سؤال اختيار المحرك. الاستعلام يُرمَّز هنا مرة واحدة.
+std::string ChosenSearchUrl(const std::string& query) {
+  if (g_profile.search_engine.empty() || query.empty()) return "";
+  return g_profile.SearchAction() + "?q=" + UrlEncode(query);
+}
 std::string SafeUrlForLog(const std::string& url) {
   if (url.rfind("data:", 0) == 0)
     return "data:(internal " + std::to_string(url.size()) + " bytes)";
@@ -449,6 +457,7 @@ void SaveProfileNow() {
           "brave.history.retention_days", "history_retention_days",
           "startup", "bookmarks_bar_always", "vertical_tabs",
           "vertical_collapsed", "sidebar_on", "sidebar_mode",
+          "appearance_mode",
           "ask_download_path",
           "show_shortcuts", "shortcuts_mode", "blocked_shortcut",
           "suspend_idle_minutes", "shortcut", "site"};
@@ -485,6 +494,11 @@ void SaveProfileNow() {
 // حجب الطلبات مع حقن العارض. كاش لكل مسار بمفتاح
 // (mtime+حجم): لا قراءة قرص مع كل طلب (S23-08).
 std::string CustomFiltersTextFor(const std::string& dir) {
+  // يُستدعى من خيوط IO/fetch/عارض متوازية؛ الكاش بلا
+  // قفل كان سباق بيانات على std::map. القفل لحظي
+  // حول الكاش وحده، وقراءة القرص عند تغيّر الملف فقط.
+  static std::mutex cache_mutex;
+  std::lock_guard<std::mutex> lock(cache_mutex);
   static std::map<std::string, std::pair<std::string, std::string>> cache;
   std::string path = dir + "/filters.txt";
   std::error_code ec;
