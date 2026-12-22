@@ -28,6 +28,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -215,6 +218,11 @@ class BrandingHandler : public CefResourceBundleHandler {
       return true;
     }
     return false;
+  }
+
+  bool GetDataResourceForScale(int resource_id, ScaleFactor,
+                               void*& data, size_t& data_size) override {
+    return GetDataResource(resource_id, data, data_size);
   }
 
  private:
