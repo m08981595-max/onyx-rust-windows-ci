@@ -801,15 +801,10 @@ void TabStripController::SetSidebarMode(const std::string& mode,
                  : sidebar_mode_ == "autohide" ? "3" : "2"));
   }
   if (persist && !host_->private_window_) {
+    // CUSR-01: حقل بروفايل صريح لا سطر unknown يدهسه
+    // دمج القرص في الانتقال الثاني.
     g_profile.sidebar_on = sidebar_on_;
-    std::string line = "sidebar_mode=" + sidebar_mode_;
-    bool replaced = false;
-    for (auto& u : g_profile.unknown_lines)
-      if (u.rfind("sidebar_mode=", 0) == 0) {
-        u = line;
-        replaced = true;
-      }
-    if (!replaced) g_profile.unknown_lines.push_back(line);
+    g_profile.sidebar_mode = sidebar_mode_;
     SaveProfileNow();
   }
   if (host_->window_) host_->window_->Layout();
@@ -882,6 +877,20 @@ void TabStripController::ToggleSidebar(bool persist) {
 void PageController::ApplySetting(const std::string& key,
                                const std::string& val) {
   bool on = val == "true";
+  // CORE-CUSTOMIZE: قيمة منطقية فاسدة تُرفض صراحة؛
+  // قبلها كان أي شيء غير "true" يعني إيقافًا صامتًا.
+  static const char* kBoolKeys[] = {
+      "bookmarks_bar", "bookmarks_bar_always", "show_shields_stats",
+      "show_clock", "show_shortcuts", "show_rewards",
+      "show_background_image", "show_search_box", "hide_all_widgets",
+      "shields_enabled_default", "gpc_enabled", "ask_download_path",
+      "vertical_tabs", "vertical_collapsed", "sidebar_on"};
+  for (auto* k : kBoolKeys) {
+    if (key == k && val != "true" && val != "false") {
+      Log("SETTING_REJECTED", key + "=" + val);
+      return;
+    }
+  }
   // TEAM9: كتابة pref من خاصة تمر بسطح الثبات:
   // الثابت بقائمة الكريت يُكتب في العادية فعلًا،
   // وغيره قيمة جلسة تموت بإغلاق الخاصة.
@@ -897,7 +906,41 @@ void PageController::ApplySetting(const std::string& key,
   else if (key == "bookmarks_bar_always") g_profile.bookmarks_bar_always = on;
   else if (key == "show_shields_stats") g_profile.show_stats = on;
   else if (key == "show_clock") g_profile.show_clock = on;
-  else if (key == "show_shortcuts") g_profile.show_shortcuts = on;
+  else if (key == "show_rewards") g_profile.show_rewards = on;
+  else if (key == "show_background_image")
+    g_profile.show_background_image = on;
+  else if (key == "show_search_box") g_profile.show_search_box = on;
+  else if (key == "hide_all_widgets") g_profile.hide_all_widgets = on;
+  else if (key == "clock_format") {
+    // CUSR-09 مواءمة Brave: HandleSaveNewTabPagePref
+    // يقبل أي سلسلة لclockFormat ويحفظها، وبادئة h
+    // تُنزع عند القراءة؛ العرض يعامل غير 12/24
+    // افتراضيًا. رفضنا السابق كان أشد من الأصل. حد
+    // طول/تحكم وحده حماية صيغة ملفنا النصي.
+    std::string f = val;
+    if (!f.empty() && f[0] == 'h') f = f.substr(1);
+    if (f.size() > 16 ||
+        f.find_first_of("\t\n\r") != std::string::npos) {
+      Log("SETTING_REJECTED", key + "=" + val);
+      return;
+    }
+    g_profile.clock_format = f;
+  } else if (key == "background_color") {
+    if (!onyx::IsValidBackgroundColor(val)) {
+      Log("SETTING_REJECTED", key + "=" + val);
+      return;
+    }
+    g_profile.background_color = val;
+  } else if (key == "show_shortcuts") g_profile.show_shortcuts = on;
+  else if (key == "shortcuts_mode") {
+    // CORE-NTP-FRECENCY: وضعا Brave فقط؛ الفاسد مرفوض
+    // صراحة والبروفايل لا يتغير.
+    if (val != "favorites" && val != "frecency") {
+      Log("SETTING_REJECTED", key + "=" + val);
+      return;
+    }
+    g_profile.shortcuts_mode = val;
+  }
   else if (key == "shields_enabled_default") g_profile.shields_default = on;
   else if (key == "gpc_enabled") g_profile.gpc = on;
   else if (key == "ask_download_path") g_profile.ask_download_path = on;
@@ -939,6 +982,8 @@ void PageController::ApplySetting(const std::string& key,
       Log("SETTING_SET", key + "=" + val);
       return;
     }
+    Log("SETTING_REJECTED", key + "=" + val);
+    return;
   }
   else if (key == "profile_name" || key == "profile_color" ||
            key == "profile_avatar") {
@@ -946,7 +991,10 @@ void PageController::ApplySetting(const std::string& key,
     // يُحفظ في أسطر البروفايل؛ خاصة لا تكتب.
     std::string v = val;
     if (key != "profile_name") {
-      int n = std::atoi(v.c_str());
+      bool digits = !v.empty() && v.size() <= 2 &&
+                    v.find_first_not_of("0123456789") ==
+                        std::string::npos;
+      int n = digits ? std::atoi(v.c_str()) : -1;
       if (n < 0 || n > 13) { Log("PROFILE_SET_REJECTED", key); return; }
       v = std::to_string(n);
     } else {
@@ -971,24 +1019,54 @@ void PageController::ApplySetting(const std::string& key,
     g_profile.bookmarks_bar_always = false;
     g_profile.vertical_tabs = false;
     g_profile.vertical_collapsed = false;
-    g_profile.sidebar_on = true;
+    g_profile.sidebar_on = false;  // CUSR-02: افتراضي Brave stable kShowNever
+    g_profile.sidebar_mode = "off";
     g_profile.show_shortcuts = false;  // Brave طازج: لا بلاطات
+    g_profile.shortcuts_mode = "frecency";  // طازج Brave: الأكثر زيارة
     g_profile.show_stats = true;
+    // CORE-CUSTOMIZE: افتراضات NTP Brave كما التسجيل.
+    g_profile.show_clock = false;
+    g_profile.clock_format.clear();
+    g_profile.show_rewards = true;
+    g_profile.show_background_image = true;
+    g_profile.show_search_box = true;
+    g_profile.hide_all_widgets = false;
+    g_profile.background_color.clear();
+    g_profile.ntp_shows = "dashboard";
     g_profile.startup = "restore";
     g_profile.suspend_idle_minutes = 0;
     g_profile.ask_download_path = false;
     if (!host_->private_window_) SaveProfileNow();
-    // WAVE15-UI: الافتراضي on صراحة مع حفظ سطر الوضع.
-    host_->strip().SetSidebarMode("on", !host_->private_window_);
+    // CUSR-02: إعادة الضبط لافتراضي Brave stable off.
+    host_->strip().SetSidebarMode("off", !host_->private_window_);
     host_->strip().SetVerticalTabs(false, false);
     Log("SETTINGS_RESET", "ui-defaults");
     host_->chrome().RefreshChrome();
     return;
-  } else if (key == "spellcheck" || key == "translate_offer" ||
-             key == "ntp_shows") {
-    // WAVE11-UI: مفاتيح اللغات/NTP تُحفظ فعلًا لا عرضًا.
-    if ((key == "ntp_shows" && val != "dashboard") ||
-        (key != "ntp_shows" && val != "true" && val != "false")) {
+  } else if (key == "ntp_shows") {
+    // CORE-CUSTOMIZE: dashboard/blankpage كما
+    // NewTabPageShowsOptions؛ homepage يحتاج pref
+    // صفحة رئيسية وزر Home غير موجودين فمرفوض صراحة
+    // لا محاكاة (قرار/عمل لاحق موثق).
+    if (val != "dashboard" && val != "blankpage") {
+      Log("SETTING_REJECTED", key + "=" + val);
+      return;
+    }
+    g_profile.ntp_shows = val;
+    // سطر قديم في unknown لا يبعث قيمة سابقة عند الحفظ.
+    g_profile.unknown_lines.erase(
+        std::remove_if(g_profile.unknown_lines.begin(),
+                       g_profile.unknown_lines.end(),
+                       [](const std::string& u) {
+                         return u.rfind("ntp_shows=", 0) == 0;
+                       }),
+        g_profile.unknown_lines.end());
+    if (!host_->private_window_) SaveProfileNow();
+    Log("SETTING_SET", key + "=" + val);
+    return;
+  } else if (key == "spellcheck" || key == "translate_offer") {
+    // WAVE11-UI: مفاتيح اللغات تُحفظ فعلًا لا عرضًا.
+    if (val != "true" && val != "false") {
       Log("SETTING_REJECTED", key + "=" + val);
       return;
     }
@@ -1073,9 +1151,19 @@ void PageController::ApplySetting(const std::string& key,
       return;
     }
   } else if (key == "startup") {
-    if (val == "ntp" || val == "restore" || val == "specific")
-      g_profile.startup = val;
+    if (val != "ntp" && val != "restore" && val != "specific") {
+      Log("SETTING_REJECTED", key + "=" + val);
+      return;
+    }
+    g_profile.startup = val;
   } else if (key == "suspend_idle_minutes") {
+    bool digits = !val.empty() && val.size() <= 4 &&
+                  val.find_first_not_of("0123456789") ==
+                      std::string::npos;
+    if (!digits) {
+      Log("SETTING_REJECTED", key + "=" + val);
+      return;
+    }
     int m = std::atoi(val.c_str());
     g_profile.suspend_idle_minutes = std::clamp(m, 0, 1440);
   } else if (key == "vertical_tabs") {
@@ -1146,13 +1234,48 @@ bool PageController::HandleNewTabAction(
                  idx < static_cast<int>(g_profile.shortcuts.size())) {
         g_profile.shortcuts[idx] = {title, url};
       }
+      // إضافة/تحرير يدوي في وضع الأكثر زيارة يقلب
+      // للمفضلة كما HandleAddNewTopSite في الأصل.
+      if (g_profile.shortcuts_mode == "frecency")
+        g_profile.shortcuts_mode = "favorites";
       Log("NTP_TILE_SAVED", action);
     } else {
       Log("NTP_TILE_REJECTED", action);
     }
+  } else if (action == "tile-block") {
+    // CORE-NTP-FRECENCY: حذف بلاطة الأكثر زيارة حجب
+    // موقعها (AddOrRemoveBlockedUrl) لا حذف تاريخ ولا
+    // مساس بالمفضلة اليدوية. رابط فاسد/userinfo مرفوض.
+    std::string url = get("url");
+    std::string authority;
+    size_t scheme_end = url.find("://");
+    if (scheme_end != std::string::npos) {
+      size_t end = url.find_first_of("/?#", scheme_end + 3);
+      authority = url.substr(scheme_end + 3,
+                             end == std::string::npos
+                                 ? std::string::npos
+                                 : end - scheme_end - 3);
+    }
+    bool ok = valid_url(url) && !authority.empty() &&
+              authority.find('@') == std::string::npos &&
+              url.find_first_of(" \t\n\r\"<>") == std::string::npos;
+    if (ok) {
+      bool dup = false;
+      for (auto& b : g_profile.blocked_shortcuts) dup = dup || b == url;
+      if (!dup) g_profile.blocked_shortcuts.push_back(url);
+      Log("NTP_TILE_BLOCKED", SafeUrlForLog(url));
+    } else {
+      Log("NTP_TILE_BLOCK_REJECTED", SafeUrlForLog(url));
+    }
+  } else if (action == "tile-restore-blocked") {
+    // استعادة افتراضي الأكثر زيارة: مسح الحجب وحده
+    // (ClearBlockedUrls في الأصل)؛ المفضلة لا تُلمس.
+    g_profile.blocked_shortcuts.clear();
+    Log("NTP_TILES_RESTORED", "blocked-cleared");
   } else if (action == "tile-remove") {
     int idx = std::atoi(get("i").c_str());
-    if (idx >= 0 && idx < static_cast<int>(g_profile.shortcuts.size())) {
+    if (g_profile.shortcuts_mode != "frecency" && idx >= 0 &&
+        idx < static_cast<int>(g_profile.shortcuts.size())) {
       g_profile.shortcuts.erase(g_profile.shortcuts.begin() + idx);
       Log("NTP_TILE_REMOVED", std::to_string(idx));
     }
@@ -1160,7 +1283,8 @@ bool PageController::HandleNewTabAction(
     int from = std::atoi(get("from").c_str());
     int to = std::atoi(get("to").c_str());
     int n = static_cast<int>(g_profile.shortcuts.size());
-    if (from >= 0 && from < n && to >= 0 && to < n && from != to) {
+    if (g_profile.shortcuts_mode != "frecency" && from >= 0 && from < n &&
+        to >= 0 && to < n && from != to) {
       auto item = g_profile.shortcuts[from];
       g_profile.shortcuts.erase(g_profile.shortcuts.begin() + from);
       g_profile.shortcuts.insert(g_profile.shortcuts.begin() + to, item);

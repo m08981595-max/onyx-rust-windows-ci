@@ -137,10 +137,7 @@ class ShieldsPopup : public CefWindowDelegate, public CefButtonDelegate {
   }
   bool IsFrameless(CefRefPtr<CefWindow>) override { return true; }
   CefRect GetInitialBounds(CefRefPtr<CefWindow>) override {
-    // مرساة الصورة: يسارًا في RTL (x=12) ومرآتها
-    // يمينًا في LTR، تحت الكروم مباشرة (y=87).
     int x = g_profile.Ar() ? 12 : g_opt.width - 392;
-    // تحت كروم الويب المقاس 137، وارتفاع محبوس بالنافذة.
     return CefRect(x, layout::kChromeUiHeight + 6, 380,
                    std::min(569, std::max(200, g_opt.height - layout::kChromeUiHeight - 16)));
   }

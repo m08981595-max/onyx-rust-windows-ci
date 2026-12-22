@@ -573,10 +573,9 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
     // WAVE15-UI: استعادة الوضع الثلاثي عند الإقلاع (قبل:
     // sidebar_on وحده فتظهر autohide دائمًا بعد إعادة
     // التشغيل). سطر الوضع يغلب، وغيابه يرجع للمفتاح.
-    std::string mode = g_profile.sidebar_on ? "on" : "off";
-    for (auto& u : g_profile.unknown_lines)
-      if (u.rfind("sidebar_mode=", 0) == 0) mode = u.substr(13);
-    strip().SetSidebarMode(mode, false);
+    // CUSR-01/02: حقل صريح بهجرة LoadProfile وافتراضي
+    // Brave stable off للطازج.
+    strip().SetSidebarMode(g_profile.sidebar_mode, false);
   }
   if (initial_urls_.empty()) initial_urls_.push_back({"onyx://newtab", "", false, false});
   // النافذة تظهر بأول تبويب فورًا وبقية التبويبات بعدها، حتى لا

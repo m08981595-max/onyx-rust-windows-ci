@@ -688,7 +688,7 @@ void ChromeController::ChromeLoaded() {
   '.tab .close{width:32px;height:32px;padding:5px}'+
   '.tab .ico{display:grid;place-items:center}'+'.tab .ico img{width:22px;height:22px;display:block}'+
   '.gchip{flex:none;align-self:center;height:40px;padding:0 18px;border-radius:12px;display:flex;align-items:center;font-size:20px;font-weight:600;cursor:pointer;white-space:nowrap}'+
-  '.omnibox{flex:1 1 auto;max-width:1080px}'+
+  '.omnibox{flex:1 1 auto;max-width:none}'+  // GAPSR-02: لا سقف 1080 (قيمتنا المشتقة لا Brave)
   // English: whole chrome mirrors LTR; window controls move to
   // the right with close outermost (min/max/close), tabs start
   // left, toolbar nav left and actions right.
@@ -737,8 +737,8 @@ void ChromeController::ChromeLoaded() {
   '.wc{flex:0 0 138px}.wc button:hover{background:#c9ccd1}.wc button[aria-label="إغلاق"]:hover{background:#c42b1c;color:#fff}'+
   '.toolbar{padding:0 6px}'+
   '.tb[aria-label="الرئيسية"],.tb[aria-label="الشريط الجانبي"]{display:none!important}'+
-  '.omni-wrap{flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:center}'+
-  '.omnibox{flex:0 1 1080px;width:100%;margin:0;padding:0 8px}'+
+  '.omni-wrap{flex:1 1 auto;min-width:0;display:flex;align-items:center}'+
+  '.omnibox{flex:1 1 auto;width:100%;margin:0;padding:0 8px}'+
   '.tb.bookmark{margin-inline-end:2px}'+
   '.omnibox .url{margin:0 6px;text-align:start}'+
   '.omnibox .url::placeholder{color:#5f6368;opacity:1}'+

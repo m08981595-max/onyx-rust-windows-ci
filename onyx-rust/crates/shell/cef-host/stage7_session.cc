@@ -940,7 +940,11 @@ bool PageController::HandleInternalUrl(int browser_id,
     host_->chrome().RefreshChrome();
     return true;
   }
-  if (IsInternalPage(page) && params.count("action")) {
+  // CORE-CUSTOMIZE: customize صفحة مضيف؛ فعلها
+  // (bg-next) يعالجه HandleNewTabAction أدناه لا
+  // Stage45Action (كان يبتلعه فلا تتغير الخلفية).
+  if (page != "customize" && IsInternalPage(page) &&
+      params.count("action")) {
     std::string query = url.find('?') == std::string::npos
                             ? ""
                             : url.substr(url.find('?') + 1);
@@ -979,7 +983,9 @@ bool PageController::HandleInternalUrl(int browser_id,
   if (host_->private_window_ &&
       (params.count("set") || params.count("add-shortcut") ||
        params.count("remove-shortcut") ||
-       (page == "newtab" && params.count("action")) ||
+       ((page == "newtab" || page == "customize" ||
+         page == "settings") &&
+        params.count("action")) ||
        (params.count("action") &&
         (params["action"] == "bg-next" || params["action"] == "toggle-stats" ||
          params["action"] == "clear-history")))) {
@@ -996,7 +1002,8 @@ bool PageController::HandleInternalUrl(int browser_id,
                                             : it->second.substr(colon + 1));
     changed = true;
   }
-  if ((page == "newtab" || page == "customize") &&
+  if ((page == "newtab" || page == "customize" ||
+       page == "settings") &&
       params.count("action")) {
     changed = HandleNewTabAction(params) || changed;
   }

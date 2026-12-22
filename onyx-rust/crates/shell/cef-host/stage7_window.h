@@ -617,21 +617,25 @@ inline void HistoryController::SaveHistory() {
 inline void HistoryController::PruneHistoryRetention(const char* reason) {
     if (host_->private_window_) return;
     std::vector<std::string> lines;
+    size_t userinfo_dropped = 0;
     std::ifstream in(g_profile_dir + "/history.txt");
     std::string line;
     while (std::getline(in, line)) {
       if (line.empty()) continue;
-      // TABR-01: ملف تاريخ قديم قد يحمل userinfo؛ يُنزع
-      // عند القراءة فيُكتب نظيفًا عند أول حفظ تالٍ.
+      // CORE-NTP-FRECENCY: سطر تاريخ يحمل userinfo
+      // يُحذف كليًا لا يُنزع فيظهر موقعًا نظيفًا في
+      // بلاطات الأكثر زيارة؛ تسجيلنا ينزع عند الكتابة
+      // فلا سطر شرعي عندنا يحمله، ووجوده ملف قديم/
+      // مزروع. (نزع TABR-01 باقٍ في مسارات التسجيل
+      // والإشارات.)
       size_t t1 = line.find('\t');
       size_t t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
-      if (t2 != std::string::npos) {
-        std::string u = line.substr(t1 + 1, t2 - t1 - 1);
-        std::string clean = StripUserinfo(u);
-        if (clean != u)
-          line = line.substr(0, t1 + 1) + clean + line.substr(t2);
-      } else {
-        line = StripUserinfo(line);
+      std::string u = t2 == std::string::npos
+                          ? line
+                          : line.substr(t1 + 1, t2 - t1 - 1);
+      if (StripUserinfo(u) != u) {
+        ++userinfo_dropped;
+        continue;
       }
       lines.push_back(line);
     }
@@ -640,8 +644,14 @@ inline void HistoryController::PruneHistoryRetention(const char* reason) {
         g_profile.history_retention_days);
     history_lines_ = lines;
     RefreshHistoryFromLines();
-    if (pruned > 0) {
+    if (userinfo_dropped > 0)
+      Log("HISTORY_USERINFO_DROPPED",
+          std::string(reason) +
+              " count=" + std::to_string(userinfo_dropped));
+    if (pruned > 0 || userinfo_dropped > 0) {
       SaveHistory();
+    }
+    if (pruned > 0) {
       Log("HISTORY_RETENTION_PRUNED",
           std::string(reason) + " count=" + std::to_string(pruned) +
               " pref_days=" +

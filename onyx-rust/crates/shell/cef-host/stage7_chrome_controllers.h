@@ -555,7 +555,7 @@ bool sidebar_on_ = false;
 // WAVE15-UI: "on" | "autohide" | "off"؛ sidebar_on_ مرآة
 // (mode != off) لبقية المستهلكين، والظهور الفعلي في
 // autohide تحكمه autohide_visible_ وحدها.
-std::string sidebar_mode_ = "on";
+std::string sidebar_mode_ = "off";  // CUSR-02 افتراضي Brave stable
 bool autohide_visible_ = false;
 int autohide_outside_polls_ = 0;
 SizedPanelDelegate* vtab_delegate_ = nullptr;

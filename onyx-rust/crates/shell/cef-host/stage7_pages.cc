@@ -1105,32 +1105,142 @@ std::string HostPageHtml(const std::string& page) {
            "Local proof build; not installed or published, interim look is not final.") +
          "</p>";
   } else if (page == "customize") {
-    // SUSPMR-06: صفحة تخصيص حقيقية بمفاتيح تعمل فعلًا
-    // (نفس أفعال الإعدادات/صفحة البداية)، لا إعلان.
+    // CORE-CUSTOMIZE: ضوابط NTP Brave القابلة محليًا
+    // (clock/background/top-sites/search/stats/cards)
+    // فوق إعدادات المظهر الموجودة؛ كل مفتاح له أثر
+    // مرئي/سلوكي وحفظ بروفايل، لا مفتاح بلا أثر.
     auto toggle = [&](const char* key, bool on, const std::string& label) {
-      h += "<tr><td>" + label + "</td><td><a href=\"onyx://customize?set=" +
-           key + (on ? ":false" : ":true") + "\">" +
+      h += "<tr><td>" + label +
+           "</td><td><a role=switch aria-checked=" +
+           (on ? "true" : "false") +
+           " href=\"onyx://customize?set=" + key +
+           (on ? ":false" : ":true") + "\">" +
            (on ? L("مفعّل — إيقاف", "On — turn off")
                : L("موقوف — تفعيل", "Off — turn on")) +
            "</a></td></tr>";
     };
+    auto choices = [&](const char* key,
+                       const std::vector<std::pair<std::string,
+                                                   std::string>>& opts,
+                       const std::string& current,
+                       const std::string& label) {
+      h += "<tr><td>" + label + "</td><td>";
+      for (auto& o : opts)
+        h += "<a class=\"choice" +
+             std::string(o.first == current ? " sel" : "") +
+             "\" href=\"onyx://customize?set=" + key + ":" +
+             UrlEncode(o.first) + "\">" + o.second + "</a> ";
+      h += "</td></tr>";
+    };
+    std::string sidebar_mode = g_profile.sidebar_mode;
+    h += "<style>.wrap{margin:18px auto}h1{margin:0 0 8px;"
+         "font-size:26px}td{padding:5px 8px}"
+         ".choice{border:1px solid #444;border-radius:999px;"
+         "padding:3px 12px;text-decoration:none;display:inline-block}"
+         ".choice.sel{background:#e8eaed;color:#202124;font-weight:700}"
+         ".swatches{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}"
+         ".sw{width:26px;height:26px;border-radius:8px;display:block;"
+         "border:2px solid #444}.sw.sel{border-color:#fff;"
+         "outline:2px solid #c7b280}</style>";
     h += "<h1>" + L("تخصيص", "Customize") + "</h1><table>";
-    toggle("show_shields_stats", g_profile.show_stats,
-           L("إحصاء الحجب", "Shields stats"));
+    toggle("show_clock", g_profile.show_clock,
+           L("ساعة صفحة البداية", "New Tab clock"));
+    if (g_profile.show_clock)
+      choices("clock_format",
+              {{"", L("افتراضي", "Default")},
+               {"12", L("١٢ ساعة", "12-hour")},
+               {"24", L("٢٤ ساعة", "24-hour")}},
+              g_profile.clock_format,
+              L("تنسيق الساعة", "Clock format"));
+    toggle("show_background_image", g_profile.show_background_image,
+           L("صورة خلفية صفحة البداية", "New Tab background image"));
+    // CUSR-04: «تالية» بلا أثر مرئي مع إيقاف الصورة أو
+    // لون مختار يغلبها فتختفي كما مختار Brave.
+    if (g_profile.show_background_image &&
+        g_profile.background_color.empty())
+      h += "<tr><td>" + L("خلفية صفحة البداية", "New Tab background") +
+           "</td><td><a href=\"onyx://customize?action=bg-next\">" +
+           L("التالية", "Next") + " (" +
+           std::to_string(g_profile.background_index + 1) +
+           "/4)</a></td></tr>";
     toggle("show_shortcuts", g_profile.show_shortcuts,
            L("اختصارات صفحة البداية", "New Tab shortcuts"));
+    // CORE-NTP-FRECENCY: وضعا topSites.tsx (مفضلة
+    // يدوية مقابل الأكثر زيارة من التاريخ المحلي)
+    // يظهران عند تشغيل الاختصارات كما تنسيق الساعة.
+    if (g_profile.show_shortcuts)
+      choices("shortcuts_mode",
+              {{"favorites", L("المفضلة", "Favorites")},
+               {"frecency", L("الأكثر زيارة", "Frequently visited")}},
+              g_profile.shortcuts_mode,
+              L("مصدر الاختصارات", "Shortcuts source"));
+    if (!g_profile.blocked_shortcuts.empty())
+      h += "<tr><td>" +
+           L("مواقع محجوبة من الاختصارات", "Hidden shortcut sites") +
+           " (" + std::to_string(g_profile.blocked_shortcuts.size()) +
+           ")</td><td><a href=\"onyx://customize?action="
+           "tile-restore-blocked\">" +
+           L("استعادة الكل", "Restore all") + "</a></td></tr>";
+    toggle("show_search_box", g_profile.show_search_box,
+           L("صندوق بحث صفحة البداية", "New Tab search box"));
+    toggle("show_shields_stats", g_profile.show_stats,
+           L("إحصاء الحجب", "Shields stats"));
+    toggle("show_rewards", g_profile.show_rewards,
+           L("بطاقة المكافآت", "Rewards card"));
+    toggle("hide_all_widgets", g_profile.hide_all_widgets,
+           L("إخفاء بطاقات الأدوات", "Hide widget cards"));
+    choices("ntp_shows",
+            {{"dashboard", L("لوحة المعلومات", "Dashboard")},
+             {"blankpage", L("صفحة فارغة", "Blank page")}},
+            g_profile.ntp_shows,
+            L("تُظهر صفحة البداية", "New Tab shows"));
     toggle("bookmarks_bar", g_profile.bookmarks_bar,
            L("شريط الإشارات على صفحة البداية",
              "Bookmarks bar on New Tab"));
+    toggle("bookmarks_bar_always", g_profile.bookmarks_bar_always,
+           L("شريط الإشارات دائمًا", "Always show bookmarks bar"));
     toggle("vertical_tabs", g_profile.vertical_tabs,
            L("تبويبات عمودية", "Vertical tabs"));
-    toggle("sidebar_on", g_profile.sidebar_on,
-           L("الشريط الجانبي", "Sidebar"));
-    h += "<tr><td>" + L("خلفية صفحة البداية", "New Tab background") +
-         "</td><td><a href=\"onyx://customize?action=bg-next\">" +
-         L("التالية", "Next") + " (" +
-         std::to_string(g_profile.background_index + 1) +
-         "/4)</a></td></tr></table><p><a href=\"onyx://settings\">" +
+    toggle("vertical_collapsed", g_profile.vertical_collapsed,
+           L("طي التبويبات العمودية", "Collapsed vertical tabs"));
+    choices("sidebar_mode",
+            {{"on", L("تشغيل", "On")},
+             {"autohide", L("إخفاء تلقائي", "Autohide")},
+             {"off", L("إيقاف", "Off")}},
+            sidebar_mode, L("الشريط الجانبي", "Sidebar"));
+    h += "</table>";
+    // CUSR-04: مختار اللون كله مخفي مع إيقاف الصورة
+    // كما backgroundImage.tsx في الأصل.
+    if (g_profile.show_background_image) {
+    h += "<h2>" +
+         L("لون خلفية صفحة البداية", "New Tab background color") +
+         "</h2><div class=swatches>";
+    // عينة الصورة أولًا (قيمة فارغة) ثم صلب/تدرج Brave.
+    h += "<a class=\"sw" +
+         std::string(g_profile.background_color.empty() ? " sel" : "") +
+         "\" style=\"background:linear-gradient(135deg,#7fb3b0,#151E9A)\""
+         " title=\"" +
+         L("صورة", "Image") +
+         "\" aria-label=\"" + L("صورة", "Image") +
+         "\" href=\"onyx://customize?set=background_color:\"></a>";
+    for (auto* c : onyx::kNtpSolidBackgrounds)
+      h += "<a class=\"sw" +
+           std::string(g_profile.background_color == c ? " sel" : "") +
+           "\" style=\"background:" + c + "\" title=\"" + c +
+           "\" aria-label=\"" + c +
+           "\" href=\"onyx://customize?set=background_color:" +
+           UrlEncode(c) + "\"></a>";
+    for (auto* c : onyx::kNtpGradientBackgrounds)
+      h += "<a class=\"sw" +
+           std::string(g_profile.background_color == c ? " sel" : "") +
+           "\" style=\"background:" + c + "\" title=\"" +
+           L("تدرج", "Gradient") + "\" aria-label=\"" +
+           L("تدرج", "Gradient") +
+           "\" href=\"onyx://customize?set=background_color:" +
+           UrlEncode(c) + "\"></a>";
+    h += "</div>";
+    }
+    h += "<p><a href=\"onyx://settings\">" +
          L("كل الإعدادات", "All settings") + "</a></p>";
   } else if (page == "vpn") {
     h += "<h1>" + L("VPN — ملغى", "VPN — cancelled") + "</h1><p>" +

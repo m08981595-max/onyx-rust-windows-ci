@@ -392,41 +392,93 @@ void WriteUpdateStatus(const std::string& state,
                     std::ios::trunc);
   out << "state=" << state << "\n" << detail << "\n";
 }
+// CUSR-01 جذرًا: خط أساس أسطر unknown عند التحميل/
+// آخر حفظ. دمج القرص يأخذ كتابة خارجية (Rust) فقط إن
+// تغيرت عن الأساس ولم يغيرها المضيف في الذاكرة؛ تغيير
+// المضيف الحالي يغلب دائمًا فلا يُلغى انتقال ثانٍ
+// صامتًا لأي مفتاح (sidebar_mode/theme/profile_*/
+// spellcheck/pdf…) لا الشريط وحده.
+static std::map<std::string, std::string> g_unknown_baseline;
+static bool g_unknown_baseline_ready = false;
+void NoteProfileBaseline() {
+  g_unknown_baseline.clear();
+  for (auto& u : g_profile.unknown_lines)
+    g_unknown_baseline[u.substr(0, u.find('='))] = u;
+  g_unknown_baseline_ready = true;
+}
 void SaveProfileNow() {
   if (g_profile_dir.empty()) return;
+  if (!g_unknown_baseline_ready) NoteProfileBaseline();
   // TEAM9: كتابات prefs من Rust (Widevine/ثابت الخاص)
   // في profile.txt بعد تحميل المضيف لا يدهسها حفظه:
-  // أسطر مجهولة على القرص تُدمج قبل الحفظ.
+  // أسطر مجهولة على القرص تُدمج قبل الحفظ بقاعدة
+  // الأساس أعلاه.
   {
     std::ifstream in(g_profile_dir + "/profile.txt");
     std::string line;
+    std::map<std::string, std::string> disk;
     while (std::getline(in, line)) {
       if (line.empty()) continue;
-      std::string key = line.substr(0, line.find('='));
+      disk[line.substr(0, line.find('='))] = line;
+    }
+    for (auto& kv : disk) {
+      const std::string& key = kv.first;
+      line = kv.second;
       bool known = false;
+      auto base = g_unknown_baseline.find(key);
+      bool disk_changed =
+          base == g_unknown_baseline.end() || base->second != line;
       for (auto& u : g_profile.unknown_lines)
         if (u.substr(0, u.find('=')) == key) {
-          u = line;  // قيمة القرص أحدث (كتابة Rust)
+          bool host_changed =
+              base == g_unknown_baseline.end() || base->second != u;
+          if (disk_changed && !host_changed) u = line;
           known = true;
         }
       // مفاتيح المضيف المعروفة تُكتب من حالته هو؛
       // المجهول وحده يُدمج إن لم يكن عندنا.
       static const char* kKnown[] = {
           "version", "language", "search_engine", "bookmarks_bar",
-          "show_shields_stats", "show_clock", "background_index",
+          "show_shields_stats", "show_clock", "clock_format",
+          "show_rewards", "show_background_image", "show_search_box",
+          "hide_all_widgets", "background_color", "ntp_shows",
+          "background_index",
           "ntp_views", "ads_blocked", "trackers_blocked",
           "https_upgrades", "bandwidth_saved_bytes", "download_dir",
           "shields_enabled_default", "gpc_enabled",
           "brave.history.retention_days", "history_retention_days",
           "startup", "bookmarks_bar_always", "vertical_tabs",
-          "vertical_collapsed", "sidebar_on", "ask_download_path",
-          "show_shortcuts", "suspend_idle_minutes", "shortcut", "site"};
+          "vertical_collapsed", "sidebar_on", "sidebar_mode",
+          "ask_download_path",
+          "show_shortcuts", "shortcuts_mode", "blocked_shortcut",
+          "suspend_idle_minutes", "shortcut", "site"};
       for (auto* k : kKnown)
         if (key == k) known = true;
-      if (!known) g_profile.unknown_lines.push_back(line);
+      if (!known) {
+        // مفتاح جديد على القرص وحده = كتابة خارجية تُدمج؛
+        // مفتاح حذفه المضيف من الذاكرة عمدًا لا يبعث.
+        auto base = g_unknown_baseline.find(key);
+        if (base == g_unknown_baseline.end())
+          g_profile.unknown_lines.push_back(line);
+      }
     }
+    // حذف خارجي: في الأساس والذاكرة كما هو، وغائب عن
+    // القرص = حذفته كتابة خارجية فيُحذف؛ تغيير مضيف
+    // قائم لا يُحذف.
+    g_profile.unknown_lines.erase(
+        std::remove_if(
+            g_profile.unknown_lines.begin(),
+            g_profile.unknown_lines.end(),
+            [&](const std::string& u) {
+              std::string key = u.substr(0, u.find('='));
+              auto base = g_unknown_baseline.find(key);
+              return base != g_unknown_baseline.end() &&
+                     base->second == u && !disk.count(key);
+            }),
+        g_profile.unknown_lines.end());
   }
   onyx::SaveProfile(g_profile_dir, g_profile);
+  NoteProfileBaseline();
 }
 // فلاتر مستخدم مجلد بعينه (TF-04): خاصة تقرأ
 // filters.txt بروفايلها المؤقت لا العادية، فيتطابق

@@ -605,6 +605,8 @@ void PushDownloadUi(CefRefPtr<ShellWindow> shell) {
                           shell));
 }
 }  // namespace
+// REL-009: محاولات إعادة فحص بوابة إتمام لكل تنزيل.
+static std::map<uint32_t, int> g_gate_retries;
 bool ShellClient::OnBeforeDownload(
     CefRefPtr<CefBrowser> browser, CefRefPtr<CefDownloadItem> item,
     const CefString& suggested_name,
@@ -722,6 +724,29 @@ void ShellClient::OnDownloadUpdated(
       state = "in_progress";
       Log("DOWNLOAD_COMPLETION_BLOCKED",
           std::to_string(id) + " gate=" + std::to_string(gate));
+      // REL-009: بوابة 2/3 (تجريد جارٍ/الأعلى غير جاهز)
+      // لا يعيد CEF بعدها حدث إتمام؛ بلا إعادة فحص يبقى
+      // السجل in_progress للأبد. إعادة مجدولة محدودة
+      // لنفس التحديث، وبعدها interrupted صريح لا إتمام وهمي.
+      int& tries = g_gate_retries[id];
+      if (tries < 20) {
+        ++tries;
+        CefRefPtr<ShellClient> self(this);
+        CefPostDelayedTask(
+            TID_UI,
+            base::BindOnce(
+                [](CefRefPtr<ShellClient> c, CefRefPtr<CefBrowser> b,
+                   CefRefPtr<CefDownloadItem> i,
+                   CefRefPtr<CefDownloadItemCallback> cb) {
+                  c->OnDownloadUpdated(b, i, cb);
+                },
+                self, browser, item, callback),
+            500);
+      } else {
+        g_gate_retries.erase(id);
+        state = "interrupted";
+        Log("DOWNLOAD_COMPLETION_GIVEUP", std::to_string(id));
+      }
     }
   } else if (item->IsCanceled()) {
     state = "canceled";
@@ -733,18 +758,24 @@ void ShellClient::OnDownloadUpdated(
   // تحديث سجل حي مخنوق: كل 64KB أو تغير حالة.
   static std::map<uint32_t, std::pair<int64_t, std::string>> last_written;
   auto& last = last_written[id];
-  bool final_state = state == "complete" || state == "canceled";
+  // REL-009: blocked (حجر تهديد) حالة نهائية كالإتمام
+  // والإلغاء؛ قبلها كان callback وحجز الاسم وحارس
+  // التعليق يتسربون ولا يُسجل DOWNLOAD_DONE.
+  bool final_state = state == "complete" || state == "canceled" ||
+                     state == "blocked";
+  // REL-009: CEF قد يبلغ received=0 عند إلغاء/انقطاع؛
+  // بايتات السجل لا تتراجع أبدًا (REL-007 bytes=0).
+  int64_t received = std::max<int64_t>(item->GetReceivedBytes(), last.first);
   if (final_state || last.second != state ||
-      item->GetReceivedBytes() - last.first >= 65536) {
+      received - last.first >= 65536) {
     UpsertDownloadRecord(shell_->DataDir(), id, item->GetURL().ToString(),
-                         base, item->GetReceivedBytes(),
-                         item->GetTotalBytes(), state);
-    last = {item->GetReceivedBytes(), state};
+                         base, received, item->GetTotalBytes(), state);
+    last = {received, state};
   }
   PushDownloadUi(shell_);
   Log("DOWNLOAD_PROGRESS",
-      std::to_string(id) + " " + std::to_string(item->GetReceivedBytes()) +
-          "/" + std::to_string(item->GetTotalBytes()) + " " + state);
+      std::to_string(id) + " " + std::to_string(received) + "/" +
+          std::to_string(item->GetTotalBytes()) + " " + state);
   // H2/H5: تقدم التنزيل نشاط تبويبه؛ حالة نهائية أو
   // انقطاع/إيقاف تحرر حارس التعليق مرة واحدة فقط.
   if (browser) {
@@ -755,10 +786,11 @@ void ShellClient::OnDownloadUpdated(
       shell_->lifecycle().NoteDownloadActivity(browser->GetIdentifier(), 0);
   }
   if (final_state) {
-    Log("DOWNLOAD_DONE", state + " " + full + " bytes=" +
-                             std::to_string(item->GetReceivedBytes()));
+    Log("DOWNLOAD_DONE",
+        state + " " + full + " bytes=" + std::to_string(received));
     g_download_callbacks.erase(id);
     last_written.erase(id);
+    g_gate_retries.erase(id);
     // SOAK-01: تحرير حجز الاسم عند الحالة النهائية.
     onyx_release_download_name(shell_->downloads().DownloadDir().c_str(), base.c_str());
     ForgetDownloadMapping(shell_->DataDir(), id);

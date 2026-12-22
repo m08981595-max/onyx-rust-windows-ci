@@ -170,12 +170,58 @@ inline std::string SerializeSiteShields(const SiteShields& s) {
          (s.reduce_language ? "true" : "false");
 }
 
+// CORE-CUSTOMIZE: ألوان خلفية NTP المسموحة حرفيًا من
+// reference/brave-core/components/brave_new_tab_ui/data/
+// backgrounds.ts (صلب + تدرج)؛ فارغ = صورة الخلفية.
+// أي قيمة أخرى مرفوضة عند القراءة والتطبيق معًا، فلا
+// CSS محقون من بروفايل/رابط داخلي إلى صفحة البداية.
+inline const char* const kNtpSolidBackgrounds[] = {
+    "#5B5C63", "#000000", "#151E9A", "#2197F9", "#1FC3DC", "#086582",
+    "#67D4B4", "#077D5A", "#3C790B", "#AFCE57", "#F0CB44", "#F28A29",
+    "#FC798F", "#C1226E", "#FAB5EE", "#C0C4FF", "#9677EE", "#5433B0",
+    "#4A000C"};
+inline const char* const kNtpGradientBackgrounds[] = {
+    "linear-gradient(125.83deg, #392DD1 0%, #A91B78 99.09%)",
+    "linear-gradient(125.83deg, #392DD1 0%, #22B8CF 99.09%)",
+    "linear-gradient(90deg, #4F30AB 0.64%, #845EF7 99.36%)",
+    "linear-gradient(126.47deg, #A43CE4 16.99%, #A72B6D 86.15%)",
+    "radial-gradient(69.45% 69.45% at 89.46% 81.73%, #641E0C 0%, "
+    "#500F39 43.54%, #060141 100%)",
+    "radial-gradient(80% 80% at 101.61% 76.99%, #2D0264 0%, "
+    "#030023 100%)",
+    "linear-gradient(128.12deg, #43D4D4 6.66%, #1596A9 83.35%)",
+    "linear-gradient(323.02deg, #DD7131 18.65%, #FBD460 82.73%)",
+    "linear-gradient(128.12deg, #4F86E2 6.66%, #694CD9 83.35%)",
+    "linear-gradient(127.39deg, #851B6A 6.04%, #C83553 86.97%)",
+    "linear-gradient(130.39deg, #FE6F4C 9.83%, #C53646 85.25%)"};
+inline bool IsValidBackgroundColor(const std::string& v) {
+  if (v.empty()) return true;
+  for (auto* c : kNtpSolidBackgrounds)
+    if (v == c) return true;
+  for (auto* c : kNtpGradientBackgrounds)
+    if (v == c) return true;
+  return false;
+}
+
 struct Profile {
   std::string lang = "ar";
   std::string search_engine;  // فارغ = لم يختر بعد (سؤال أول تشغيل)
   bool bookmarks_bar = false;  // TEAM19: كالصورة المعتمدة وChrome/Brave افتراضيًا؛ يُفعَّل من الإعدادات/القائمة
+  // CORE-CUSTOMIZE: افتراضات NTP كما تسجيل Brave
+  // (brave_profile_prefs.cc: show_clock=false،
+  // clock_format=""، show_stats/show_rewards=true؛
+  // view_counter_pref_registry: show_background_image=
+  // true؛ brave_search_conversion: show_search_box=true؛
+  // hide_all_widgets=false؛ shows_options=dashboard).
   bool show_stats = true;
-  bool show_clock = true;
+  bool show_clock = false;
+  std::string clock_format;  // "" افتراضي اللغة | "12" | "24"
+  bool show_rewards = true;
+  bool show_background_image = true;
+  bool show_search_box = true;
+  bool hide_all_widgets = false;  // يخفي بطاقات الأدوات لا الإحصاء
+  std::string background_color;   // فارغ=صورة؛ وإلا لون Brave مسموح
+  std::string ntp_shows = "dashboard";  // dashboard | blankpage
   int background_index = 0;
   long long ntp_views = 0;
   long long ads_blocked = 0;
@@ -191,9 +237,26 @@ struct Profile {
   bool bookmarks_bar_always = false;  // شريط إشارات دائم لا NTP فقط
   bool vertical_tabs = false;
   bool vertical_collapsed = false;    // عمودية أيقونات فقط
-  bool sidebar_on = true;  // WAVE11-UI: Brave افتراضيًا On
+  // CUSR-02: افتراضي Brave stable للشريط الجانبي
+  // kShowNever (sidebar_service_factory.cc:
+  // GetDefaultShowSidebarOption(channel)؛ غير stable
+  // always). كان عندنا on بلا سند؛ صار off للطازج،
+  // وبروفايل قائم بمفتاح sidebar_on وحده يهاجر منه.
+  bool sidebar_on = false;
+  std::string sidebar_mode = "off";  // on | autohide | off
   bool ask_download_path = false;     // سؤال مكان الحفظ كل تنزيل
-  bool show_shortcuts = false;        // WAVE11-UI: Brave طازج بلا بلاطات؛ تُفعَّل من المظهر
+  bool show_shortcuts = false;        // قرارنا: بلا بلاطات حتى التفعيل؛ نسبة «إيقاف طازج» لBrave غير مثبتة من brave-core (تسجيل kNtpShortcutsVisible في Chromium) — CUSR-06
+  // CORE-NTP-FRECENCY: وضعا بلاطات Brave — مفضلة
+  // يدوية (custom links) أو الأكثر زيارة من التاريخ
+  // المحلي. افتراضي الطازج عند Brave الأكثر زيارة
+  // (kNtpCustomLinksVisible=false في brave_profile_
+  // prefs.cc)؛ بروفايل قديم فيه shortcut= بلا مفتاح
+  // وضع يبقى مفضلة حتى لا تختفي بلاطاته اليدوية
+  // (هجرة موثقة في LoadProfile).
+  std::string shortcuts_mode = "frecency";  // favorites | frecency
+  // روابط بلاطات الأكثر زيارة المحجوبة (حذف بلاطة =
+  // حجب موقعها لا حذف تاريخ، كما AddOrRemoveBlockedUrl).
+  std::vector<std::string> blocked_shortcuts;
   int suspend_idle_minutes = 0;       // 0 = افتراضي وضع الذاكرة
   std::string startup = "ntp";
   std::string download_dir;
@@ -252,6 +315,9 @@ inline Profile LoadProfile(const std::string& dir) {
   if (!in) return p;
   std::vector<std::pair<std::string, std::string>> shortcuts;
   bool saw = false;
+  bool saw_mode = false;
+  bool saw_sidebar_on = false;
+  bool saw_sidebar_mode = false;
   std::string line;
   while (std::getline(in, line)) {
     size_t eq = line.find('=');
@@ -267,6 +333,31 @@ inline Profile LoadProfile(const std::string& dir) {
     else if (k == "bookmarks_bar") p.bookmarks_bar = ParseBool(v, p.bookmarks_bar);
     else if (k == "show_shields_stats") p.show_stats = ParseBool(v, p.show_stats);
     else if (k == "show_clock") p.show_clock = ParseBool(v, p.show_clock);
+    else if (k == "clock_format") {
+      // كما brave_new_tab_message_handler.cc: بادئة h
+      // القديمة تُنزع عند القراءة للتوافق، وأي سلسلة
+      // أخرى تُحفظ كما هي (HandleSave يقبل أي سلسلة؛
+      // العرض يعامل غير 12/24 افتراضيًا). حد طول/تحكم
+      // حماية صيغة ملفنا النصي لا قاعدة أصل.
+      std::string f = v;
+      if (!f.empty() && f[0] == 'h') f = f.substr(1);
+      if (f.size() <= 16 &&
+          f.find_first_of("\t\n\r") == std::string::npos)
+        p.clock_format = f;
+    }
+    else if (k == "show_rewards") p.show_rewards = ParseBool(v, p.show_rewards);
+    else if (k == "show_background_image")
+      p.show_background_image = ParseBool(v, p.show_background_image);
+    else if (k == "show_search_box")
+      p.show_search_box = ParseBool(v, p.show_search_box);
+    else if (k == "hide_all_widgets")
+      p.hide_all_widgets = ParseBool(v, p.hide_all_widgets);
+    else if (k == "background_color") {
+      if (IsValidBackgroundColor(v)) p.background_color = v;
+    }
+    else if (k == "ntp_shows") {
+      if (v == "dashboard" || v == "blankpage") p.ntp_shows = v;
+    }
     else if (k == "background_index")
       p.background_index = static_cast<int>(ParseLL(v, 0)) % 4;
     else if (k == "ntp_views") p.ntp_views = ParseLL(v, 0);
@@ -288,10 +379,28 @@ inline Profile LoadProfile(const std::string& dir) {
     else if (k == "vertical_tabs") p.vertical_tabs = ParseBool(v, p.vertical_tabs);
     else if (k == "vertical_collapsed")
       p.vertical_collapsed = ParseBool(v, p.vertical_collapsed);
-    else if (k == "sidebar_on") p.sidebar_on = ParseBool(v, p.sidebar_on);
+    else if (k == "sidebar_on") {
+      saw_sidebar_on = true;
+      p.sidebar_on = ParseBool(v, p.sidebar_on);
+    }
+    else if (k == "sidebar_mode") {
+      saw_sidebar_mode = true;
+      if (v == "on" || v == "autohide" || v == "off")
+        p.sidebar_mode = v;
+    }
     else if (k == "ask_download_path")
       p.ask_download_path = ParseBool(v, p.ask_download_path);
     else if (k == "show_shortcuts") p.show_shortcuts = ParseBool(v, p.show_shortcuts);
+    else if (k == "shortcuts_mode") {
+      saw_mode = true;
+      if (v == "favorites" || v == "frecency") p.shortcuts_mode = v;
+    }
+    else if (k == "blocked_shortcut") {
+      // قائمة سماح مخطط فقط؛ الفاسد يُسقط لا يُحفظ.
+      if ((v.rfind("https://", 0) == 0 || v.rfind("http://", 0) == 0) &&
+          v.find_first_of(" \t\n\r\"<>") == std::string::npos)
+        p.blocked_shortcuts.push_back(v);
+    }
     else if (k == "suspend_idle_minutes") {
       long long m = ParseLL(v, 0);
       p.suspend_idle_minutes = m < 0 ? 0 : (m > 1440 ? 1440 : static_cast<int>(m));
@@ -351,6 +460,16 @@ inline Profile LoadProfile(const std::string& dir) {
     }
   }
   if (saw) p.shortcuts = shortcuts;
+  // هجرة: بروفايل قبل الوضعين فيه بلاطات يدوية محفوظة
+  // يبقى على المفضلة؛ بلا بلاطات محفوظة الافتراضي
+  // الأكثر زيارة كما طازج Brave.
+  if (!saw_mode && saw) p.shortcuts_mode = "favorites";
+  // هجرة شريط جانبي: وضع صريح يغلب، وغيابه مع مفتاح
+  // قديم يشتق منه، وغيابهما معًا افتراضي stable off.
+  if (saw_sidebar_mode)
+    p.sidebar_on = p.sidebar_mode != "off";
+  else if (saw_sidebar_on)
+    p.sidebar_mode = p.sidebar_on ? "on" : "off";
   if (p.background_index < 0) p.background_index = 0;
   return p;
 }
@@ -366,6 +485,14 @@ inline void SaveProfile(const std::string& dir, const Profile& p) {
         << "\nbookmarks_bar=" << (p.bookmarks_bar ? "true" : "false")
         << "\nshow_shields_stats=" << (p.show_stats ? "true" : "false")
         << "\nshow_clock=" << (p.show_clock ? "true" : "false")
+        << "\nclock_format=" << p.clock_format
+        << "\nshow_rewards=" << (p.show_rewards ? "true" : "false")
+        << "\nshow_background_image="
+        << (p.show_background_image ? "true" : "false")
+        << "\nshow_search_box=" << (p.show_search_box ? "true" : "false")
+        << "\nhide_all_widgets=" << (p.hide_all_widgets ? "true" : "false")
+        << "\nbackground_color=" << p.background_color
+        << "\nntp_shows=" << p.ntp_shows
         << "\nbackground_index=" << p.background_index
         << "\nntp_views=" << p.ntp_views
         << "\nads_blocked=" << p.ads_blocked
@@ -381,11 +508,15 @@ inline void SaveProfile(const std::string& dir, const Profile& p) {
         << "\nvertical_tabs=" << (p.vertical_tabs ? "true" : "false")
         << "\nvertical_collapsed=" << (p.vertical_collapsed ? "true" : "false")
         << "\nsidebar_on=" << (p.sidebar_on ? "true" : "false")
+        << "\nsidebar_mode=" << p.sidebar_mode
         << "\nask_download_path=" << (p.ask_download_path ? "true" : "false")
         << "\nshow_shortcuts=" << (p.show_shortcuts ? "true" : "false")
+        << "\nshortcuts_mode=" << p.shortcuts_mode
         << "\nsuspend_idle_minutes=" << p.suspend_idle_minutes << "\n";
     for (auto& s : p.shortcuts)
       out << "shortcut=" << s.first << "\t" << s.second << "\n";
+    for (auto& b : p.blocked_shortcuts)
+      out << "blocked_shortcut=" << b << "\n";
     for (auto& kv : p.sites) {
       // صيغة تسلسل Rust حرفيًا (9 حقول بعد المضيف) حتى
       // يقرأها SiteSettings::parse_into بلا فقدان تجميل

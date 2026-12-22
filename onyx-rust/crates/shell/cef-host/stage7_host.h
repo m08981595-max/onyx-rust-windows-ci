@@ -91,6 +91,11 @@ char* onyx_link_navigation_alloc(const char*, const char*, const char*, int,
 char* onyx_link_history_prune_alloc(const char*, long long, int, long long*,
                                     long long*, int*);
 void onyx_link_free(char*, long long);
+// CORE-NTP-FRECENCY: ترتيب بلاطات الأكثر زيارة في Rust
+// (crates/shell/src/frecency.rs)؛ TSV title\turl مرتب،
+// يحرره المضيف بـonyx_link_free. خاصة لا تستدعيه.
+char* onyx_ntp_frecency_tiles_alloc(const char*, const char*, long long,
+                                    int, long long*, int*);
 int onyx_link_new_tab(long long, int, long long, long long*);
 int onyx_link_download_complete(const char*, long long, const char*,
                                 const char*, const char*);
@@ -640,6 +645,14 @@ enum AcceleratorId {
 // متغيرات ودوال مشتركة بين وحدات الترجمة (تعريفاتها في ملفات .cc).
 extern std::chrono::steady_clock::time_point g_t0;
 extern Options g_opt;
+inline CefRect ClampPopupToParent(CefRect r) {
+  CefRect p = PopupParentBounds();
+  r.width = std::min(r.width, std::max(200, p.width - 16));
+  r.height = std::min(r.height, std::max(160, p.height - 16));
+  r.x = std::clamp(r.x, p.x + 8, std::max(p.x + 8, p.x + p.width - r.width - 8));
+  r.y = std::clamp(r.y, p.y + 8, std::max(p.y + 8, p.y + p.height - r.height - 8));
+  return r;
+}
 extern int g_blocked_total;
 extern int g_pdf_switches_code;
 extern int g_windows_open;
@@ -679,6 +692,7 @@ bool AppendFile0600(const std::string& path,
 void WriteUpdateStatus(const std::string& state,
                               const std::string& detail);
 void SaveProfileNow();
+void NoteProfileBaseline();  // CUSR-01: أساس دمج unknown عند التحميل
 // WAVE15-UI: المتصفح الافتراضي فعليًا (مقابل
 // BraveDefaultBrowserWorker::SetAsDefaultImpl في شبكة
 // Brave، وDefaultBrowserMonitor المترجم عندنا بلا مستهلك

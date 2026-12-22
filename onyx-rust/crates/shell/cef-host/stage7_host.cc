@@ -624,6 +624,7 @@ static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
 #endif
   }
   g_profile = onyx::LoadProfile(g_profile_dir);
+  NoteProfileBaseline();  // CUSR-01 قبل أي حفظ/دمج قرص
   if (!g_opt.lang.empty()) g_profile.lang = g_opt.lang;
   setenv("ONYX_PROFILE_DIR", g_profile_dir.c_str(), 1);
   // S6-04: إقلاع خاصة وحده لا ينشئ/يكتب بروفايل العادية
