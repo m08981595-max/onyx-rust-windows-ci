@@ -128,6 +128,9 @@ jobs:
             $procs = @(Get-Process onyx-rust -ErrorAction SilentlyContinue)
             $ws = ($procs | Measure-Object WorkingSet64 -Sum).Sum
             Write-Host "window title='$($window.MainWindowTitle)' processes=$($procs.Count) workingSetMB=$([math]::Round($ws/1MB,1))"
+            if ($window.MainWindowTitle -match 'Chromium') {
+              throw "window title identity still Chromium: $($window.MainWindowTitle)"
+            }
             Shot $ShotName
             # Lifecycle: WM_CLOSE on the main window must end every process.
             [void]$window.CloseMainWindow()
@@ -175,7 +178,11 @@ jobs:
             if (Test-Path $installedSetup) {
               & $installedSetup --uninstall --silent
               Write-Host "uninstall exit $LASTEXITCODE"
-              Start-Sleep -Seconds 3
+              # Uninstall hands off to a temp copy and finishes async.
+              $deadline = (Get-Date).AddSeconds(60)
+              while ((Get-Date) -lt $deadline -and (Test-Path $appDir)) {
+                Start-Sleep -Milliseconds 500
+              }
             }
           }
           if (Test-Path $appDir) { throw "Application still present after uninstall" }

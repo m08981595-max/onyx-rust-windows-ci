@@ -172,17 +172,35 @@ std::string TypeName(cef_resource_type_t type) {
 class BrandingHandler : public CefResourceBundleHandler {
  public:
   bool GetLocalizedString(int string_id, CefString& string) override {
-    struct Entry { const char* name; const char* value; };
+    struct Entry { const char* name; const char* ar; const char* en; };
     static const Entry kEntries[] = {
-        {"IDS_PRODUCT_NAME", "ONYX RUST"},
-        {"IDS_SHORT_PRODUCT_NAME", "ONYX RUST"},
-        {"IDS_COMPANY_NAME", "ONYX"},
-        {"IDS_PRODUCT_NAME_ABOUT", "ONYX RUST"},
+        {"IDS_PRODUCT_NAME", "ONYX RUST", "ONYX RUST"},
+        {"IDS_SHORT_PRODUCT_NAME", "ONYX RUST", "ONYX RUST"},
+        {"IDS_COMPANY_NAME", "ONYX", "ONYX"},
+        {"IDS_PRODUCT_NAME_ABOUT", "ONYX RUST", "ONYX RUST"},
+        {"IDS_SHORT_PRODUCT_LOGO_ALT_TEXT", "ONYX RUST", "ONYX RUST"},
+        {"IDS_BROWSER_WINDOW_TITLE_FORMAT", "$1 - ONYX RUST",
+         "$1 - ONYX RUST"},
+        {"IDS_ACCESSIBLE_BROWSER_WINDOW_TITLE_FORMAT", "$1 - ONYX RUST",
+         "$1 - ONYX RUST"},
+        {"IDS_CAPTIVE_PORTAL_BROWSER_WINDOW_TITLE_FORMAT",
+         "$1 - تسجيل الدخول إلى الشبكة - ONYX RUST",
+         "$1 - Network Sign-in - ONYX RUST"},
+        {"IDS_SETTINGS_ABOUT_PROGRAM", "لمحة عن ONYX RUST",
+         "About ONYX RUST"},
+        {"IDS_ABOUT_CHROME_TITLE", "لمحة عن ONYX RUST",
+         "About ONYX RUST"},
+        {"IDS_SETTINGS_GET_HELP_USING_CHROME",
+         "الحصول على مساعدة في ONYX RUST", "Get help with ONYX RUST"},
+        {"IDS_NTP_CUSTOMIZE_BUTTON_LABEL", "تخصيص ONYX RUST",
+         "Customize ONYX RUST"},
+        {"IDS_SIDE_PANEL_CUSTOMIZE_CHROME_TITLE", "تخصيص ONYX RUST",
+         "Customize ONYX RUST"},
     };
     for (const auto& e : kEntries) {
       if (cef_id_for_pack_string_name(e.name) == string_id &&
           string_id >= 0) {
-        string = e.value;
+        string = Arabic() ? e.ar : e.en;
         return true;
       }
     }
@@ -205,6 +223,41 @@ class BrandingHandler : public CefResourceBundleHandler {
     };
     static std::mutex mu;
     static std::vector<std::string> keep_alive;
+    // Settings/About uses an SVG product logo in current Chromium.
+    // Serve the approved PNG wrapped in SVG so that surface is ONYX too.
+    for (const char* name : {"IDR_PRODUCT_LOGO_SVG",
+                             "IDR_PRODUCT_LOGO_128PX_SVG",
+                             "IDR_PRODUCT_LOGO_ANIMATION_SVG"}) {
+      if (cef_id_for_pack_resource_name(name) != resource_id ||
+          resource_id < 0)
+        continue;
+      std::string png = ReadFile(g_exe_dir + "/onyx-rust-icon-256.png");
+      if (png.empty()) return false;
+      static const char kB64[] =
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      std::string encoded;
+      encoded.reserve(((png.size() + 2) / 3) * 4);
+      for (size_t i = 0; i < png.size(); i += 3) {
+        unsigned int v = static_cast<unsigned char>(png[i]) << 16;
+        if (i + 1 < png.size())
+          v |= static_cast<unsigned char>(png[i + 1]) << 8;
+        if (i + 2 < png.size()) v |= static_cast<unsigned char>(png[i + 2]);
+        encoded.push_back(kB64[(v >> 18) & 63]);
+        encoded.push_back(kB64[(v >> 12) & 63]);
+        encoded.push_back(i + 1 < png.size() ? kB64[(v >> 6) & 63] : '=');
+        encoded.push_back(i + 2 < png.size() ? kB64[v & 63] : '=');
+      }
+      std::string svg =
+          "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" "
+          "height=\"256\" viewBox=\"0 0 256 256\"><image width=\"256\" "
+          "height=\"256\" href=\"data:image/png;base64," +
+          encoded + "\"/></svg>";
+      std::lock_guard<std::mutex> lock(mu);
+      keep_alive.push_back(std::move(svg));
+      data = keep_alive.back().data();
+      data_size = keep_alive.back().size();
+      return true;
+    }
     for (const auto& e : kEntries) {
       if (cef_id_for_pack_resource_name(e.name) != resource_id ||
           resource_id < 0)
