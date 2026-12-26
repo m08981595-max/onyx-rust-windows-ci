@@ -190,6 +190,217 @@ jobs:
           if (-not (Test-Path $marker)) { throw "profile not preserved after uninstall" }
           Write-Host "uninstall clean, profile preserved"
 
+      - name: Live tab discard via Rust policy daemon + identity screenshots (Windows)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\OnyxRust-$env:ONYX_VERSION-stable\OnyxRustSetup.exe"
+          $onyxRoot = Join-Path $env:LOCALAPPDATA 'ONYX\ONYX-RUST'
+          $appDir = Join-Path $onyxRoot 'Application'
+          $exe = Join-Path $appDir 'onyx-rust.exe'
+          $shotDir = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-screenshot"
+          New-Item -ItemType Directory -Force -Path $shotDir | Out-Null
+          $policyDir = Join-Path (Get-Location) "crates\shell\cef-host\restart-policy"
+          $extLog = Join-Path $policyDir 'ext.log'
+          $measures = Join-Path $shotDir 'windows-discard-measures.txt'
+          Set-Content $measures "ONYX RUST Windows live discard measures (raw bytes)"
+          $serverProc = $null; $daemonProc = $null
+          function Shot([string]$Name) {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bmp.Save((Join-Path $shotDir $Name), [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+            Write-Host "screenshot $Name"
+          }
+          function MeasureWS([string]$Tag) {
+            $procs = @(Get-Process onyx-rust -ErrorAction SilentlyContinue)
+            $ws = ($procs | Measure-Object WorkingSet64 -Sum).Sum
+            if (-not $ws) { $ws = 0 }
+            $line = "MEASURE $Tag processes=$($procs.Count) workingSetBytes=$ws workingSetMB=$([math]::Round($ws/1MB,1))"
+            Write-Host $line
+            Add-Content $measures $line
+            foreach ($p in $procs) {
+              Add-Content $measures "  pid=$($p.Id) workingSetBytes=$($p.WorkingSet64) title='$($p.MainWindowTitle)'"
+            }
+            return $ws
+          }
+          function WaitMarker([string]$Marker, [int]$TimeoutSec) {
+            $deadline = (Get-Date).AddSeconds($TimeoutSec)
+            while ((Get-Date) -lt $deadline) {
+              if ((Test-Path $extLog) -and ((Get-Content $extLog -Raw -ErrorAction SilentlyContinue) -match [regex]::Escape($Marker))) {
+                Write-Host "marker $Marker seen"
+                return $true
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            Write-Host "marker $Marker TIMEOUT after ${TimeoutSec}s"
+            return $false
+          }
+          try {
+            & $setup --silent
+            if ($LASTEXITCODE -ne 0) { throw "setup --silent (discard step) failed $LASTEXITCODE" }
+            Start-Sleep -Seconds 3
+            Get-Process onyx-rust -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            if (-not (Test-Path $exe)) { throw "installed exe missing: $exe" }
+            $info = (Get-Item $exe).VersionInfo
+            Write-Host "identity exe ProductName=$($info.ProductName) FileDescription=$($info.FileDescription) ProductVersion=$($info.ProductVersion)"
+            if ($info.ProductName -ne 'ONYX RUST') { throw "exe identity not ONYX RUST" }
+            $unKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ONYX RUST'
+            $props = Get-ItemProperty $unKey
+            Write-Host "identity uninstall DisplayName=$($props.DisplayName) DisplayIcon=$($props.DisplayIcon) Publisher=$($props.Publisher) DisplayVersion=$($props.DisplayVersion)"
+            if ($props.DisplayName -ne 'ONYX RUST') { throw "uninstall DisplayName wrong" }
+            $desktop = [Environment]::GetFolderPath('Desktop')
+            foreach ($lnkPath in @((Join-Path $desktop 'ONYX RUST.lnk'),
+                (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ONYX RUST.lnk'))) {
+              if (-not (Test-Path $lnkPath)) { throw "shortcut missing: $lnkPath" }
+              $shell = New-Object -ComObject WScript.Shell
+              $lnk = $shell.CreateShortcut($lnkPath)
+              Write-Host "identity shortcut $lnkPath target=$($lnk.TargetPath) icon=$($lnk.IconLocation)"
+            }
+            # Rust policy daemon: same tab_policy.rs core, loopback + per-run token.
+            $daemonExe = Join-Path $env:RUNNER_TEMP 'policy-daemon.exe'
+            rustc -O (Join-Path $policyDir 'policy_daemon.rs') -o $daemonExe
+            if ($LASTEXITCODE -ne 0) { throw "policy daemon build failed" }
+            Write-Host "policy-daemon.exe $((Get-Item $daemonExe).Length) bytes"
+            $token = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+            $extDir = Join-Path $env:RUNNER_TEMP 'onyx-policy-ext'
+            if (Test-Path $extDir) { Remove-Item $extDir -Recurse -Force }
+            Copy-Item (Join-Path $policyDir 'ext') $extDir -Recurse
+            $swPath = Join-Path $extDir 'sw.js'
+            (Get-Content $swPath -Raw).Replace('__ONYX_POLICY_TOKEN__', $token) | Set-Content $swPath -NoNewline
+            if ((Get-Content $swPath -Raw) -match '__ONYX_POLICY_TOKEN__') { throw "token substitution failed" }
+            $serverProc = Start-Process -FilePath 'python' -ArgumentList @((Join-Path $policyDir 'heavy_server.py')) -WorkingDirectory $policyDir -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $shotDir 'heavy-server.log') -RedirectStandardError (Join-Path $shotDir 'heavy-server.err.log')
+            $env:ONYX_POLICY_TOKEN = $token
+            $env:ONYX_POLICY_MEM_OVERRIDE = '85'
+            $daemonProc = Start-Process -FilePath $daemonExe -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $shotDir 'policy-daemon.log') -RedirectStandardError (Join-Path $shotDir 'policy-daemon.err.log')
+            Start-Sleep -Seconds 3
+            try {
+              Invoke-WebRequest -Uri 'http://127.0.0.1:8932/decide' -Method Post -Body '{"tabs":[]}' -ContentType 'application/json' -UseBasicParsing | Out-Null
+              throw "unauthenticated /decide was NOT rejected"
+            } catch {
+              $code = $_.Exception.Response.StatusCode.value__
+              Write-Host "unauthenticated /decide rejected: $code"
+              if ($code -ne 403) { throw "unauthenticated /decide expected 403 got $code" }
+            }
+            $env:ONYX_POC_LOAD_EXTENSION = $extDir
+            $proc = Start-Process -FilePath $exe -ArgumentList '--url=http://127.0.0.1:8931/heavy?n=0&idle=0' -WorkingDirectory $appDir -PassThru
+            $deadline = (Get-Date).AddSeconds(60); $window = $null
+            while ((Get-Date) -lt $deadline) {
+              $window = Get-Process onyx-rust -ErrorAction SilentlyContinue |
+                Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              if ($window) { break }
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $window) { throw "no visible ONYX window for discard test" }
+            Write-Host "discard window title='$($window.MainWindowTitle)'"
+            if (-not (WaitMarker 'READY_BEFORE' 240)) { throw "READY_BEFORE never arrived; extension did not run" }
+            Start-Sleep -Seconds 3
+            $wsBefore = MeasureWS 'before-discard'
+            Shot 'windows-discard-before.png'
+            if (-not (WaitMarker 'DONE_POLICY' 120)) { throw "DONE_POLICY never arrived" }
+            Start-Sleep -Seconds 3
+            $wsAfter = MeasureWS 'after-discard'
+            Shot 'windows-discard-after.png'
+            if (-not (WaitMarker 'END' 120)) { throw "END never arrived (reactivation incomplete)" }
+            Start-Sleep -Seconds 3
+            $wsFinal = MeasureWS 'after-reactivate'
+            Shot 'windows-discard-final.png'
+            $delta = $wsAfter - $wsBefore
+            $pct = if ($wsBefore -gt 0) { [math]::Round(100.0 * $delta / $wsBefore, 1) } else { 0 }
+            $dline = "MEASURE delta-after-minus-before bytes=$delta percent=$pct"
+            Write-Host $dline; Add-Content $measures $dline
+            $logText = Get-Content $extLog -Raw
+            Copy-Item $extLog (Join-Path $shotDir 'windows-ext.log') -Force
+            foreach ($need in @('EXT_START','POLICY_RESPONSE status=200','DISCARD_OK','RELOADED')) {
+              if ($logText -notmatch [regex]::Escape($need)) { throw "ext log missing $need" }
+            }
+            $decisions = ([regex]::Matches($logText, 'DECISION id=')).Count
+            Write-Host "decisions from Rust daemon: $decisions"
+            if ($decisions -lt 11) { throw "expected >=11 daemon decisions, got $decisions" }
+            $discardedCount = 0
+            if ($logText -match 'DISCARDED_COUNT (\d+)') { $discardedCount = [int]$Matches[1] }
+            Write-Host "DISCARDED_COUNT $discardedCount"
+            if ($discardedCount -lt 2) { throw "expected >=2 discarded heavy tabs, got $discardedCount" }
+            $afterLines = Get-Content $extLog | Where-Object { $_ -match 'TAB after' }
+            $pinnedLine = $afterLines | Where-Object { $_ -match 'pinned=true' } | Select-Object -First 1
+            Write-Host "pinned after: $pinnedLine"
+            if (-not $pinnedLine -or $pinnedLine -match 'discarded=true') { throw "pinned tab was discarded or missing" }
+            if ($logText -match 'AUDIBLE_ESTABLISHED') {
+              $audLine = $afterLines | Where-Object { $_ -match 'audible=1' } | Select-Object -First 1
+              Write-Host "audible after: $audLine"
+              if ($audLine -match 'discarded=true') { throw "audible tab was discarded" }
+            } else {
+              Write-Host "AUDIBLE_NOT_ESTABLISHED_ON_WINDOWS (no audio endpoint or autoplay blocked); audible protection NOT TESTED here"
+            }
+            # Identity screenshots: window + taskbar, Start search, uninstall list.
+            Shot 'identity-window-taskbar.png'
+            try {
+              Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $cropH = 90
+              $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+              $rect = New-Object System.Drawing.Rectangle 0, ($bounds.Height - $cropH), $bounds.Width, $cropH
+              $crop = $bmp.Clone($rect, $bmp.PixelFormat)
+              $crop.Save((Join-Path $shotDir 'identity-taskbar-crop.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+              $g.Dispose(); $bmp.Dispose(); $crop.Dispose()
+              Write-Host "screenshot identity-taskbar-crop.png"
+            } catch { Write-Host "taskbar crop failed: $_" }
+            try {
+              [System.Windows.Forms.SendKeys]::SendWait('^{ESC}')
+              Start-Sleep -Seconds 2
+              [System.Windows.Forms.SendKeys]::SendWait('ONYX RUST')
+              Start-Sleep -Seconds 4
+              Shot 'identity-start-search.png'
+              [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+              Start-Sleep -Seconds 1
+              [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+            } catch { Write-Host "start search shot failed: $_" }
+            try {
+              Start-Process 'control.exe' -ArgumentList 'appwiz.cpl'
+              Start-Sleep -Seconds 5
+              [System.Windows.Forms.SendKeys]::SendWait('ONYX')
+              Start-Sleep -Seconds 2
+              Shot 'identity-uninstall-list.png'
+              Get-Process rundll32 -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
+              Start-Sleep -Seconds 1
+            } catch { Write-Host "uninstall list shot failed: $_" }
+            $window.Refresh()
+            [void]$window.CloseMainWindow()
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $deadline -and (Get-Process onyx-rust -ErrorAction SilentlyContinue)) {
+              Start-Sleep -Milliseconds 500
+            }
+            $left = @(Get-Process onyx-rust -ErrorAction SilentlyContinue)
+            if ($left.Count -gt 0) { throw "orphan onyx-rust processes after WM_CLOSE (discard step): $($left.Count)" }
+            Write-Host "lifecycle clean after discard test: 0 processes"
+          } finally {
+            Remove-Item Env:ONYX_POC_LOAD_EXTENSION -ErrorAction SilentlyContinue
+            Remove-Item Env:ONYX_POLICY_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:ONYX_POLICY_MEM_OVERRIDE -ErrorAction SilentlyContinue
+            if (Test-Path $extLog) { Copy-Item $extLog (Join-Path $shotDir 'windows-ext.log') -Force -ErrorAction SilentlyContinue }
+            Get-Process onyx-rust -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            if ($daemonProc -and -not $daemonProc.HasExited) { Stop-Process -Id $daemonProc.Id -Force -ErrorAction SilentlyContinue }
+            if ($serverProc -and -not $serverProc.HasExited) { Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 2
+            $installedSetup = Join-Path $appDir "$env:ONYX_VERSION\setup.exe"
+            if (Test-Path $installedSetup) {
+              & $installedSetup --uninstall --silent
+              Write-Host "uninstall (discard step) exit $LASTEXITCODE"
+              $deadline = (Get-Date).AddSeconds(60)
+              while ((Get-Date) -lt $deadline -and (Test-Path $appDir)) {
+                Start-Sleep -Milliseconds 500
+              }
+            }
+          }
+          if (Test-Path $appDir) { throw "Application still present after uninstall (discard step)" }
+          Write-Host "discard step uninstall clean"
+          Get-Content $measures | Write-Host
+
       - name: Upload installer artifact
         if: always()
         uses: actions/upload-artifact@v4
