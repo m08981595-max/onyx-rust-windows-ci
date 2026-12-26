@@ -64,8 +64,8 @@ static std::vector<std::pair<std::string, std::string>> FrecencyTiles() {
       "count=" + std::to_string(tiles.size()) + " " + order);
   return tiles;
 }
-static std::string StartPageHtml(int blocked, int edit_index = -2,
-                                 bool private_window = false) {
+static std::string StartPageHtml(int blocked, int edit_index,
+                                 bool private_window) {
   // صفحة بداية قريبة من Brave بهويتنا المحسنة (بندا
   // 32/33): بحث 540 (SearchBox.tsx)، بلاطة 72x107
   // وأيقونة 56 بنصف قطر 16 وفجوة 8 (gridSites)، إحصاء
@@ -112,7 +112,47 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
   std::string bg_css;
   if (!private_window && !g_profile.show_background_image) {
     bg_css = "#202124";
-  } else if (!private_window && !g_profile.background_color.empty()) {
+  } else if (!private_window &&
+             g_profile.background_type == "custom_image") {
+    // CORE-CUSTOMIZE-BACKGROUND-LIST: مخصصة عادية فقط،
+    // تُقرأ وتُتحقق من جديد عند كل عرض وتُضمَّن
+    // data URI محليًا (لا طلب شبكي ولا مخطط جديد)؛
+    // عشوائي يبدّل القائمة بإنتروبيا نظام عند كل فتح
+    // وأول صالح يُعرض فمفقود/فاسد يُتخطى، وكلها
+    // فاسدة/مفقودة تسقط للافتراضية بسجل صريح، وطبقة
+    // الافتراضية تحتها ففشل فكّ العارض لا يفرّغها.
+    // خاصة لا تقرأ ملف العادية أصلًا.
+    std::string bytes, reason, chosen;
+    onyx::CustomBackgroundInfo info;
+    int skipped = 0;
+    if (onyx::ChooseCustomBackground(
+            g_profile_dir, g_profile.custom_backgrounds,
+            g_profile.custom_background_random,
+            g_profile.custom_background,
+            onyx::CustomBackgroundEntropy(), &bytes, &info, &chosen,
+            &skipped, &reason)) {
+      bg_css = std::string(kPhotoOverlays[bg]) + ",url(data:" +
+               info.mime + ";base64," + onyx::Base64Encode(bytes) +
+               ") center/cover no-repeat fixed,url(data:image/jpeg;"
+               "base64," +
+               kNtpBackgroundJpegB64 +
+               ") -43px center/calc(100% + 43px) 100% no-repeat fixed";
+      Log("NTP_CUSTOM_BACKGROUND_SHOWN",
+          "name=" + chosen + " format=" + info.format + " bytes=" +
+              std::to_string(bytes.size()) + " random=" +
+              (g_profile.custom_background_random ? "1" : "0") +
+              " list=" +
+              std::to_string(g_profile.custom_backgrounds.size()) +
+              " skipped=" + std::to_string(skipped));
+    } else {
+      Log("NTP_CUSTOM_BACKGROUND_FALLBACK", "reason=" + reason);
+      bg_css = std::string(kPhotoOverlays[bg]) +
+               ",url(data:image/jpeg;base64," + kNtpBackgroundJpegB64 +
+               ") -43px center/calc(100% + 43px) 100% no-repeat fixed";
+    }
+  } else if (!private_window &&
+             g_profile.background_type == "color" &&
+             !g_profile.background_color.empty()) {
     bg_css = g_profile.background_color;
   } else {
     bg_css = std::string(kPhotoOverlays[bg]) +
@@ -202,6 +242,19 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
        ".cards{position:static;flex-direction:column;margin:22px 16px 40px}}"
        "@media (min-width:1600px){.wrap{max-width:880px;padding-top:88px}"
        "form{max-width:620px}.clock{font-size:76px}}"
+       // MTRR-04: إشعار إزالة بلاطة على NTP كما
+       // SiteRemovalNotification في Brave: شريط سفلي
+       // متمركز بنص وتراجع وإغلاق؛ شكله مؤقت حتى
+       // مقارنة جنب-بجنب وحكم عبد الله.
+       ".undo-notice{position:fixed;bottom:150px;left:50%;"
+       "transform:translateX(-50%);z-index:50;display:flex;"
+       "gap:18px;align-items:center;background:rgba(32,33,36,.94);"
+       "color:#e8eaed;border:1px solid rgba(255,255,255,.22);"
+       "border-radius:10px;padding:12px 20px;font-size:14px;"
+       "box-shadow:0 8px 30px rgba(0,0,0,.4);white-space:nowrap}"
+       ".undo-notice a{color:#8ab4f8;text-decoration:none;"
+       "font-weight:700}"
+       ".undo-notice .x{color:#e8eaed;font-weight:400}"
        ".choose{max-width:568px;margin:32px auto 0;background:#fff;color:#202124;"
        "border:1px solid rgba(199,178,128,.55);border-radius:18px;padding:22px;"
        "backdrop-filter:blur(10px);box-shadow:0 12px 36px rgba(0,0,0,.4)}"
@@ -346,6 +399,35 @@ static std::string StartPageHtml(int blocked, int edit_index = -2,
          L("إلغاء", "Cancel") + "</a></form>";
   }
   h += "</div></div>";
+  // MTRR-04: إشعار التراجع على NTP نفسه (لا رابط
+  // تخصيص فقط): يظهر بعد حجب frecency أو حذف مفضلة،
+  // وينتهي بعد 3ث كما notification.tsx في Brave
+  // (setTimeout 3000) أو بالإغلاق أو بالتراجع.
+  // انتهاؤه يُفحص عند العرض والفعل معًا في المضيف،
+  // وسكربت الصفحة يخفيه بصريًا عند المهلة نفسها.
+  if (!private_window && !g_ntp_undo.kind.empty() &&
+      NowS() < g_ntp_undo.expires_s) {
+    long long remain_ms = static_cast<long long>(
+        (g_ntp_undo.expires_s - NowS()) * 1000);
+    if (remain_ms < 0) remain_ms = 0;
+    h += "<div class=undo-notice role=alert id=ntp-undo-notice>"
+         "<span>" +
+         L("تمت إزالة الاختصار", "Shortcut removed") +
+         "</span><a href=\"onyx://newtab?action=tile-undo\">" +
+         L("تراجع", "Undo") + "</a>";
+    if (g_ntp_undo.kind == "blocked")
+      h += "<a href=\"onyx://newtab?action=tile-restore-blocked\">" +
+           L("استعادة الكل", "Restore all") + "</a>";
+    h += "<a class=x title=\"" + L("إغلاق", "Close") +
+         "\" aria-label=\"" + L("إغلاق", "Close") +
+         "\" href=\"onyx://newtab?action=tile-undo-dismiss\">×</a>"
+         "</div><script>setTimeout(function(){var e=document."
+         "getElementById('ntp-undo-notice');if(e)e.remove();}," +
+         std::to_string(remain_ms) + ");</script>";
+    Log("NTP_UNDO_NOTICE_SHOWN",
+        "kind=" + g_ntp_undo.kind +
+            " remain_ms=" + std::to_string(remain_ms));
+  }
   // WAVE11-UI: بطاقتا Stats/Rewards أسفل كما Brave
   // وترس تخصيص وحيد بزاوية النهاية. Talk/News خارج
   // NTP (محلي معلن). CORE-CUSTOMIZE: show_rewards
@@ -411,7 +493,128 @@ static std::string ChoiceLinks(const std::string& key,
          o.second + "</a>";
   return h + "</span>";
 }
-static std::string SettingsHtml() {
+// CORE-CUSTOMIZE-BACKGROUND-LIST: ضوابط قائمة الخلفية
+// المخصصة (حتى 48، عشوائي/مختارة، إزالة عنصر، إفراغ)
+// مشتركة بين التخصيص والمظهر. معاينة مصغرة data-URI
+// في التخصيص العادي فقط وبسقف تضمين معلن (512KiB
+// للصورة و2MiB مجموعًا؛ أكبر من ذلك بلاطة مرقمة لا
+// تضمين) لأن لا مخطط موارد فرعية عندنا كما
+// chrome://custom-wallpaper عند Brave. خاصة: لا عدد
+// ولا معاينة ولا أسماء من بروفايل العادية.
+static std::string CustomBackgroundControls(const std::string& base,
+                                            bool preview,
+                                            bool private_window) {
+  if (private_window)
+    return L("غير متاحة في النافذة الخاصة.",
+             "Not available in a private window.");
+  const auto& list = g_profile.custom_backgrounds;
+  bool using_custom = g_profile.background_type == "custom_image";
+  bool random = g_profile.custom_background_random;
+  std::string ctl =
+      std::string(using_custom && random
+                      ? L("عشوائي من القائمة", "Random from list")
+                  : using_custom ? L("مختارة الآن", "Selected")
+                  : !list.empty() ? L("محفوظة", "Saved")
+                                  : L("لا صورة", "None")) +
+      " (" + std::to_string(list.size()) + "/48)";
+  if (list.size() < onyx::kCustomBackgroundMaxList)
+    ctl += " <a class=choice href=\"" + base +
+           "?action=bg-choose\">" +
+           L("إضافة صور", "Add images") + "</a>";
+  else
+    ctl += " " + L("القائمة ممتلئة", "List full");
+  if (!list.empty() && !(using_custom && random))
+    ctl += " <a class=choice href=\"" + base +
+           "?action=bg-use-random\">" +
+           L("عشوائي", "Random") + "</a>";
+  if (using_custom)
+    ctl += " <a class=choice href=\"" + base +
+           "?action=bg-use-default\">" +
+           L("الافتراضية", "Default") + "</a>";
+  if (!list.empty())
+    ctl += " <a class=choice href=\"" + base +
+           "?action=bg-clear-customs\">" +
+           L("إفراغ القائمة", "Clear list") + "</a>";
+  if (!list.empty()) {
+    ctl += "<div style='display:flex;flex-wrap:wrap;gap:8px;"
+           "margin-top:8px'>";
+    size_t embedded = 0;
+    for (size_t i = 0; i < list.size(); ++i) {
+      const std::string& name = list[i];
+      bool selected = using_custom && !random &&
+                      name == g_profile.custom_background;
+      ctl += "<span style='display:inline-block;text-align:center;"
+             "font-size:12px'>";
+      std::string thumb;
+      if (preview) {
+        std::error_code ec;
+        auto size = std::filesystem::file_size(
+            onyx::CustomBackgroundPath(g_profile_dir, name), ec);
+        if (!ec && size <= (512u << 10) &&
+            embedded + size <= (2u << 20)) {
+          std::string bytes, reason;
+          onyx::CustomBackgroundInfo info;
+          if (onyx::ReadCustomBackground(g_profile_dir, name, &bytes,
+                                         &info, &reason)) {
+            embedded += bytes.size();
+            thumb = "<img alt='' width=72 height=44 "
+                    "style='object-fit:cover;border-radius:8px;"
+                    "display:block;border:2px solid " +
+                    std::string(selected ? "#1a73e8" : "#888") +
+                    "' src=\"data:" + info.mime + ";base64," +
+                    onyx::Base64Encode(bytes) + "\">";
+          }
+        }
+      }
+      if (thumb.empty())
+        thumb = "<span style='width:72px;height:44px;display:flex;"
+                "align-items:center;justify-content:center;"
+                "border-radius:8px;border:2px solid " +
+                std::string(selected ? "#1a73e8" : "#888") + "'>" +
+                std::to_string(i + 1) + "</span>";
+      ctl += thumb;
+      if (selected)
+        ctl += L("مختارة", "Selected");
+      else
+        ctl += "<a href=\"" + base +
+               "?action=bg-use-custom&name=" + name + "\">" +
+               L("استعمال", "Use") + "</a>";
+      ctl += " <a href=\"" + base +
+             "?action=bg-remove-custom-item&name=" + name +
+             "\" aria-label=\"" + L("إزالة", "Remove") + " " +
+             std::to_string(i + 1) + "\">" +
+             L("إزالة", "Remove") + "</a></span>";
+    }
+    ctl += "</div>";
+  }
+  if (!g_custom_background_notice.empty()) {
+    const std::string& n = g_custom_background_notice;
+    ctl += "<div class=muted role=alert>" +
+           std::string(
+               n == "too-large"
+                   ? L("صورة أكبر من 4MiB، لم تُحفظ.",
+                       "An image is larger than 4MiB; not saved.")
+               : n == "unsupported-format"
+                   ? L("صيغة غير مدعومة؛ JPG أو PNG أو GIF فقط.",
+                       "Unsupported format; JPG, PNG or GIF only.")
+               : n == "dimensions"
+                   ? L("أبعاد صورة خارج الحد، لم تُحفظ.",
+                       "Image dimensions are out of range; not saved.")
+               : n == "list-full"
+                   ? L("القائمة ممتلئة (48)، لم تُضف صورة أخرى.",
+                       "List is full (48); no more images added.")
+               : n == "missing"
+                   ? L("ملف صورة محفوظة مفقود؛ تُعرض الافتراضية.",
+                       "A saved image file is missing; showing the "
+                       "default.")
+                   : L("ملف فاسد أو غير مقروء، لم يُحفظ.",
+                       "A file is corrupt or unreadable; not saved.")) +
+           "</div>";
+  }
+  return ctl;
+}
+static std::string SettingsHtml(const std::string& section, int scroll,
+                                bool private_window) {
   // WAVE11-UI: إعدادات Brave 1.101.67 بنيويًا —
   // تنقّل 266 بترتيب Brave الحرفي (Sync غائب كانحراف
   // محلي معلن فقط)، محتوى 682 فاتح، الافتتاح على
@@ -576,17 +779,34 @@ static std::string SettingsHtml() {
        "<path d='M15.2 15.2 20 20'/></svg>"
        "<input id=q placeholder=\"" +
        L("ابحث في الإعدادات", "Search settings") + "\"></div>"
-       "<script>document.addEventListener('DOMContentLoaded',function(){"
+       // MTR-03: القسم/التمرير الابتدائيان من المضيف
+       // (مطبّعان هناك)؛ كل رابط حفظ داخلي يحمل القسم
+       // الحالي وموضع التمرير لحظة النقر فيعود إليهما.
+       "<script>var MTR_SEC='sec-" + section +
+       "';var MTR_SCROLL=" + std::to_string(scroll) +
+       ";document.addEventListener('DOMContentLoaded',function(){"
        "var secs=[];"
        "document.querySelectorAll('section[data-sec]').forEach(function(sec)"
        "{secs.push(sec);});"
        "function setActive(id){document.querySelectorAll('nav a')"
        ".forEach(function(x){x.classList.toggle('active',"
        "x.getAttribute('href')==='#'+id);});}"
-       "function show(id){secs.forEach(function(sec){"
+       "var cur='sec-get-started';"
+       "function show(id,sc){var ok=false;secs.forEach(function(sec){"
+       "if(sec.dataset.sec===id)ok=true;});"
+       "if(!ok)id='sec-get-started';cur=id;"
+       "secs.forEach(function(sec){"
        "sec.style.display=sec.dataset.sec===id?'':'none';});"
        "setActive(id==='sec-profile'?'sec-get-started':id);"
-       "window.scrollTo(0,0);document.title='SETTINGS_SECTION:'+id;}"
+       "window.scrollTo(0,sc||0);"
+       "document.title='SETTINGS_SECTION:'+id;}"
+       "document.addEventListener('click',function(e){"
+       "var a=e.target.closest?e.target.closest('a'):null;"
+       "if(!a)return;var href=a.getAttribute('href')||'';"
+       "if(href.indexOf('onyx://settings?')!==0)return;"
+       "if(href.indexOf('sec=')>=0)return;"
+       "a.setAttribute('href',href+'&sec='+cur.slice(4)+"
+       "'&scroll='+Math.round(window.scrollY||0));},true);"
        "document.querySelectorAll('nav a[href^=\"#sec-\"]')"
        ".forEach(function(a){a.addEventListener('click',function(e){"
        "e.preventDefault();show(a.getAttribute('href').slice(1));});});"
@@ -602,7 +822,7 @@ static std::string SettingsHtml() {
        "document.querySelectorAll('.row').forEach(function(r){"
        "r.style.display=r.textContent.toLowerCase().includes(q)?'':'none';});"
        "});"
-       "show('sec-get-started');});"
+       "show(MTR_SEC,MTR_SCROLL);});"
        "</script>";
   auto row = [&](const std::string& label, const std::string& sub,
                  const std::string& control, const char* cls = "") {
@@ -660,6 +880,7 @@ static std::string SettingsHtml() {
   row(L("تُظهر صفحة علامة التبويب الجديدة", "New tab page shows"), "",
       ChoiceLinks("ntp_shows",
                   {{"dashboard", L("لوحة المعلومات", "Dashboard")},
+                   {"homepage", L("الصفحة الرئيسية", "Homepage")},
                    {"blankpage", L("صفحة فارغة", "Blank page")}},
                   g_profile.ntp_shows),
       "first");
@@ -684,7 +905,9 @@ static std::string SettingsHtml() {
          L("سمِّ بروفايل ONYX RUST", "Name your ONYX RUST profile") +
          "<div style='margin-top:10px'>"
          "<form onsubmit=\"location.href='onyx://settings?set=profile_name:'"
-         "+encodeURIComponent(this.n.value);return false\">"
+         "+encodeURIComponent(this.n.value)"
+         "+'&sec=profile&scroll='+Math.round(window.scrollY||0);"
+         "return false\">"
          "<input class=nameinput name=n value=\"" + HtmlEscape(name) +
          "\"></form></div></div><div></div></div>"
          "<div class=row><div>" +
@@ -729,6 +952,36 @@ static std::string SettingsHtml() {
   row(L("إظهار شريط الإشارات المرجعية دائمًا",
         "Always show bookmarks bar"), "",
       ToggleLink("bookmarks_bar_always", g_profile.bookmarks_bar_always));
+  // MTRR-03: مفتاح Brave في المظهر (toolbar.html:
+  // settings-toggle-button pref-key=
+  // brave.location_bar_is_wide، نصه "Use wide
+  // address bar")؛ افتراضيه false فيبقى سقف 1080.
+  row(L("استخدام شريط عنوان عريض", "Use wide address bar"), "",
+      ToggleLink("location_bar_is_wide",
+                 g_profile.location_bar_is_wide));
+  // CORE-CUSTOMIZE-NEXT: زر الرئيسية كما toolbar.html
+  // (مفتاح ثم وجهة NTP/مخصص ثم حقل عنوان).
+  row(L("إظهار زر الصفحة الرئيسية", "Show home button"), "",
+      ToggleLink("show_home_button", g_profile.show_home_button));
+  if (g_profile.show_home_button) {
+    row(L("وجهة زر الرئيسية", "Home button goes to"), "",
+        ChoiceLinks("homepage_is_newtabpage",
+                    {{"true", L("صفحة علامة تبويب جديدة",
+                                "New Tab page")},
+                     {"false", L("عنوان مخصص", "Custom address")}},
+                    g_profile.homepage_is_newtabpage ? "true"
+                                                     : "false"));
+    if (!g_profile.homepage_is_newtabpage)
+      row(L("عنوان الصفحة الرئيسية", "Homepage address"), "",
+          "<form onsubmit=\"location.href="
+          "'onyx://settings?set=homepage_url:'"
+          "+encodeURIComponent(this.u.value)"
+          "+'&sec=appearance&scroll='+Math.round(window.scrollY||0);"
+          "return false\"><input class=nameinput name=u dir=ltr "
+          "value=\"" +
+              HtmlEscape(g_profile.homepage_url) +
+              "\" placeholder=\"https://example.com\"></form>");
+  }
   row(L("علامات التبويب العمودية", "Vertical tabs"), "",
       ToggleLink("vertical_tabs", g_profile.vertical_tabs));
   row(L("طي علامات التبويب العمودية", "Collapsed vertical tabs"), "",
@@ -772,6 +1025,18 @@ static std::string SettingsHtml() {
         "New Tab background image"), "",
       ToggleLink("show_background_image",
                  g_profile.show_background_image));
+  // CORE-CUSTOMIZE-BACKGROUND-LIST: نفس ضوابط قائمة
+  // التخصيص في المظهر بلا معاينة مضمنة هنا (المعاينة
+  // في التخصيص العادي فقط). CUSBLR-01: علم الخاصة
+  // الحقيقي يمر هنا كما التخصيص، فإعدادات الخاصة
+  // بلا عدد/حالة/روابط/بلاطات من قائمة العادية.
+  if (g_profile.show_background_image) {
+    row(L("صور خلفية مخصصة", "Custom background images"),
+        L("ملفات محلية JPG أو PNG أو GIF حتى 4MiB للصورة و48 صورة؛ تُنسخ إلى البروفايل.",
+          "Local JPG, PNG or GIF files up to 4MiB each, 48 images; copied into your profile."),
+        CustomBackgroundControls("onyx://settings", false,
+                                 private_window));
+  }
   row(L("صندوق بحث صفحة علامة التبويب الجديدة",
         "New Tab search box"), "",
       ToggleLink("show_search_box", g_profile.show_search_box));
@@ -788,7 +1053,7 @@ static std::string SettingsHtml() {
           "\" aria-label=\"" + L("صورة", "Image") +
           "\" style='width:26px;height:26px;border-radius:8px;"
           "display:block;border:2px solid " +
-          std::string(g_profile.background_color.empty() ? "#1a73e8"
+          std::string(g_profile.background_type == "brave" ? "#1a73e8"
                                                          : "#dadce0") +
           ";background:linear-gradient(135deg,#7fb3b0,#151E9A)' "
           "href=\"onyx://settings?set=background_color:\"></a>";
@@ -796,7 +1061,8 @@ static std::string SettingsHtml() {
       sw += "<a title=\"" + std::string(c) + "\" aria-label=\"" + c +
             "\" style='width:26px;height:26px;border-radius:8px;"
             "display:block;border:2px solid " +
-            std::string(g_profile.background_color == c ? "#1a73e8"
+            std::string(g_profile.background_type == "color" &&
+                              g_profile.background_color == c ? "#1a73e8"
                                                         : "#dadce0") +
             ";background:" + c +
             "' href=\"onyx://settings?set=background_color:" +
@@ -806,7 +1072,8 @@ static std::string SettingsHtml() {
             "\" aria-label=\"" + L("تدرج", "Gradient") +
             "\" style='width:26px;height:26px;border-radius:8px;"
             "display:block;border:2px solid " +
-            std::string(g_profile.background_color == c ? "#1a73e8"
+            std::string(g_profile.background_type == "color" &&
+                              g_profile.background_color == c ? "#1a73e8"
                                                         : "#dadce0") +
             ";background:" + c +
             "' href=\"onyx://settings?set=background_color:" +
@@ -817,7 +1084,7 @@ static std::string SettingsHtml() {
         "", sw);
   }
   if (g_profile.show_background_image &&
-      g_profile.background_color.empty())
+      g_profile.background_type == "brave")
     row(L("خلفية صفحة علامة التبويب الجديدة", "New Tab background"), "",
         "<a class=choice href=\"onyx://settings?action=bg-next\">" +
             L("التالية", "Next") + " (" +

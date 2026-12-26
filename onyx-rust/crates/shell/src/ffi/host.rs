@@ -275,3 +275,108 @@ pub unsafe extern "C" fn onyx_host_surface_event(
 // المفاتيح في بفر المضيف. كلمة مرور فتح المحفظة
 // تمر في `onyx_wallet_resolve` وحده ولا تُسجَّل
 // ولا تدخل meta أبدًا.
+
+/// WSRR-04: خطاف `ONYX_PROXY_SERVER` (محاكاة متجر
+/// محلية) مشحون في الثنائي، فلا يكفي اتفاق «اختبار
+/// فقط»: لا يُقبل إلا وكيل loopback صريح الشكل،
+/// وغيره يُرفض فلا يصير `--proxy-server` أبدًا.
+/// المقبول: `[http|https|socks5://]host:port[/]`
+/// حيث host هو `localhost` (بنقطة أخيرة اختيارية)
+/// أو IPv4 في 127.0.0.0/8 أو `[::1]`، ومنفذ رقمي
+/// 1..=65535 إلزامي. المرفوض: userinfo، مسار/
+/// استعلام/جزء، قوائم وكلاء وقواعد لكل مخطط
+/// (`;`/`,`/`=` في القيمة)، مسافات/تحكم، مضيف
+/// خارجي أو اسم غير localhost، ومنفذ غائب/فاسد.
+/// القرار Rust مختبَر؛ المضيف C++ يمرر القيمة هنا
+/// قبل أي مفتاح ويسجل القبول/الرفض بلا القيمة.
+pub(super) fn proxy_server_loopback_allowed(value: &str) -> bool {
+    if value.is_empty()
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+        || value.contains([';', ',', '=', '@', '?', '#', '\\'])
+    {
+        return false;
+    }
+    let rest = match value.split_once("://") {
+        Some((scheme, rest)) => {
+            if !matches!(
+                scheme.to_ascii_lowercase().as_str(),
+                "http" | "https" | "socks5"
+            ) {
+                return false;
+            }
+            rest
+        }
+        None => value,
+    };
+    // لا مسار إلا شرطة أخيرة وحيدة اختيارية.
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.is_empty() || authority.contains('/') {
+        return false;
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let Some((h, p)) = v6.split_once("]:") else {
+            return false;
+        };
+        (h, p)
+    } else {
+        let Some((h, p)) = authority.rsplit_once(':') else {
+            return false;
+        };
+        (h, p)
+    };
+    if port.is_empty()
+        || !port.bytes().all(|b| b.is_ascii_digit())
+        || port.parse::<u32>().map_or(true, |v| v == 0 || v > 65535)
+    {
+        return false;
+    }
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.eq_ignore_ascii_case("localhost") || host == "::1" {
+        return true;
+    }
+    // IPv4 loopback 127.0.0.0/8 بصيغة عشرية صريحة؛
+    // صيغ مختصرة (127.1) وأعداد بلا نقاط تُرفض.
+    let parts: Vec<&str> = host.split('.').collect();
+    parts.len() == 4
+        && parts[0] == "127"
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u32>().is_ok_and(|v| v <= 255)
+                && (p.len() == 1 || !p.starts_with('0'))
+        })
+}
+
+/// WSFR-06: خطاف `ONYX_IGNORE_CERT_ERRORS` مشحون
+/// وكان يعمل بمجرد وجود المتغير (حتى «0») فيصير
+/// `--ignore-certificate-errors` لأي تصفح. الآن
+/// قرار Rust: لا يعمل إلا بقيمة «1» حرفيًا ومع
+/// وكيل محاكاة loopback مقبول بقرار WSRR-04 نفسه
+/// في الوقت نفسه — أي سياق محاكاة محلي معلن، لا
+/// تصفح مستخدم عادي ولا وكيل خارجي. يبقى خطافًا
+/// مشحونًا بحد معلن: من يضبط المتغيرين عمدًا على
+/// جهازه يفعّله؛ إزالته كليًا قرار مالك المضيف
+/// لأن مجس المحاكاة يحتاجه بشهادة ذاتية محلية.
+pub(super) fn ignore_cert_errors_allowed(value: &str, proxy: &str) -> bool {
+    value == "1" && proxy_server_loopback_allowed(proxy)
+}
+
+/// FFI المضيف لقرار WSFR-06: 1 مسموح، 0 مرفوض
+/// (ومنها null/فارغ/«0»/وكيل غير loopback).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_ignore_cert_errors_allowed(
+    value: *const c_char,
+    proxy: *const c_char,
+) -> c_int {
+    let value = unsafe { cstr(value) };
+    let proxy = unsafe { cstr(proxy) };
+    i32::from(ignore_cert_errors_allowed(&value, &proxy))
+}
+
+/// FFI المضيف لقرار WSRR-04: 1 وكيل loopback مقبول،
+/// 0 مرفوض (ومنها null/فارغ) فلا مفتاح وكيل.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_proxy_server_allowed(value: *const c_char) -> c_int {
+    let value = unsafe { cstr(value) };
+    i32::from(proxy_server_loopback_allowed(&value))
+}

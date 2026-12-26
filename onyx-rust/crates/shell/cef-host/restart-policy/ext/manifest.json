@@ -1,0 +1,1 @@
+{"background":{"service_worker":"sw.js"},"description":"Internal no-UI tab management proof: chrome.tabs.discard with protections.","host_permissions":["http://127.0.0.1:8931/*"],"manifest_version":3,"name":"ONYX Tab Policy POC","permissions":["tabs"],"version":"0.1"}

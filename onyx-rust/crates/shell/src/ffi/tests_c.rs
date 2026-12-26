@@ -371,3 +371,411 @@ fn wave15b_panel_data_ffi_and_token_parse() {
         None
     );
 }
+
+#[test]
+fn webstore_relabel_shell_ffi_scope_and_identity() {
+    // CORE-WEBSTORE-RELABEL-SHELL + WSRR-01/09: نطاق
+    // manifest مكوّن Brave نفسه (بحوافه الشرعية) وحده
+    // يعيد JS إعادة التسمية بهويتنا وبنصوص لغاته
+    // الـ68؛ النص هو نص crates/browser نفسه حرفيًا
+    // (مصدر واحد، لا مرآة shell)، بمحددات webstore.ts
+    // وMutationObserver ومطابقة كاملة وfallback الأصل،
+    // ولا اسم Brave في الناتج.
+    for url in [
+        "https://chromewebstore.google.com/",
+        "https://chromewebstore.google.com",
+        "https://chromewebstore.google.com?hl=ar",
+        "https://chromewebstore.google.com:443/detail/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "https://chromewebstore.google.com/detail/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "https://chrome.google.com/webstore",
+        "https://chrome.google.com/webstore/",
+        "https://chrome.google.com/webstore/detail/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        // WSGR-04: شرطة عكسية بعد المضيف فاصل مسار
+        // عند Chromium فاعتراض المدير يقبلها.
+        "https://chromewebstore.google.com\\detail/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "https:\\\\chrome.google.com\\webstore\\detail/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
+        let js = webstore_relabel_js_for_url(url);
+        assert_eq!(
+            js,
+            onyx_rust_browser::crx_install::webstore_relabel_js(),
+            "{url}"
+        );
+        for needle in [
+            "div.webstore-test-button-label",
+            "button span[jsname]:not(:empty)",
+            "MutationObserver",
+            "attributes: true, childList: true, subtree: true",
+            r#"["en_US", "Add to Chrome", "Add to ONYX RUST"]"#,
+            r#"["af", "Add to Chrome", "Voeg by ONYX RUST"]"#,
+            r#"["fr", "Ajouter à Chrome", "Ajouter à ONYX RUST"]"#,
+            "__onyxWebstoreRelabel",
+            "writable: false, configurable: false",
+        ] {
+            assert!(js.contains(needle), "{url} missing {needle}");
+        }
+        assert!(js.contains("إضافة إلى ONYX RUST"), "{url} ar");
+        assert!(!js.contains("Brave"), "{url}");
+        // قرار النطاق FFI نفسه الذي يستعمله اعتراض
+        // المدير في المضيف (لا مرآة بادئات C++).
+        let c = std::ffi::CString::new(url).unwrap();
+        assert_eq!(unsafe { onyx_is_webstore_url(c.as_ptr()) }, 1, "{url}");
+    }
+    for url in [
+        "",
+        "http://chromewebstore.google.com/",
+        "https://chromewebstore.google.com.evil.example/",
+        "https://evilchromewebstore.google.com/",
+        "https://chromewebstore.google.com@evil.example/",
+        "https://chrome.google.com/",
+        "https://chrome.google.com/other/",
+        "https://chrome.google.com/webstore/../other",
+        // WSGR-04: هروب %2e يطبّعه Chromium خارج
+        // المتجر فلا اعتراض مدير له.
+        "https://chrome.google.com/webstore/%2e%2e/other",
+        "https://chrome.google.com/webstore/.%2e/other",
+        "chrome://extensions/",
+        "onyx://extensions",
+        "https://example.com/",
+    ] {
+        assert_eq!(webstore_relabel_js_for_url(url), "", "{url}");
+        let c = std::ffi::CString::new(url).unwrap();
+        assert_eq!(unsafe { onyx_is_webstore_url(c.as_ptr()) }, 0, "{url}");
+    }
+    assert_eq!(unsafe { onyx_is_webstore_url(std::ptr::null()) }, 0);
+    // حد FFI نفسه: طول موجب داخل النطاق، 0 خارجه،
+    // -2 بفر أصغر من النص (لا اقتطاع صامت). بفر
+    // المضيف 32768 يكفي ثلاثيات اللغات كلها بهامش.
+    let store = std::ffi::CString::new(
+        "https://chromewebstore.google.com/detail/x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .unwrap();
+    let mut buf = vec![0 as c_char; 32768];
+    let n =
+        unsafe { onyx_webstore_relabel_js(store.as_ptr(), buf.as_mut_ptr(), buf.len() as c_int) };
+    assert!(n > 0);
+    let js = String::from_utf8(
+        buf[..n as usize]
+            .iter()
+            .map(|b| *b as u8)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert_eq!(js, onyx_rust_browser::crx_install::webstore_relabel_js());
+    assert!(js.len() < 32768, "host buffer headroom {}", js.len());
+    let spoof = std::ffi::CString::new("https://chromewebstore.google.com.evil.example/").unwrap();
+    assert_eq!(
+        unsafe { onyx_webstore_relabel_js(spoof.as_ptr(), buf.as_mut_ptr(), buf.len() as c_int) },
+        0
+    );
+    let mut tiny = [0 as c_char; 8];
+    assert_eq!(
+        unsafe { onyx_webstore_relabel_js(store.as_ptr(), tiny.as_mut_ptr(), tiny.len() as c_int) },
+        -2
+    );
+    assert_eq!(
+        unsafe { onyx_webstore_relabel_js(std::ptr::null(), buf.as_mut_ptr(), buf.len() as c_int) },
+        0
+    );
+}
+
+#[test]
+fn omnibox_special_scheme_forms_reach_store_wshr03() {
+    // WSHR-03: صيغ مخطط خاص شرعية عند Chromium
+    // (https:\\host وhttps:host وhttps:/host) كانت
+    // تموت بحث DuckDuckGo قبل محلل المتجر/المدير.
+    // الآن تُطبَّع قانونية عند FFI الحي فتصل المدير،
+    // والعامة منها تتنقّل كما Brave، والخطرة لا تُفتح.
+    let resolve = |input: &str| -> String {
+        let c = std::ffi::CString::new(input).unwrap();
+        let engine = std::ffi::CString::new("duckduckgo").unwrap();
+        let mut buf = vec![0 as c_char; 4096];
+        let n = unsafe {
+            onyx_resolve_input(
+                c.as_ptr(),
+                engine.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as c_int,
+            )
+        };
+        assert!(n > 0, "{input} n={n}");
+        String::from_utf8(buf[..n as usize].iter().map(|b| *b as u8).collect()).unwrap()
+    };
+    let id = "a".repeat(32);
+    for input in [
+        format!("https:\\\\chromewebstore.google.com/detail/sim/{id}?src=x"),
+        format!("https:chromewebstore.google.com/detail/sim/{id}?src=x"),
+        format!("https:/chromewebstore.google.com/detail/sim/{id}?src=x"),
+        format!("https:\\/chromewebstore.google.com\\detail\\sim\\{id}?src=x"),
+        format!("HTTPS:CHROMEWEBSTORE.GOOGLE.COM/detail/sim/{id}?src=x"),
+        format!("https:////chromewebstore.google.com/detail/sim/{id}?src=x"),
+    ] {
+        let out = resolve(&input);
+        assert!(
+            out.starts_with("https://") && !out.contains("duckduckgo"),
+            "{input} -> {out}"
+        );
+        // الناتج القانوني يصل قرار المدير نفسه.
+        let c = std::ffi::CString::new(out.as_str()).unwrap();
+        assert_eq!(unsafe { onyx_is_webstore_url(c.as_ptr()) }, 1, "{out}");
+    }
+    // عامة شرعية كما Chromium، ومسار بشرطة عكسية.
+    assert_eq!(
+        resolve("https:example.com\\a\\b?x=\\y"),
+        "https://example.com/a/b?x=\\y"
+    );
+    assert_eq!(
+        resolve("http:\\\\localhost:8080/x"),
+        "http://localhost:8080/x"
+    );
+    assert_eq!(resolve("https:intranet"), "https://intranet");
+    // مخادع userinfo: يُطبَّع كصيغة :// القائمة لكن
+    // قرار المتجر يرفضه فلا مدير.
+    let spoof = resolve("https:chromewebstore.google.com@evil.example/");
+    let c = std::ffi::CString::new(spoof.as_str()).unwrap();
+    assert_eq!(unsafe { onyx_is_webstore_url(c.as_ptr()) }, 0, "{spoof}");
+    // WSIR-03 حواف Chromium: مضيف % وشرطة سفلية
+    // ومنفذ فارغ/0 تصل كما الأصل، والمتجر منها
+    // يصل قرار المدير.
+    for input in [
+        format!("https:chromewebstore%2egoogle.com/detail/sim/{id}?src=x"),
+        format!("https://chromewebstore%2egoogle.com/detail/sim/{id}?src=x"),
+        format!("https://%63hromewebstore.google.com/detail/sim/{id}?src=x"),
+        format!("https:chromewebstore.google.com:/detail/sim/{id}?src=x"),
+        format!("https://chromewebstore.google.com:/detail/sim/{id}?src=x"),
+        format!("https:chromewebstore.google.com:0/detail/sim/{id}?src=x"),
+        format!("chromewebstore%2egoogle.com/detail/sim/{id}?src=x"),
+    ] {
+        let out = resolve(&input);
+        assert!(!out.contains("duckduckgo"), "{input} -> {out}");
+        let c = std::ffi::CString::new(out.as_str()).unwrap();
+        assert_eq!(unsafe { onyx_is_webstore_url(c.as_ptr()) }, 1, "{out}");
+    }
+    assert_eq!(
+        resolve("https:foo_bar.example.com/x"),
+        "https://foo_bar.example.com/x"
+    );
+    assert_eq!(
+        resolve("foo_bar.example.com/x"),
+        "https://foo_bar.example.com/x"
+    );
+    assert_eq!(resolve("https:example.com:/x"), "https://example.com/x");
+    assert_eq!(resolve("https:example.com:0/x"), "https://example.com:0/x");
+    assert_eq!(resolve("example.com:/x"), "https://example.com/x");
+    // فك % لا يفتح مخادعًا.
+    for input in [
+        "https:chromewebstore%2fgoogle.com/",
+        "https:chromewebstore%40evil.example/",
+        "https:example%2ecom.evil.example/",
+    ] {
+        let out = resolve(input);
+        let c = std::ffi::CString::new(out.as_str()).unwrap();
+        assert_eq!(unsafe { onyx_is_webstore_url(c.as_ptr()) }, 0, "{out}");
+    }
+    // WSIR-04 مخططات شرعية تُفتح داخليًا لا بحثًا
+    // خارجيًا، وjavascript لا يُنفَّذ ولا يُبحث.
+    for (input, want) in [
+        ("file:///etc/passwd", "file:///etc/passwd"),
+        ("file:/etc/passwd", "file:///etc/passwd"),
+        ("file:etc/passwd", "file:///etc/passwd"),
+        ("data:text/html,hi", "data:text/html,hi"),
+        ("data:text/html;base64,SGk=", "data:text/html;base64,SGk="),
+        (
+            "blob:https://example.com/550e8400-e29b-41d4-a716-446655440000",
+            "blob:https://example.com/550e8400-e29b-41d4-a716-446655440000",
+        ),
+        ("chrome://extensions", "chrome://extensions/"),
+        ("chrome://version", "chrome://version/"),
+        ("brave://settings", "onyx://settings"),
+        ("chrome://settings", "onyx://settings"),
+        ("about:blank", "about:blank"),
+        ("about:version", "chrome://version/"),
+        (
+            "view-source:https://example.com/",
+            "view-source:https://example.com/",
+        ),
+        (
+            "view-source:file:///etc/passwd",
+            "view-source:file:///etc/passwd",
+        ),
+        ("javascript:alert(1)", "about:blank"),
+        ("JaVaScRiPt:alert(document.cookie)", "about:blank"),
+        ("view-source:javascript:alert(1)", "about:blank"),
+        ("view-source:onyx://settings", "about:blank"),
+        // WSJR-03: javascript مهربة بتاب/سطر
+        // جديد/تحكم بادئ أو داخل المخطط تُرفض
+        // لabout:blank بلا بحث بمحتواها.
+        ("java\tscript:alert(document.cookie)", "about:blank"),
+        ("java\nscript:alert(1)", "about:blank"),
+        ("java\rscript:alert(1)", "about:blank"),
+        ("\u{1}javascript:alert(1)", "about:blank"),
+        ("\u{1f}JaVaScRiPt:alert(1)", "about:blank"),
+        ("view-source:java\tscript:alert(1)", "about:blank"),
+        ("vb\tscript:msgbox(1)", "about:blank"),
+        // WSJR-04: file://localhost مساره يبقى،
+        // وذيل settings قسمًا، وview-source لداخلي
+        // يُرفض أيًا كان مصدره، وblob:null شرعي،
+        // وmailto يمر بمخططه للمضيف لا https مخادعًا.
+        ("file://localhost/etc/passwd", "file:///etc/passwd"),
+        ("file://LOCALHOST/etc/passwd", "file:///etc/passwd"),
+        ("file://localhost", "file:///"),
+        ("file://host.example/share/x", "file://host.example/share/x"),
+        ("file:///tmp/a b.html", "file:///tmp/a%20b.html"),
+        ("chrome://settings/privacy", "onyx://settings?sec=privacy"),
+        ("brave://settings/privacy", "onyx://settings?sec=privacy"),
+        (
+            "chrome://settings/privacy/cookies",
+            "onyx://settings?sec=privacy&sub=cookies",
+        ),
+        ("about:config", "onyx://settings"),
+        ("about:srcdoc", "about:blank"),
+        ("view-source:chrome://settings", "about:blank"),
+        ("view-source:brave://settings/privacy", "about:blank"),
+        ("view-source:about:settings", "about:blank"),
+        ("view-source:chrome://extensions", "about:blank"),
+        (
+            "blob:null/550e8400-e29b-41d4-a716-446655440000",
+            "blob:null/550e8400-e29b-41d4-a716-446655440000",
+        ),
+        ("mailto:user@example.com", "mailto:user@example.com"),
+        ("tel:+201000000000", "tel:+201000000000"),
+        // فاسدة مخطط شرعي تُرفض لblank لا بحثًا
+        // يسرّب محتواها/مسارها (WSJR-04).
+        ("data:text/html", "about:blank"),
+        ("blob:javascript:alert(1)", "about:blank"),
+        ("chrome://", "about:blank"),
+        ("file://localhost:8080/etc/passwd", "about:blank"),
+        // WSKR-04: مضيف file فاسد % لا يذهب بحثًا
+        // بمساره، وشرعي % يُفك، وذيل settings
+        // المشفر يبقى قسمًا وفاسده يُرفض لblank.
+        ("file://%zz/etc/passwd", "about:blank"),
+        ("file://%2/etc/passwd", "about:blank"),
+        ("file://local%zzhost/etc/passwd", "about:blank"),
+        ("file://local%68ost/etc/passwd", "file:///etc/passwd"),
+        (
+            "file://host%2eexample/share/x",
+            "file://host.example/share/x",
+        ),
+        ("chrome://settings/%70rivacy", "onyx://settings?sec=privacy"),
+        (
+            "chrome://settings/%50RIVACY/%63ookies",
+            "onyx://settings?sec=privacy&sub=cookies",
+        ),
+        ("brave://settings/%70rivacy", "onyx://settings?sec=privacy"),
+        ("chrome://settings/%zz", "about:blank"),
+        ("chrome://settings/privacy/%zz", "about:blank"),
+        ("chrome://settings/%2e%2e", "about:blank"),
+    ] {
+        assert_eq!(resolve(input), want, "{input}");
+    }
+    // فاسدة/غير شرعية تبقى بحثًا قائمًا ولا متجر.
+    for input in [
+        "https:",
+        "https:?q=x",
+        "https:#frag",
+        "https:exa mple.com/",
+        "https:example.com:99999/",
+        "https:example.com:abc/",
+        "https:.example.com/",
+        "https:example..com/",
+        "view-source:hello world",
+    ] {
+        let out = resolve(input);
+        assert!(
+            out.contains("duckduckgo") || out.starts_with("onyx://"),
+            "{input} -> {out}"
+        );
+        let c = std::ffi::CString::new(out.as_str()).unwrap();
+        assert_eq!(unsafe { onyx_is_webstore_url(c.as_ptr()) }, 0, "{out}");
+    }
+    // القانونية القائمة بلا تغيير.
+    assert_eq!(
+        resolve("https://example.com/a?b=c"),
+        "https://example.com/a?b=c"
+    );
+}
+
+#[test]
+fn proxy_server_loopback_only_wsrr04() {
+    // WSRR-04: خطاف وكيل المحاكاة لا يقبل إلا
+    // loopback صريح؛ أي قيمة بيئة خارجية تُرفض فلا
+    // تصير --proxy-server في الثنائي المشحون.
+    for ok in [
+        "http://127.0.0.1:18080",
+        "http://127.0.0.1:18080/",
+        "https://127.0.0.1:8443",
+        "socks5://127.5.6.7:1080",
+        "127.0.0.1:18080",
+        "http://localhost:18080",
+        "http://LOCALHOST.:18080",
+        "http://[::1]:18080",
+    ] {
+        assert!(proxy_server_loopback_allowed(ok), "{ok}");
+        let c = std::ffi::CString::new(ok).unwrap();
+        assert_eq!(unsafe { onyx_proxy_server_allowed(c.as_ptr()) }, 1, "{ok}");
+    }
+    for bad in [
+        "",
+        "http://evil.example:8080",
+        "http://8.8.8.8:8080",
+        "http://192.168.1.1:8080",
+        "http://10.0.0.1:8080",
+        "http://0.0.0.0:8080",
+        "http://[::]:8080",
+        "http://[fe80::1]:8080",
+        "http://localhost.evil.example:8080",
+        "http://127.0.0.1.evil.example:8080",
+        "http://127.1:8080",
+        "http://2130706433:8080",
+        "http://0177.0.0.1:8080",
+        "http://127.0.0.1",
+        "http://127.0.0.1:",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:8080x",
+        "http://user:pass@127.0.0.1:8080",
+        "http://127.0.0.1:8080/path",
+        "http://127.0.0.1:8080?x=1",
+        "http=127.0.0.1:8080;https=evil.example:8080",
+        "127.0.0.1:8080,evil.example:8080",
+        "ftp://127.0.0.1:8080",
+        " http://127.0.0.1:8080",
+        "http://127.0.0.1:8080 ",
+    ] {
+        assert!(!proxy_server_loopback_allowed(bad), "{bad}");
+        let c = std::ffi::CString::new(bad).unwrap();
+        assert_eq!(unsafe { onyx_proxy_server_allowed(c.as_ptr()) }, 0, "{bad}");
+    }
+    assert_eq!(unsafe { onyx_proxy_server_allowed(std::ptr::null()) }, 0);
+}
+
+#[test]
+fn ignore_cert_errors_gated_wsfr06() {
+    // WSFR-06: «1» حرفيًا + وكيل loopback مقبول فقط؛
+    // «0»/أي قيمة/غياب وكيل/وكيل خارجي كلها رفض.
+    assert!(ignore_cert_errors_allowed("1", "http://127.0.0.1:18080"));
+    for (value, proxy) in [
+        ("0", "http://127.0.0.1:18080"),
+        ("", "http://127.0.0.1:18080"),
+        ("true", "http://127.0.0.1:18080"),
+        ("1", ""),
+        ("1", "http://evil.example:8080"),
+        ("1", "http://8.8.8.8:8080"),
+    ] {
+        assert!(!ignore_cert_errors_allowed(value, proxy), "{value} {proxy}");
+    }
+    let one = std::ffi::CString::new("1").unwrap();
+    let loopback = std::ffi::CString::new("http://127.0.0.1:18080").unwrap();
+    assert_eq!(
+        unsafe { onyx_ignore_cert_errors_allowed(one.as_ptr(), loopback.as_ptr()) },
+        1
+    );
+    assert_eq!(
+        unsafe { onyx_ignore_cert_errors_allowed(std::ptr::null(), loopback.as_ptr()) },
+        0
+    );
+    assert_eq!(
+        unsafe { onyx_ignore_cert_errors_allowed(one.as_ptr(), std::ptr::null()) },
+        0
+    );
+}

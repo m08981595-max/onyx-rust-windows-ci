@@ -386,3 +386,48 @@ pub unsafe extern "C" fn onyx_link_services_rows(
 pub unsafe extern "C" fn onyx_link_reset_transient_state() {
     with_integration(|integration| integration.reset_transient_state());
 }
+
+/// إعادة تسمية زر المتجر لهويتنا (CORE-WEBSTORE-
+/// RELABEL-SHELL + WSRR-01/02/09): النص والنطاق
+/// مصدرهما الوحيد `crates/browser/src/crx_install.rs`
+/// (`webstore_relabel_js` بنصوص لغات Brave الـ68
+/// بهوية ONYX RUST وfallback الأصل، و`is_webstore_url`
+/// بحواف نطاقه)؛ لا مرآة ثانية في shell تتباعد.
+/// مكوّن مدمج كما الأصل: لا بوابة Shields، فالمضيف
+/// يحقنه في تبويب المتجر وفي نافذة المدير الأصلي
+/// (EXT-002) وفي الإطارات الفرعية ذات نطاق المتجر
+/// حتى لو Shields مطفأة للموقع. رابط خارج النطاقين
+/// يرجع فارغًا؛ لا http ولا نطاق مخادع.
+pub(super) fn webstore_relabel_js_for_url(url: &str) -> &'static str {
+    if onyx_rust_browser::crx_install::is_webstore_url(url) {
+        onyx_rust_browser::crx_install::webstore_relabel_js()
+    } else {
+        ""
+    }
+}
+
+/// FFI المضيف: هل الرابط نطاق متجر (قرار browser
+/// نفسه)؟ يستعمله اعتراض المدير في المضيف بدل مرآة
+/// بادئات C++ تتباعد عن حواف النطاق (WSRR-09).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_is_webstore_url(url: *const c_char) -> c_int {
+    let url = unsafe { cstr(url) };
+    i32::from(onyx_rust_browser::crx_install::is_webstore_url(&url))
+}
+
+/// FFI المضيف: JS إعادة التسمية في `out` إن كان الرابط
+/// صفحة متجر، و0 فارغًا لغيرها، و-2 تجاوز بفر صريح
+/// (لا اقتطاع صامت) و-1 بفر غير صالح كما `write_out`.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_webstore_relabel_js(
+    url: *const c_char,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    let url = unsafe { cstr(url) };
+    let js = webstore_relabel_js_for_url(&url);
+    if js.is_empty() {
+        return 0;
+    }
+    unsafe { write_out(js, out, cap) }
+}

@@ -50,7 +50,11 @@ pub(crate) use crate::engine::{EngineBoundary, EngineRequest, EngineTabId, Reque
 #[cfg(test)]
 use common::{alloc_out, write_out};
 #[cfg(test)]
+use host::{ignore_cert_errors_allowed, proxy_server_loopback_allowed};
+#[cfg(test)]
 use link::parse_farbling_token_hex;
+#[cfg(test)]
+use link::webstore_relabel_js_for_url;
 #[cfg(test)]
 use pages::{body_with_host_private, INTERNAL_POST_BODY_MAX};
 #[cfg(test)]

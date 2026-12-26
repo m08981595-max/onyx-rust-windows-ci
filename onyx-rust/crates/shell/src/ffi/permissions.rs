@@ -180,3 +180,179 @@ pub(super) fn percent_encode(s: &str) -> String {
 }
 
 // ---------- مرحلة 6: صفحات وأفعال وقرار تعليق ----------
+
+/// CORE-EXT-REGISTRY-UNIFY: ترحيل سجل الإضافات اليدوي
+/// إلى سجل Chromium وتطبيق طابور الأفعال الأصلية عند
+/// الإقلاع قبل CefInitialize حصرًا (المضيف يستدعيها
+/// غير خاصة فقط؛ Chromium يملك Preferences أثناء
+/// التشغيل). الخرج سطور تقرير آمنة للسجل.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_ext_registry_startup(
+    profile_dir: *const c_char,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    let dir = unsafe { cstr(profile_dir) };
+    let report = crate::extensions_stage5::apply_startup(std::path::Path::new(&dir));
+    unsafe { write_out(&report.lines().join("\n"), out, cap) }
+}
+
+/// CORE-EXT-PIN-POPUP: حسم pin وحده بعد CefShutdown
+/// (لا طابور أفعال ولا ترحيل عند الخروج).
+#[no_mangle]
+pub unsafe extern "C" fn onyx_ext_pin_shutdown(
+    profile_dir: *const c_char,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    let dir = unsafe { cstr(profile_dir) };
+    let line = match crate::extensions_stage5::apply_pin_at_shutdown(std::path::Path::new(&dir)) {
+        Ok(resolved) => {
+            // PINPR-06: حسم الخروج يعدّ legacy الباقي
+            // بمعرّفه وسببه سطرًا لكل واحد كما الإقلاع،
+            // لا عددًا وحده.
+            let mut out = format!(
+                "pin_migrated={} pin_applied={} pin_history_dropped={} pin_dropped={} pin_legacy_kept={} pin_legacy_dropped={} pin_pref_deduped={} pin_pref_garbage={} pin_pref_dropped={}",
+                resolved.migrated,
+                resolved.applied,
+                resolved.history_dropped,
+                resolved.dropped,
+                resolved.legacy_kept.len(),
+                resolved.legacy_dropped.len(),
+                resolved.pref_deduped,
+                resolved.pref_garbage,
+                resolved.pref_dropped.len(),
+            );
+            for (id, reason) in &resolved.legacy_kept {
+                out.push_str(&format!("\npin_legacy_kept id={id} reason={reason}"));
+            }
+            for (id, reason) in &resolved.legacy_dropped {
+                out.push_str(&format!("\npin_legacy_dropped id={id} reason={reason}"));
+            }
+            for (id, reason) in &resolved.pref_dropped {
+                out.push_str(&format!("\npin_pref_dropped id={id} reason={reason}"));
+            }
+            out
+        }
+        Err(reason) => format!("pin_shutdown_failed={reason}"),
+    };
+    unsafe { write_out(&line, out, cap) }
+}
+
+/// CORE-EXT-IMMEDIATE-ACTIONS: تحقق فعل فوري من
+/// قائمة سياق/puzzle بنفس حراس التبويب (مسجلة،
+/// لا مكوّن، لا ملك Secure، سجل مقروء) بلا كتابة؛
+/// التنفيذ الفوري عند المضيف بخدمة Chromium،
+/// وخاصة لا تستدعيه أصلًا.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_ext_validate_action(
+    profile_dir: *const c_char,
+    action: *const c_char,
+    id: *const c_char,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    let dir = unsafe { cstr(profile_dir) };
+    let action = unsafe { cstr(action) };
+    let id = unsafe { cstr(id) };
+    let line = match crate::extensions_stage5::validate_native_action(
+        std::path::Path::new(&dir),
+        &action,
+        &id,
+    ) {
+        Ok(enabled) => format!("ok=1 enabled={} id={id}", enabled as u8),
+        Err(reason) => format!("ok=0 reason={reason} id={id}"),
+    };
+    unsafe { write_out(&line, out, cap) }
+}
+
+/// نتيجة فعل فوري: طبقة جلسة وتنظيف طابور قديم
+/// وإشعار مرئي يطابق النتيجة (browser)، بلا طابور
+/// صامت عند الفشل.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_ext_immediate_result(
+    profile_dir: *const c_char,
+    action: *const c_char,
+    id: *const c_char,
+    ok: c_int,
+    detail: *const c_char,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    let dir = unsafe { cstr(profile_dir) };
+    let action = unsafe { cstr(action) };
+    let id = unsafe { cstr(id) };
+    let detail = unsafe { cstr(detail) };
+    let cleared = crate::pages_stage45::ext_immediate_notice(
+        std::path::Path::new(&dir),
+        &action,
+        &id,
+        ok != 0,
+        &detail,
+    );
+    let line = format!("cleared_pending={cleared} id={id}");
+    unsafe { write_out(&line, out, cap) }
+}
+
+/// السجل الموحد TSV لأسطح المضيف (شريط أدوات/puzzle/
+/// apps): id، اسم، إصدار، popup، أيقونة، مفعّلة،
+/// مثبّتة pin، مصدر (native/manual)، مسجلة، حالة
+/// ترحيل (native/ready/blocked:<code>/duplicate).
+/// مصدر واحد من Rust فلا مرآة قراءة C++ تتباعد عن
+/// التبويب، وapps لا تعدّ محظورًا/يتيمًا مثبتًا.
+#[no_mangle]
+pub unsafe extern "C" fn onyx_unified_extensions_tsv(
+    profile_dir: *const c_char,
+    out: *mut c_char,
+    cap: c_int,
+) -> c_int {
+    let dir = unsafe { cstr(profile_dir) };
+    let path = std::path::Path::new(&dir);
+    // CORE-EXT-PIN-POPUP: pin الفعال من تفضيل Chromium
+    // (`extensions.toolbar.pinned_extensions`) ونيته
+    // المطابَقة وlegacy لم يُستورد، بمصدر Rust واحد كما
+    // صفحة التبويب؛ لا قراءة ملف ONYX وحده بعد اليوم.
+    let pinned = crate::extensions_stage5::pinned_extension_ids(path);
+    let clean = |s: &str| {
+        s.chars()
+            .map(|c| {
+                if matches!(c, '\t' | '\n' | '\r') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect::<String>()
+    };
+    let rows: Vec<String> = crate::extensions_stage5::unified_extensions(path)
+        .iter()
+        .map(|e| {
+            format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                e.id,
+                clean(&e.name),
+                clean(&e.version),
+                clean(&e.popup),
+                clean(&e.icon_path),
+                e.enabled as u8,
+                pinned.contains(&e.id) as u8,
+                match e.source {
+                    crate::extensions_stage5::ExtSource::Native => "native",
+                    crate::extensions_stage5::ExtSource::ManualLegacy => "manual",
+                },
+                e.registered as u8,
+                match &e.migration {
+                    crate::extensions_stage5::MigrationStatus::Native => "native".to_string(),
+                    crate::extensions_stage5::MigrationStatus::Ready => "ready".to_string(),
+                    crate::extensions_stage5::MigrationStatus::DuplicateNative => {
+                        "duplicate".to_string()
+                    }
+                    crate::extensions_stage5::MigrationStatus::Blocked(code) => {
+                        format!("blocked:{code}")
+                    }
+                },
+            )
+        })
+        .collect();
+    unsafe { write_out(&rows.join("\n"), out, cap) }
+}
