@@ -354,7 +354,7 @@ jobs:
               [System.Windows.Forms.SendKeys]::SendWait('^{ESC}')
               Start-Sleep -Seconds 2
               [System.Windows.Forms.SendKeys]::SendWait('ONYX RUST')
-              Start-Sleep -Seconds 4
+              Start-Sleep -Seconds 12
               Shot 'identity-start-search.png'
               [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
               Start-Sleep -Seconds 1
@@ -369,20 +369,33 @@ jobs:
               Get-Process rundll32 -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
               Start-Sleep -Seconds 1
             } catch { Write-Host "uninstall list shot failed: $_" }
-            $window.Refresh()
-            [void]$window.CloseMainWindow()
+            # Let the 60s slow download finish so it cannot block WM_CLOSE.
+            Write-Host "waiting 35s for slow download to finish before close"
+            Start-Sleep -Seconds 35
+            $winNow = Get-Process onyx-rust -ErrorAction SilentlyContinue |
+              Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+            if ($winNow) {
+              Write-Host "closing window pid=$($winNow.Id) title='$($winNow.MainWindowTitle)'"
+              [void]$winNow.CloseMainWindow()
+            }
             $deadline = (Get-Date).AddSeconds(30)
             while ((Get-Date) -lt $deadline -and (Get-Process onyx-rust -ErrorAction SilentlyContinue)) {
               Start-Sleep -Milliseconds 500
             }
             $left = @(Get-Process onyx-rust -ErrorAction SilentlyContinue)
-            if ($left.Count -gt 0) { throw "orphan onyx-rust processes after WM_CLOSE (discard step): $($left.Count)" }
+            if ($left.Count -gt 0) {
+              Shot 'windows-close-blocked.png'
+              foreach ($lp in $left) { Write-Host "leftover pid=$($lp.Id) title='$($lp.MainWindowTitle)'" }
+              throw "orphan onyx-rust processes after WM_CLOSE (discard step): $($left.Count)"
+            }
             Write-Host "lifecycle clean after discard test: 0 processes"
           } finally {
             Remove-Item Env:ONYX_POC_LOAD_EXTENSION -ErrorAction SilentlyContinue
             Remove-Item Env:ONYX_POLICY_TOKEN -ErrorAction SilentlyContinue
             Remove-Item Env:ONYX_POLICY_MEM_OVERRIDE -ErrorAction SilentlyContinue
             if (Test-Path $extLog) { Copy-Item $extLog (Join-Path $shotDir 'windows-ext.log') -Force -ErrorAction SilentlyContinue }
+            $nativeLog = Join-Path $onyxRoot 'User Data\onyx-native.log'
+            if (Test-Path $nativeLog) { Copy-Item $nativeLog (Join-Path $shotDir 'windows-native.log') -Force -ErrorAction SilentlyContinue }
             Get-Process onyx-rust -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             if ($daemonProc -and -not $daemonProc.HasExited) { Stop-Process -Id $daemonProc.Id -Force -ErrorAction SilentlyContinue }
             if ($serverProc -and -not $serverProc.HasExited) { Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue }
