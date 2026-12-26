@@ -9,7 +9,7 @@
 class PdfCallback : public CefPdfPrintCallback {
  public:
   void OnPdfPrintFinished(const CefString& path, bool ok) override {
-    Log("PDF_DONE", std::string(ok ? "ok=1 " : "ok=0 ") + path.ToString());
+    Log("PDF_DONE", ok ? "ok=1" : "ok=0");  // WSJR-06: لا مسار
   }
  private:
   IMPLEMENT_REFCOUNTING(PdfCallback);
@@ -302,7 +302,8 @@ bool TabLifecycleController::HostBackForward(bool back) {
   tab->current_post = false;
   tab->last_active_s = NowS();
   host_->tabs().ArmPendingScroll(*tab);
-  host_->tabs().CreateTabBrowser(*tab, host_->tabs().LoadUrlFor(tab->url));
+  host_->tabs().CreateTabBrowser(*tab, host_->tabs().LoadUrlFor(tab->url, tab->settings_section,
+                                       tab->settings_scroll));
   Log(back ? "TABSTATE_HOST_BACK" : "TABSTATE_HOST_FORWARD",
       "from=" + std::to_string(from) + " to=" + std::to_string(target) +
           " entries=" + std::to_string(tab->nav.entries.size()) +
@@ -456,7 +457,8 @@ void TabLifecycleController::ResumeTab(size_t index) {
     tab.scroll_y = tab.nav.entries[tab.nav.index].scroll_y;
     host_->tabs().ArmPendingScroll(tab);
   }
-  host_->tabs().CreateTabBrowser(tab, host_->tabs().LoadUrlFor(tab.url));
+  host_->tabs().CreateTabBrowser(tab, host_->tabs().LoadUrlFor(tab.url, tab.settings_section,
+                                       tab.settings_scroll));
   Log("TAB_RESUMED",
       "index=" + std::to_string(index) + " " +
           SafeUrlForLog(tab.url) +
@@ -550,6 +552,16 @@ void SessionController::RunTestAction(const std::string& action,
     host_->strip().ToggleSidebarPanel(arg);
   } else if (action == "sidebar-on") {
     host_->strip().SetSidebarMode("on", false);
+  } else if (action == "resize") {
+    // PINP-05 اختبار فقط: تغيير حجم النافذة بنفس
+    // SetBounds الذي يستعمله مدير النوافذ فيمر
+    // OnWindowBoundsChanged الحقيقي؛ arg=WxH.
+    int w = 0, h = 0;
+    if (std::sscanf(arg.c_str(), "%dx%d", &w, &h) == 2 && w > 0 &&
+        h > 0 && host_->window_) {
+      host_->window_->SetBounds(CefRect(0, 0, w, h));
+      Log("TEST_RESIZE", std::to_string(w) + "x" + std::to_string(h));
+    }
   } else if (action == "fullscreen") {
     if (host_->window_)
       host_->window_->SetFullscreen(!host_->window_->IsFullscreen());
@@ -562,6 +574,16 @@ void SessionController::RunTestAction(const std::string& action,
     // التولبار (ShowDownloadsPanel) لقياس هوية chrome-aux
     // حيًا في سيناريو الذاكرة، لا مسار جانبي.
     if (!host_->downloads().dl_popup_) host_->downloads().ShowDownloadsPanel();
+  } else if (action == "ext-immediate") {
+    // CORE-EXT-IMMEDIATE-ACTIONS تجربة/اختبار فقط:
+    // arg=action:id بنفس حقن المضيف في إطار المدير
+    // الأصلي الذي تستعمله الأسطح، لا مسار جانبي.
+    size_t colon = arg.find(':');
+    if (colon != std::string::npos && !host_->private_window_)
+      onyx_ext::ProbeImmediateAction(arg.substr(0, colon),
+                                     arg.substr(colon + 1));
+  } else if (action == "ext-prefs-probe") {
+    onyx_ext::ProbeExtPrefs(host_->RequestContext());
   } else if (action == "once-new-private-window" ||
              action == "once-close-window") {
     // H1 اختبار فقط: أفعال مجدولة تُجدول في كل نافذة
@@ -1084,7 +1106,7 @@ void PageController::PrintActive(bool to_pdf) {
   settings.generate_tagged_pdf = true;
   settings.generate_document_outline = true;
   browser->GetHost()->PrintToPDF(path, settings, new PdfCallback());
-  Log("PDF_PRINT", path);
+  Log("PDF_PRINT", "started");  // WSJR-06: لا مسار
 }
 
 // لون رقاقة مجموعة من منطق Rust (لوحة Chromium/Brave).

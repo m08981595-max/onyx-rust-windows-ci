@@ -1295,6 +1295,14 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
 };
 
 int main(int argc, char* argv[]) {
+  // IMMRRR-01: --version قبل CefExecuteProcess/CefInitialize
+  // وبروفايل وشبكة — هوية المجسات تُتحقق بهذا الاستدعاء الآمن.
+  for (int i = 1; i < argc; ++i)
+    if (argv[i] && std::string(argv[i]) == "--version") {
+      std::printf("ONYX RUST stage1 CEF host (CEF 158 / Chromium 158)\n");
+      std::fflush(stdout);
+      return 0;
+    }
   g_t0 = std::chrono::steady_clock::now();
   CefMainArgs main_args(argc, argv);
   CefRefPtr<Stage1App> app(new Stage1App());

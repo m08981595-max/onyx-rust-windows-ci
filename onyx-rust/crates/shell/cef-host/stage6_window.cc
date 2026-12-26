@@ -8,7 +8,7 @@
 class PdfCallback : public CefPdfPrintCallback {
  public:
   void OnPdfPrintFinished(const CefString& path, bool ok) override {
-    Log("PDF_DONE", std::string(ok ? "ok=1 " : "ok=0 ") + path.ToString());
+    Log("PDF_DONE", ok ? "ok=1" : "ok=0");  // WSKR-03/05: لا مسار
   }
  private:
   IMPLEMENT_REFCOUNTING(PdfCallback);
@@ -590,7 +590,7 @@ void ShellWindow::PrintActive(bool to_pdf) {
   settings.generate_tagged_pdf = true;
   settings.generate_document_outline = true;
   browser->GetHost()->PrintToPDF(path, settings, new PdfCallback());
-  Log("PDF_PRINT", path);
+  Log("PDF_PRINT", "started");  // WSKR-03/05: لا مسار
 }
 void ShellWindow::RebuildTabStrip() {
   if (!tab_strip_) return;
@@ -1254,7 +1254,8 @@ bool ShellWindow::DownloadControl(
     g_pending_downloads.erase(it);
     UpsertDownloadRecord(DataDir(), id, record_url, record_name, 0, -1,
                          "in_progress");
-    Log("DOWNLOAD_DANGEROUS_CONFIRMED", record_name);
+    Log("DOWNLOAD_DANGEROUS_CONFIRMED",
+        "id=" + std::to_string(id));  // WSKR-05
     pending.callback->Continue(pending.path, false);
     return true;
   }

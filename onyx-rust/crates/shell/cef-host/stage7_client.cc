@@ -663,7 +663,8 @@ bool ShellClient::OnBeforeDownload(
     g_pending_downloads[id] = {callback, path, shell_->DataDir()};
     UpsertDownloadRecord(shell_->DataDir(), id, item->GetURL().ToString(),
                          name, 0, item->GetTotalBytes(), "pending-danger");
-    Log("DOWNLOAD_DANGEROUS_HELD", name + " id=" + std::to_string(id));
+    Log("DOWNLOAD_DANGEROUS_HELD",
+        "id=" + std::to_string(id));  // WSKR-05: لا اسم/مسار
     // TEAM9: تنزيل خطير بلا مصدر حكم = تحذير Unknown
     // معلّق في صفحة الأسطح، لا آمن أبدًا.
     std::string subject = item->GetURL().ToString();
@@ -675,8 +676,12 @@ bool ShellClient::OnBeforeDownload(
   UpsertDownloadRecord(shell_->DataDir(), id, item->GetURL().ToString(), name,
                        0, item->GetTotalBytes(), "in_progress");
   // لا query في السجل (قد تحمل رمز تنزيل) كما بقية الأسطح.
+  // WSKR-05: معرف ورابط آمن وحجم فقط، لا مسار
+  // تنزيل محلي ولا اسم ملف في السجل.
   Log("DOWNLOAD_START",
-      SafeUrlForLog(item->GetURL().ToString()) + " -> " + path +
+      "id=" + std::to_string(id) + " " +
+          SafeUrlForLog(item->GetURL().ToString()) +
+          " bytes=" + std::to_string(item->GetTotalBytes()) +
           (shell_->IsPrivate() ? " private" : ""));
   PushDownloadUi(shell_);
   callback->Continue(path, g_profile.ask_download_path &&
@@ -705,8 +710,10 @@ void ShellClient::OnDownloadUpdated(
         item->GetURL().ToString().c_str(), base.c_str(), full.c_str());
     if (gate == 0 || gate == 5 || gate == 6) {
       state = "complete";
-      if (gate == 5) Log("IPTC_STRIPPED", base);
-      if (gate == 6) Log("IPTC_STRIP_NOOP_OR_FAILED", base);
+      if (gate == 5) Log("IPTC_STRIPPED", "id=" + std::to_string(id));
+      if (gate == 6)
+        Log("IPTC_STRIP_NOOP_OR_FAILED",
+            "id=" + std::to_string(id));
       // TEAM11: حكم تهديد محلي بمحتوى الملف المكتمل
       // وقائمة البروفايل؛ حجب = حجر بإعادة تسمية لا
       // حذف، وغيره ليس «آمن» (لا مصدر سحابي بعد).
@@ -786,8 +793,9 @@ void ShellClient::OnDownloadUpdated(
       shell_->lifecycle().NoteDownloadActivity(browser->GetIdentifier(), 0);
   }
   if (final_state) {
-    Log("DOWNLOAD_DONE",
-        state + " " + full + " bytes=" + std::to_string(received));
+    Log("DOWNLOAD_DONE",  // WSKR-05: لا مسار كامل
+        state + " id=" + std::to_string(id) +
+            " bytes=" + std::to_string(received));
     g_download_callbacks.erase(id);
     last_written.erase(id);
     g_gate_retries.erase(id);
@@ -1009,7 +1017,7 @@ CefResourceRequestHandler::ReturnValue ShellClient::OnBeforeResourceLoad(
       WipeString(&body);
       return RV_CANCEL;
     }
-    Log("INTERNAL_SUBRESOURCE_BLOCKED", url.substr(0, url.find('?')));
+    Log("INTERNAL_SUBRESOURCE_BLOCKED", SafeUrlForLog(url));  // WSJR-06
     return RV_CANCEL;  // S23-01: لا subresource داخلي من الويب
   }
   // TEAM12: ws/wss تصل قرار Shields بنوع websocket
@@ -1239,7 +1247,7 @@ bool ShellClient::OnBeforeBrowse(CefRefPtr<CefBrowser> browser,
     // لا redirect ولا navigation ولا subframe.
     if (!frame->IsMain() ||
         !shell_->tabs().InternalNavigationAllowed(browser->GetIdentifier())) {
-      Log("INTERNAL_BLOCKED_FROM_WEB", url.substr(0, url.find('?')));
+      Log("INTERNAL_BLOCKED_FROM_WEB", SafeUrlForLog(url));  // WSJR-06
       return true;  // إلغاء التنقّل
     }
     // C6-INT-HOST: جسم POST لا يظهر في OnBeforeBrowse
@@ -1443,11 +1451,39 @@ bool ShellClient::OnProcessMessageReceived(
 bool ShellClient::OnConsoleMessage(CefRefPtr<CefBrowser> browser,
                                    cef_log_severity_t,
                                    const CefString& message,
-                                   const CefString&, int) {
+                                   const CefString& source, int) {
   // TEAM9: علامة جسر أحداث الصفحة وحدها تُعالج؛
   // الأصل يُؤخذ من إطار المتصفح لا نص الرسالة حتى
   // لا ينتحل موقع أصل غيره.
   std::string text = message.ToString();
+  // IMMR-01: علامة نتيجة فعل إضافات فوري في متصفح
+  // تبويب (صفحة ويب/content script/صفحة داخلية) ليست
+  // قناتها أبدًا؛ تُرفض معلنة هنا بلا أي تغيير
+  // أسطح/حالة، والقناة الوحيدة إطار مدير Chromium
+  // الموثوق في ExtClient ببوابته وnonce العشوائي.
+  // IMMRR-02: وسم الرفض بنوع الرسالة نفسه كما في
+  // ExtClient — تزوير SHUTDOWN يُسجَّل
+  // EXT_SHUTDOWN_REJECTED لا EXT_IMMEDIATE_REJECTED،
+  // فلا يضلّل السجل قارئه عن نوع المحاولة.
+  const bool ext_immediate =
+      text.rfind("ONYX_EXT_IMMEDIATE ", 0) == 0;
+  const bool ext_shutdown =
+      text.rfind("ONYX_EXT_SHUTDOWN ", 0) == 0;
+  if (ext_immediate || ext_shutdown) {
+    std::string url =
+        browser && browser->GetMainFrame()
+            ? browser->GetMainFrame()->GetURL().ToString()
+            : "";
+    onyx_ext::LogExtRejected(
+        ext_shutdown ? "EXT_SHUTDOWN_REJECTED"
+                     : "EXT_IMMEDIATE_REJECTED",
+        "tab-source",
+        "browser=" +
+            std::to_string(browser ? browser->GetIdentifier() : -1) +
+            " url=" + SafeUrlForLog(url) +
+            " source=" + SafeUrlForLog(source.ToString()));
+    return true;
+  }
   std::string url =
       browser && browser->GetMainFrame()
           ? browser->GetMainFrame()->GetURL().ToString()
@@ -1542,7 +1578,7 @@ bool ShellClient::OnBeforePopup(
   extra_info = shell_->BrowserExtraInfo("popup");
   std::string url = target_url.ToString();
   if (url.rfind("onyx://", 0) == 0) {
-    Log("INTERNAL_POPUP_BLOCKED", url.substr(0, url.find('?')));
+    Log("INTERNAL_POPUP_BLOCKED", SafeUrlForLog(url));  // WSJR-06
     return true;  // S23-01
   }
   return false;
@@ -1572,8 +1608,51 @@ void ShellClient::OnLoadingStateChange(CefRefPtr<CefBrowser> browser,
                                        bool is_loading, bool, bool) {
   shell_->page().LoadingStateChanged(browser->GetIdentifier(), is_loading);
 }
+// IMMRRRRRRR-01: إعادة تسمية زر المتجر في تبويب
+// الشل كانت معلّقة بحقنة العارض عند إنشاء السياق
+// وحدها (stage7_render.cc)، بينما نافذة المدير
+// تحقن أيضًا عند بدء/نهاية تحميل كل إطار
+// (ExtClient::InjectWebstoreRelabel). رابط إطار
+// فرعي قد لا يكون ملتزمًا بعد لحظة إنشاء سياقه
+// (about:blank/فارغ) فيرجع FFI النطاق صفرًا بلا
+// حقن ولا سجل، ولا سياق ثانٍ عند الالتزام فيبقى
+// الزر بلا إعادة تسمية طوال الجلسة — عيب استقرار
+// ظهر في تشغيلة متجر كاملة عند المراجعة المستقلة
+// (63/65، بلا سطر frame=sub) واختفى في الإعادة.
+// الحقن هنا عند بدء/نهاية تحميل كل إطار بالرابط
+// الملتزم يغلق الفجوة كما المدير؛ النص والنطاق
+// من FFI Rust وحده فخارج المتجر صفر حقن، والحقن
+// idempotent بمراقبين محدودين بعدد الحقنات
+// (WSGR-03) فلا يمنعه زرع حارس ولا يضاعف أثرًا.
+static void InjectWebstoreRelabelTab(CefRefPtr<CefFrame> frame,
+                                      const char* phase) {
+  if (!frame) return;
+  std::string url = frame->GetURL().ToString();
+  static thread_local char js_buf[32768];
+  int n = onyx_webstore_relabel_js(url.c_str(), js_buf,
+                                   sizeof(js_buf));
+  if (n > 0) {
+    frame->ExecuteJavaScript(std::string(js_buf, n), url, 0);
+    Log("WEBSTORE_RELABEL",
+        std::string("source=shell phase=") + phase +
+            (frame->IsMain() ? " frame=main" : " frame=sub") +
+            " url=" + SafeUrlForLog(url));
+  } else if (n < 0) {
+    Log("WEBSTORE_RELABEL_FAILED",
+        std::string("source=shell phase=") + phase +
+            (frame->IsMain() ? " frame=main" : " frame=sub") +
+            " code=" + std::to_string(n) +
+            " url=" + SafeUrlForLog(url));
+  }
+}
+void ShellClient::OnLoadStart(CefRefPtr<CefBrowser>,
+                              CefRefPtr<CefFrame> frame,
+                              CefLoadHandler::TransitionType) {
+  InjectWebstoreRelabelTab(frame, "load-start");
+}
 void ShellClient::OnLoadEnd(CefRefPtr<CefBrowser> browser,
                             CefRefPtr<CefFrame> frame, int status) {
+  InjectWebstoreRelabelTab(frame, "load-end");
   if (!frame->IsMain()) return;
   if (status < 400) shell_->fetch().HttpsFallbackFor(browser->GetIdentifier(), false);
   shell_->page().LoadEnded(browser->GetIdentifier(), frame->GetURL().ToString(),
@@ -1602,6 +1681,16 @@ bool ShellClient::OnPreKeyEvent(CefRefPtr<CefBrowser>,
   // TEAM14: Esc يغلق القائمة الداكنة وتركيزه في الصفحة
   // (قائمة سياق/تطبيق) ولا يصل الصفحة؛ بلا قائمة يمر
   // كما كان (إيقاف تحميل/خروج ملء شاشة).
+  if (event.windows_key_code == 27 && shell_ &&
+      shell_->menus().ExtPopupOpen()) {
+    CefPostTask(TID_UI, base::BindOnce(
+                            [](CefRefPtr<ShellWindow> shell) {
+                              shell->menus().DismissExtPopup("escape");
+                            },
+                            CefRefPtr<ShellWindow>(shell_)));
+    if (is_keyboard_shortcut) *is_keyboard_shortcut = true;
+    return true;
+  }
   if (event.windows_key_code == 27 && shell_ && shell_->menus().MenuOpen()) {
     CefPostTask(TID_UI, base::BindOnce(
                             [](CefRefPtr<ShellWindow> shell) {

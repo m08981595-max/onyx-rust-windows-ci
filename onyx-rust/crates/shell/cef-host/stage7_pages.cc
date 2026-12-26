@@ -5,6 +5,7 @@
 // هذا الملف: صفحات داخلية onyx:// + سجلات تنزيل + أسطح NTP/إعدادات
 
 #include "stage7_host.h"
+#include "stage7_extensions.h"  // سجل موحد لبلاطات apps
 
 
 // TEAM7-INTEGRATION + TEAM8-TF06: قصّ احتفاظ التاريخ
@@ -376,11 +377,55 @@ std::string Stage45PageHtml(const std::string& page,
                             query.c_str(), buf.data(),
                             static_cast<int>(buf.size()));
   if (n == -2) Log("PAGE_TOO_LARGE", page);
+  if (n <= 0) return "<p>error</p>";
+  std::string html(buf.data(), n);
+  // EXT-TITLE: صفحة تبويب الإضافات تحمل مدخلًا صريحًا
+  // للمدير الأصلي Chrome style (EXT-002) حيث يعمل
+  // التثبيت المباشر من المتجر بزر «Add to ONYX RUST»
+  // بهويتنا (CORE-WEBSTORE-RELABEL-SHELL: إعادة
+  // التسمية مربوطة داخل نافذة المدير نفسها كما في
+  // تبويب المتجر) وتظهر إضافات المتجر المثبتة فعلًا؛
+  // بلا هذا المدخل تضيع القدرة بعد حسم العنوان لصالح
+  // التبويب. خاصة: لا مدخل ولا مدير (كBrave).
+  if (page == "extensions" &&
+      query.find("private=1") == std::string::npos) {
+    bool ar = g_profile.Ar();
+    std::string entry =
+        std::string("<section class=\"storebar\" aria-label=\"") +
+        (ar ? "مدير الإضافات الأصلي"
+            : "Native extensions manager") +
+        "\"><span class=\"dev-title\" "
+        "style=\"color:inherit!important\">" +
+        (ar ? "مدير الإضافات الأصلي"
+            : "Native extensions manager") +
+        "</span><span class=\"dev-note\">" +
+        (ar ? "التثبيت المباشر من Chrome Web Store بزر "
+              "Add to ONYX RUST وإدارة إضافات المتجر "
+              "المثبتة"
+            : "Install directly from the Chrome Web Store "
+              "with Add to ONYX RUST; installed "
+              "extensions appear in the unified list "
+              "below with their state") +
+        "</span><form class=\"install\">"
+        "<a class=\"store-open\" href=\"onyx://extensions?"
+        "action=native-manager\">" +
+        (ar ? "فتح المدير الأصلي" : "Open native manager") +
+        "</a></form></section>";
+    size_t at = html.find("<main class=\"wrap\">");
+    if (at != std::string::npos) {
+      html.insert(at + std::string("<main class=\"wrap\">").size(),
+                  entry);
+      Log("EXTENSIONS_TAB",
+          std::string("native-entry=1 lang=") +
+              (g_profile.Ar() ? "ar" : "en"));
+    } else {
+      Log("EXTENSIONS_TAB", "native-entry=0 anchor-missing");
+    }
+  }
   // Fix D: كل صفحات Rust الداخلية (تنزيلات/إشارات/
   // مرحلتا 6 و7) تأخذ مظهر المحلل الواحد هنا، فلا
   // داكن/ذهبي منفصل عن الكروم والإعدادات.
-  return n > 0 ? ThemedInternalHtml(std::string(buf.data(), n))
-               : std::string("<p>error</p>");
+  return ThemedInternalHtml(html);
 }
 std::string Stage45Action(const std::string& page,
                                  const std::string& query,
@@ -398,6 +443,50 @@ std::string Stage45Action(const std::string& page,
   std::string log = n > 0 ? std::string(buf, n)
                           : (n == -2 ? "ACTION_LOG_TOO_LARGE" : "ACTION_FAILED");
   Log("STAGE45", log);  // سجل Rust بلا أسرار أبدًا
+  // CORE-EXT-PIN-POPUP: نية pin من صفحة الإضافات تُطبَّق
+  // فورًا في تفضيل Chromium الحي، لا عند الإقلاع وحده؛
+  // مجلد غير بروفايل العادية (خاصة) لا يلمسها أبدًا.
+  if (page == "extensions" && dir == g_profile_dir &&
+      log.rfind("EXTENSION_NATIVE_PIN_QUEUED", 0) == 0)
+    onyx_ext::SyncPinPending(dir);
+  // CORE-EXT-IMMEDIATE-ACTIONS: طلب تبويب متحقق منه
+  // في Rust ينفذه المضيف فورًا؛ النتيجة لنافذة
+  // عادية مسجلة تحدّث الأسطح، وغيابها يسجّل Rust
+  // وحده فلا نتيجة تضيع صامتة. خاصة dir مختلف فلا
+  // طلب أصلًا (رفض Rust أعلى).
+  if (page == "extensions" && dir == g_profile_dir) {
+    for (const char* action : {"disable", "enable", "remove"}) {
+      std::string prefix = std::string("EXTENSION_NATIVE_") +
+                           (action == std::string("disable")
+                                ? "DISABLE"
+                                : action == std::string("enable")
+                                      ? "ENABLE"
+                                      : "REMOVE") +
+                           "_REQUESTED id=";
+      if (log.rfind(prefix, 0) == 0) {
+        std::string id = log.substr(prefix.size());
+        std::string act = action;
+        onyx_ext::ImmediateExtAction(
+            act, id,
+            [act, id, dir](bool ok, const std::string& detail) {
+              auto& handler = onyx_ext::ImmediateHandlerSlot();
+              if (handler) {
+                handler(act, id, ok, detail);
+              } else {
+                static thread_local char buf[512];
+                int n = onyx_ext_immediate_result(
+                    dir.c_str(), act.c_str(), id.c_str(),
+                    ok ? 1 : 0, detail.c_str(), buf,
+                    sizeof(buf));
+                Log("EXT_IMMEDIATE_RESULT",
+                    n > 0 ? std::string(buf, n)
+                          : "result-failed");
+              }
+            });
+        break;
+      }
+    }
+  }
   return log;
 }
 
@@ -678,6 +767,37 @@ void ApplyPdfPreference(CefRefPtr<CefRequestContext> ctx,
                ? (read_back->GetBool() ? "true" : "false")
                : "unreadable"));
 }
+// CLAUSE40D-OPTIONS/بند 39: لا اقتراحات بحث
+// إطلاقًا ولا طلب قبل Enter. NTP الأصلية التي
+// يستبدل بها Chromium تبويب options عند
+// تعطيل/إزالة إضافتها كانت تجلب
+// www.google.com/complete/search?q= فارغًا
+// (zero-suggest prefetch، مقاس netlog)،
+// وبذر search.suggest_enabled=false في
+// البروفايل أوقفها وحدها مقاسًا. يُفرض
+// التفضيل كل إقلاع (global وخاصة) فلا
+// يعيده سطح Chromium صامتًا؛ بحث Enter إلى
+// محرك المستخدم لا يُمس.
+void ApplyNoSuggestPreference(CefRefPtr<CefRequestContext> ctx,
+                              const char* label) {
+  if (!ctx) {
+    Log("SUGGEST_PREF", std::string(label) + " no-context=1");
+    return;
+  }
+  CefRefPtr<CefValue> value = CefValue::Create();
+  value->SetBool(false);
+  CefString pref_error;
+  bool ok = ctx->SetPreference("search.suggest_enabled",
+                               value, pref_error);
+  CefRefPtr<CefValue> read_back =
+      ctx->GetPreference("search.suggest_enabled");
+  Log("SUGGEST_PREF",
+      std::string(label) + " search.suggest_enabled=false" +
+          " set_ok=" + (ok ? "1" : "0") + " read_back=" +
+          (read_back && read_back->GetType() == VTYPE_BOOL
+               ? (read_back->GetBool() ? "true" : "false")
+               : "unreadable"));
+}
 static std::string CleanField(std::string v) {
   for (auto& c : v) if (c == '\t' || c == '\n') c = ' ';
   return v;
@@ -874,11 +994,27 @@ static std::string HtmlEscape(const std::string& s) {
 
 // تفسير العنوان من omnibox.rs المختبر عبر FFI (R-01/R-05).
 std::string ResolveInput(const std::string& raw) {
-  char buf[4096];
+  // WSJR-06: بفر ديناميكي بحجم المدخل (ترميز
+  // بحث قد يثلّثه) فلا يموت data أكبر من 64KiB
+  // لصفحة تبويب جديد باقتطاع صامت، وحد صريح
+  // 2MiB كحد رابط Chromium: فوقه رفض معلن بسجل
+  // حجم فقط وabout:blank لا موت صامت ولا تسجيل
+  // محتوى.
+  constexpr size_t kMaxTypedInputBytes = 2 * 1024 * 1024;
+  if (raw.size() > kMaxTypedInputBytes) {
+    Log("RESOLVE_INPUT_TOO_LARGE",
+        "bytes=" + std::to_string(raw.size()) +
+            " limit=" + std::to_string(kMaxTypedInputBytes));
+    return "about:blank";
+  }
+  std::vector<char> buf(raw.size() * 3 + 8192);
   int n = onyx_resolve_input(raw.c_str(), g_profile.search_engine.c_str(),
-                             buf, sizeof(buf));
-  if (n > 0) return std::string(buf, n);
-  return "onyx://newtab";
+                             buf.data(), static_cast<int>(buf.size()));
+  if (n > 0) return std::string(buf.data(), n);
+  Log("RESOLVE_INPUT_FAILED", "code=" + std::to_string(n) +
+                                  " bytes=" +
+                                  std::to_string(raw.size()));
+  return "about:blank";
 }
 static const char* kPageCss =
     "body{background:#0a0a0a;color:#fff;font-family:sans-serif;margin:0}"
@@ -897,39 +1033,42 @@ std::string StartPageHtml(int blocked, int edit_index,
                           bool private_window) {
   return StartPageHtmlImpl(blocked, edit_index, private_window);
 }
-std::string SettingsHtml() { return ThemedInternalHtml(SettingsHtmlImpl()); }
+std::string NormalizeSettingsSection(const std::string& raw) {
+  static const char* kSecs[] = {
+      "get-started", "profile",     "appearance", "content",
+      "shields",     "privacy",     "web3",       "leo",
+      "search-engine", "extensions", "autofill",  "languages",
+      "downloads",   "accessibility", "system",   "reset",
+      "about"};
+  for (auto* s : kSecs)
+    if (raw == s) return raw;
+  return "get-started";
+}
+int NormalizeSettingsScroll(const std::string& raw) {
+  if (raw.empty() || raw.size() > 7 ||
+      raw.find_first_not_of("0123456789") != std::string::npos)
+    return 0;
+  int v = std::atoi(raw.c_str());
+  return v < 0 ? 0 : (v > 100000 ? 100000 : v);
+}
+std::string SettingsHtml(const std::string& section, int scroll,
+                         bool private_window) {
+  return ThemedInternalHtml(SettingsHtmlImpl(
+      NormalizeSettingsSection(section),
+      scroll < 0 ? 0 : (scroll > 100000 ? 100000 : scroll),
+      private_window));
+}
 
 // WAVE14-UI: صفحة onyx://apps الحقيقية (Brave:
 // brave://apps) بدل فتح extensions كما موجة 13:
 // بلاطات تطبيقات مدمجة تفتح صفحاتها الفعلية، وإضافات
-// مثبتة فعلًا من extensions.txt + manifest.json على
-// القرص (نفس مصدر صفحة الإضافات) بحالتها، وبحث يرشّح
+// مثبتة فعلًا من السجل الموحد (سجل Chromium + يدوي لم
+// يُرحَّل، نفس مصدر صفحة الإضافات) بحالتها، وبحث يرشّح
 // البلاطات. سطح فاتح كإعدادات Brave. حد معلن: تشغيل
 // إضافة كتطبيق مستقل غير متاح على CEF Alloy (نفس عائق
 // صفحة الإضافات) فبلاطتها تفتح إدارتها، ومتجر Chrome
 // غير متاح فلا بلاطة متجر وهمية.
-static std::string ManifestField(const std::string& text,
-                                 const char* key) {
-  std::string needle = std::string("\"") + key + "\"";
-  size_t pos = text.find(needle);
-  if (pos == std::string::npos) return "";
-  pos = text.find(':', pos + needle.size());
-  if (pos == std::string::npos) return "";
-  pos = text.find('"', pos);
-  if (pos == std::string::npos) return "";
-  std::string out;
-  for (size_t i = pos + 1; i < text.size() && out.size() < 80; i++) {
-    if (text[i] == '\\' && i + 1 < text.size()) {
-      out += text[++i];
-    } else if (text[i] == '"') {
-      break;
-    } else {
-      out += text[i];
-    }
-  }
-  return out;
-}
-static std::string AppsPageHtml() {
+static std::string AppsPageHtml(bool private_window) {
   bool ar = g_profile.Ar();
   std::string h = "<!doctype html><html lang=" + g_profile.lang +
       " dir=" + (ar ? "rtl" : "ltr") +
@@ -1015,37 +1154,40 @@ static std::string AppsPageHtml() {
   h += "</div><h2>" + L("إضافات مثبتة", "Installed extensions") +
        "</h2><div class=grid>";
   int installed = 0;
-  {
-    std::ifstream in(g_profile_dir + "/extensions.txt");
-    std::string line;
-    while (std::getline(in, line) && installed < 64) {
-      size_t tab = line.find('\t');
-      if (tab == std::string::npos) continue;
-      std::string path = line.substr(0, tab);
-      bool enabled = line.size() > tab + 1 && line[tab + 1] == '1';
-      std::ifstream mf(path + "/manifest.json");
-      if (!mf) continue;
-      std::string text((std::istreambuf_iterator<char>(mf)),
-                       std::istreambuf_iterator<char>());
-      if (text.size() > (1u << 20)) continue;
-      std::string name = ManifestField(text, "name");
-      if (name.empty() || name.rfind("__MSG_", 0) == 0) {
-        size_t slash = path.find_last_of('/');
-        name = slash == std::string::npos ? path : path.substr(slash + 1);
+  int unregistered = 0;
+  // EXTU-06: بلاطات «مثبتة» مسجلة أصلية أو يدوية
+  // جاهزة ترحيل فقط؛ محظورة/يتيمة في قسم منفصل لا
+  // تُعدّ مثبتة. خاصة: لا بلاطات عادية إطلاقًا.
+  std::string blocked_tiles;
+  if (!private_window) {
+    for (auto& e : onyx_ext::UnifiedExtensions(g_profile_dir)) {
+      bool is_installed =
+          (e.source == "native" && e.registered) ||
+          e.migration == "ready";
+      if (is_installed && installed >= 64) continue;
+      if (!is_installed && unregistered >= 64) continue;
+      std::string letter = e.name.empty() ? "?" : e.name.substr(0, 1);
+      std::string tile =
+          "<a class=tile href=\"onyx://extensions\" data-name=\"" +
+          HtmlEscape(e.name) +
+          "\"><div class=ic style=\"background:#80868b;"
+          "font-size:28px;font-weight:700\">" +
+          HtmlEscape(letter) + "</div><div class=nm>" +
+          HtmlEscape(e.name) + "</div><div class=sub>" +
+          HtmlEscape(e.version) +
+          (is_installed
+               ? (e.enabled ? L(" · مفعّلة", " · enabled")
+                            : L(" · معطلة", " · disabled"))
+               : L(" · محظورة/غير مسجلة",
+                   " · blocked/unregistered")) +
+          "</div></a>";
+      if (is_installed) {
+        h += tile;
+        installed++;
+      } else {
+        blocked_tiles += tile;
+        unregistered++;
       }
-      std::string version = ManifestField(text, "version");
-      std::string letter = name.empty() ? "?" : name.substr(0, 1);
-      h += "<a class=tile href=\"onyx://extensions\" data-name=\"" +
-           HtmlEscape(name) +
-           "\"><div class=ic style=\"background:#80868b;"
-           "font-size:28px;font-weight:700\">" +
-           HtmlEscape(letter) + "</div><div class=nm>" +
-           HtmlEscape(name) + "</div><div class=sub>" +
-           HtmlEscape(version) +
-           (enabled ? L(" · مفعّلة", " · enabled")
-                    : L(" · معطلة", " · disabled")) +
-           "</div></a>";
-      installed++;
     }
   }
   h += "</div>";
@@ -1054,14 +1196,18 @@ static std::string AppsPageHtml() {
          L("لا إضافات مثبتة بعد.", "No extensions installed yet.") +
          "</p>";
   }
+  if (unregistered > 0) {
+    h += "<h2>" +
+         L("محظورة أو غير مسجلة", "Blocked or unregistered") +
+         "</h2><div class=grid>" + blocked_tiles + "</div>";
+  }
   h += "<p><a class=manage href=\"onyx://extensions\">" +
        L("إدارة الإضافات وتثبيتها ›", "Manage and install extensions ›") +
        "</a></p><p class=muted>" +
-       L("تشغيل إضافة كتطبيق مستقل ومتجر Chrome غير متاحين على "
-         "CEF Alloy (عائق معلن)؛ بلاطة الإضافة تفتح إدارتها.",
-         "Running an extension as a standalone app and the Chrome "
-         "Web Store are unavailable on CEF Alloy (declared limit); "
-         "an extension tile opens its management page.") +
+       L("بلاطة الإضافة تفتح إدارتها في صفحة الإضافات؛ "
+         "التثبيت المباشر من المتجر في المدير الأصلي.",
+         "An extension tile opens its management page; "
+         "direct store install lives in the native manager.") +
        "</p></div><script>"
        "document.getElementById('q').addEventListener('input',"
        "function(e){var q=e.target.value.toLowerCase();"
@@ -1069,14 +1215,16 @@ static std::string AppsPageHtml() {
        "t.style.display=t.dataset.name.toLowerCase()"
        ".includes(q)?'':'none';});});"
        "</script></body></html>";
-  Log("APPS_PAGE", "builtin=8 installed=" + std::to_string(installed));
+  Log("APPS_PAGE", "builtin=8 installed=" + std::to_string(installed) +
+                     " unregistered=" + std::to_string(unregistered));
   return h;
 }
 
 // صفحتا onyx://version وonyx://shortcuts (Brave: brave://version
 // وbrave://settings/shortcuts) بقيم حقيقية من هذا البناء.
-std::string HostPageHtml(const std::string& page) {
-  if (page == "apps") return ThemedInternalHtml(AppsPageHtml());
+std::string HostPageHtml(const std::string& page, bool private_window) {
+  if (page == "apps")
+    return ThemedInternalHtml(AppsPageHtml(private_window));
   bool ar = g_profile.Ar();
   std::string h = "<!doctype html><html lang=" + g_profile.lang +
       " dir=" + (ar ? "rtl" : "ltr") +
@@ -1158,10 +1306,26 @@ std::string HostPageHtml(const std::string& page) {
               L("تنسيق الساعة", "Clock format"));
     toggle("show_background_image", g_profile.show_background_image,
            L("صورة خلفية صفحة البداية", "New Tab background image"));
+    // CORE-CUSTOMIZE-BACKGROUND-LIST: قائمة محلية كما
+    // backgroundImage.tsx/backgroundChooser.tsx (إضافة
+    // متعددة حتى 48/عشوائي/اختيار/إزالة عنصر/إفراغ)
+    // بحدود معلنة ومعاينة مصغرة؛ مخفي كله مع إيقاف
+    // الصورة كما مختار Brave، وخاصة بلا قائمة/معاينة.
+    if (g_profile.show_background_image) {
+      h += "<tr><td>" +
+           L("صور خلفية مخصصة", "Custom background images") +
+           "<div class=muted>" +
+           L("ملفات محلية JPG أو PNG أو GIF حتى 4MiB للصورة و48 صورة؛ تُنسخ إلى البروفايل.",
+             "Local JPG, PNG or GIF files up to 4MiB each, 48 images; copied into your profile.") +
+           "</div></td><td>" +
+           CustomBackgroundControls("onyx://customize", true,
+                                    private_window) +
+           "</td></tr>";
+    }
     // CUSR-04: «تالية» بلا أثر مرئي مع إيقاف الصورة أو
-    // لون مختار يغلبها فتختفي كما مختار Brave.
+    // لون/مخصصة مختارة تغلبها فتختفي كما مختار Brave.
     if (g_profile.show_background_image &&
-        g_profile.background_color.empty())
+        g_profile.background_type == "brave")
       h += "<tr><td>" + L("خلفية صفحة البداية", "New Tab background") +
            "</td><td><a href=\"onyx://customize?action=bg-next\">" +
            L("التالية", "Next") + " (" +
@@ -1178,13 +1342,25 @@ std::string HostPageHtml(const std::string& page) {
                {"frecency", L("الأكثر زيارة", "Frequently visited")}},
               g_profile.shortcuts_mode,
               L("مصدر الاختصارات", "Shortcuts source"));
-    if (!g_profile.blocked_shortcuts.empty())
+    if (!g_profile.blocked_shortcuts.empty()) {
       h += "<tr><td>" +
            L("مواقع محجوبة من الاختصارات", "Hidden shortcut sites") +
            " (" + std::to_string(g_profile.blocked_shortcuts.size()) +
-           ")</td><td><a href=\"onyx://customize?action="
+           ")</td><td>";
+      // MTR-05: تراجع عن آخر محظور وحده كما Brave
+      // (HandleUndoMostVisitedTileAction)، بجانب استعادة الكل.
+      bool last_still_blocked = false;
+      for (auto& b : g_profile.blocked_shortcuts)
+        last_still_blocked = last_still_blocked ||
+                             b == g_last_blocked_shortcut;
+      if (last_still_blocked)
+        h += "<a href=\"onyx://customize?action="
+             "tile-undo-block\">" +
+             L("تراجع عن آخر حجب", "Undo last hide") + "</a> ";
+      h += "<a href=\"onyx://customize?action="
            "tile-restore-blocked\">" +
            L("استعادة الكل", "Restore all") + "</a></td></tr>";
+    }
     toggle("show_search_box", g_profile.show_search_box,
            L("صندوق بحث صفحة البداية", "New Tab search box"));
     toggle("show_shields_stats", g_profile.show_stats,
@@ -1195,9 +1371,33 @@ std::string HostPageHtml(const std::string& page) {
            L("إخفاء بطاقات الأدوات", "Hide widget cards"));
     choices("ntp_shows",
             {{"dashboard", L("لوحة المعلومات", "Dashboard")},
+             {"homepage", L("الصفحة الرئيسية", "Homepage")},
              {"blankpage", L("صفحة فارغة", "Blank page")}},
             g_profile.ntp_shows,
             L("تُظهر صفحة البداية", "New Tab shows"));
+    // CORE-CUSTOMIZE-NEXT: رئيسة Brave — زر Home ووجهته
+    // وعنوان مخصص؛ الخيارات تختفي مع إيقاف الزر كما
+    // toolbar.html، وحقل العنوان مع الوجهة المخصصة فقط.
+    toggle("show_home_button", g_profile.show_home_button,
+           L("زر الصفحة الرئيسية", "Home button"));
+    if (g_profile.show_home_button) {
+      choices("homepage_is_newtabpage",
+              {{"true", L("صفحة علامة تبويب جديدة", "New Tab page")},
+               {"false", L("عنوان مخصص", "Custom address")}},
+              g_profile.homepage_is_newtabpage ? "true" : "false",
+              L("وجهة زر الرئيسية", "Home button goes to"));
+      if (!g_profile.homepage_is_newtabpage)
+        h += "<tr><td>" +
+             L("عنوان الصفحة الرئيسية", "Homepage address") +
+             "</td><td><form onsubmit=\"location.href="
+             "'onyx://customize?set=homepage_url:'"
+             "+encodeURIComponent(this.u.value);return false\">"
+             "<input name=u dir=ltr size=36 value=\"" +
+             HtmlEscape(g_profile.homepage_url) +
+             "\" placeholder=\"https://example.com\">"
+             "<button type=submit>" + L("حفظ", "Save") +
+             "</button></form></td></tr>";
+    }
     toggle("bookmarks_bar", g_profile.bookmarks_bar,
            L("شريط الإشارات على صفحة البداية",
              "Bookmarks bar on New Tab"));
@@ -1221,7 +1421,7 @@ std::string HostPageHtml(const std::string& page) {
          "</h2><div class=swatches>";
     // عينة الصورة أولًا (قيمة فارغة) ثم صلب/تدرج Brave.
     h += "<a class=\"sw" +
-         std::string(g_profile.background_color.empty() ? " sel" : "") +
+         std::string(g_profile.background_type == "brave" ? " sel" : "") +
          "\" style=\"background:linear-gradient(135deg,#7fb3b0,#151E9A)\""
          " title=\"" +
          L("صورة", "Image") +
@@ -1229,14 +1429,16 @@ std::string HostPageHtml(const std::string& page) {
          "\" href=\"onyx://customize?set=background_color:\"></a>";
     for (auto* c : onyx::kNtpSolidBackgrounds)
       h += "<a class=\"sw" +
-           std::string(g_profile.background_color == c ? " sel" : "") +
+           std::string(g_profile.background_type == "color" &&
+                       g_profile.background_color == c ? " sel" : "") +
            "\" style=\"background:" + c + "\" title=\"" + c +
            "\" aria-label=\"" + c +
            "\" href=\"onyx://customize?set=background_color:" +
            UrlEncode(c) + "\"></a>";
     for (auto* c : onyx::kNtpGradientBackgrounds)
       h += "<a class=\"sw" +
-           std::string(g_profile.background_color == c ? " sel" : "") +
+           std::string(g_profile.background_type == "color" &&
+                       g_profile.background_color == c ? " sel" : "") +
            "\" style=\"background:" + c + "\" title=\"" +
            L("تدرج", "Gradient") + "\" aria-label=\"" +
            L("تدرج", "Gradient") +
@@ -1287,8 +1489,14 @@ std::string HostPageHtml(const std::string& page) {
 }
 std::string InternalPageHtml(const std::string& page,
                                     const std::vector<std::string>& history,
-                                    bool bookmarks_bar) {
-  if (page == "Settings") return SettingsHtml();
+                                    bool bookmarks_bar,
+                                    const std::string& settings_section,
+                                    int settings_scroll,
+                                    bool private_window) {
+  if (page == "Settings")
+    return SettingsHtml(settings_section.empty() ? "get-started"
+                                                 : settings_section,
+                        settings_scroll, private_window);
   std::string h = "<!doctype html><html lang=" + g_profile.lang +
                   " dir=" + (g_profile.Ar() ? "rtl" : "ltr") +
                   "><head><meta charset=utf-8><title>" + page +

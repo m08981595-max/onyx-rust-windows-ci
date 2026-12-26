@@ -32,7 +32,9 @@ class TabController {
              const TabNavState& nav = TabNavState());
   void PollTabDrag();
   void StartTabDragPoll();
-  std::string LoadUrlFor(const std::string& url);
+  std::string LoadUrlFor(const std::string& url,
+                         const std::string& settings_section = "",
+                         int settings_scroll = 0);
   void CloseTab(size_t index);
   void ActivateTab(size_t index);
   // SOAK-04: فتح تبويبات الإقلاع المؤجلة على دفعات.

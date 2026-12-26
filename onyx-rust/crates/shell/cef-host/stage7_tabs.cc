@@ -240,8 +240,9 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   chrome().omnibox_->SetAccessibleName(rtl ? "شريط العنوان والبحث"
                                   : "Address and search bar");
   chrome().omnibox_->SetBackgroundColor(color::kPill);
-  // VIS-10: أقصى عرض شريط عنوان Brave ‏1080 عبر مفوّض
-  // العرض GetMaximumSize أدناه (لا SetMaximumSize للنص).
+  // VIS-10/MTR-02: أقصى عرض شريط عنوان Brave ‏1080
+  // افتراضيًا (kLocationBarMaxWidth في brave_toolbar_view.cc
+  // ما لم يفعّل المستخدم wide) عبر GetMaximumSize.
   window->SetThemeColor(CEF_ColorTextfieldBackground, color::kPill);
   // TEAM18: الحقل الممتلئ/المرور كانا رماديين
   // افتراضيين (#757575 باللقطة) لا لون الحبة.
@@ -260,7 +261,10 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
         onyx_location_bar_layout(
             g_opt.width, g_opt.width - design::kToolbarReserve, 240,
                                  &margin),
-        240, 1080);
+        240,
+        g_profile.location_bar_is_wide
+            ? g_opt.width - design::kToolbarReserve
+            : 1080);
     Log("LOCATION_BAR_LAYOUT",
         "width=" + std::to_string(chrome().omnibox_width_) +
             " margin=" + std::to_string(margin));
@@ -527,6 +531,9 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
   content_ = CefPanel::CreatePanel(new SizedPanelDelegate(0, 0, AppearanceColor(AppearancePalette().bg)));
   content_->SetBackgroundColor(AppearanceColor(AppearancePalette().bg));
   content_->SetToFillLayout();
+  // EXT-002: Chrome view يُنشأ كسولًا عند أول إظهار
+  // (إنشاؤه قبل إظهار النافذة لا ينشئ متصفحًا أبدًا،
+  // مثبت InstaBox2).
   // WAVE12-CHROME: شريط الإشارات بعرض النافذة تحت
   // التولبار كما Brave، والسكة أسفله في نهاية الاتجاه
   // (يمينًا EN، يسارًا AR) لا يسارًا دائمًا.
@@ -693,7 +700,7 @@ void ShellWindow::OnWindowCreated(CefRefPtr<CefWindow> window) {
         base::BindOnce(
             [](CefRefPtr<ShellWindow> self, std::string url) {
               if (self->closing_) return;  // H1
-              Log("NAVIGATE_AFTER_TEST", url.substr(0, url.find('?')));
+              Log("NAVIGATE_AFTER_TEST", SafeUrlForLog(url));  // WSJR-06
               // S7-03: حاكِ كتابة يدوية في شريط العنوان
               // (نص + تركيز) ثم Enter عبر NavigateActive،
               // حتى يثبت الاختبار نزع السر من الشريط نفسه.
@@ -755,6 +762,7 @@ bool ShellWindow::CanClose(CefRefPtr<CefWindow>) {
   return close_final_;
 }
 void ShellWindow::OnWindowDestroyed(CefRefPtr<CefWindow>) {
+  onyx_ext::ClearImmediateWindowHandler(this);
   // TABR-09/SUSP-07: هدم بلا CloseWindow (مسار نظام/
   // انهيار واجهة) لا يفقد الجلسة صامتًا؛ حفظ أخير
   // بالمرآة الموجودة، وخاصة لا تحفظ أبدًا.
@@ -800,7 +808,13 @@ void ShellWindow::OnWindowDestroyed(CefRefPtr<CefWindow>) {
   }
   --g_windows_open;
   Log("WINDOW_DESTROYED", "open=" + std::to_string(g_windows_open));
-  if (g_windows_open <= 0) CefQuitMessageLoop();
+  // EXT-TITLE: آخر نافذة رئيسية تغلق نافذة
+  // الإضافات الأصلية المخفية تدميرًا حقيقيًا،
+  // وحلقة الرسائل تنتهي عند تدميرها؛ بلا ذلك
+  // يعلّق CefShutdown على متصفحها الحي.
+  if (g_windows_open <= 0 &&
+      !onyx_ext::CloseExtWindowForShutdown())
+    CefQuitMessageLoop();
 }
 void ShellWindow::CloseWindow() {
   closing_ = true;  // SOAK-04: أوقف الفتح المتدرج قبل حفظ الجلسة
@@ -867,7 +881,20 @@ void RegisterNewTabView(bool private_window) {
   g_profile.background_index = bg;
   SaveProfileNow();
 }
-void TabController::LoadIntoTab(Tab& tab, const std::string& url) {
+void TabController::LoadIntoTab(Tab& tab, const std::string& url_in) {
+  // CORE-CUSTOMIZE-NEXT: shows=homepage كما
+  // NewTabShowsNavigationThrottle: تنقل NTP عادي صافٍ
+  // يحوَّل للرئيسية المخصصة؛ query فعل/تحرير/ضبط لا
+  // يحوَّل حتى لا تنكسر أفعال التخصيص، وخاصة لا ترث.
+  std::string url = url_in;
+  if (url == "onyx://newtab") {
+    std::string home = onyx::NewTabHomepageUrl(
+        g_profile, host_->private_window_);
+    if (!home.empty()) {
+      Log("NTP_HOMEPAGE_REDIRECT", SafeUrlForLog(home));
+      url = home;
+    }
+  }
   tab.has_pending_scroll = false;  // TABSTATE: تنقّل جديد يلغي الاستعادة
   // S7-03: query الفعل (قد تحمل سرًا) لا تبقى في عنوان
   // التبويب ولا الجلسة ولا شريط العنوان.
@@ -895,8 +922,19 @@ void TabController::LoadIntoTab(Tab& tab, const std::string& url) {
     std::string page = url.substr(7, url.find('?') == std::string::npos ? std::string::npos : url.find('?') - 7);
     std::string prev_title = tab.title;
     tab.title = InternalTabTitle(page);
+    // MTR-05: فعل مكتوب/متنقّل إليه على customize/settings
+    // (bg-next/تراجع حجب) يُنفذ كروابط الصفحة؛ روابط الصفحة
+    // نفسها تمر HandleInternalUrl أولًا فلا ازدواج.
+    if ((page == "customize" || page == "settings") &&
+        url.find("action=") != std::string::npos) {
+      auto params = onyx::QueryParams(url);
+      if (host_->private_window_)
+        Log("PRIVATE_SETTING_BLOCKED", page + "-action");
+      else if (host_->page().HandleNewTabAction(params))
+        SaveProfileNow();
+    }
     if (IsHostPage(page)) {
-      load = DataUrl(HostPageHtml(page));
+      load = DataUrl(HostPageHtml(page, host_->private_window_));
     } else if (IsInternalPage(page)) {
       std::string query;
       size_t q = url.find('?');
@@ -979,7 +1017,24 @@ void TabController::LoadIntoTab(Tab& tab, const std::string& url) {
                            : params["set"].substr(colon + 1));
         }
       }
-      load = DataUrl(InternalPageHtml("Settings", host_->history().history_, host_->strip().bookmarks_bar_on_));
+      // MTR-03: قسم/تمرير صريحان في الرابط يحدّثان حالة
+      // التبويب؛ غيابهما يبقي آخر قسم (حفظ ضابط يعيد
+      // التحميل بلا query فلا يقفز لـ«الخطوات الأولى»).
+      if (page == "settings" && params.count("sec")) {
+        tab.settings_section =
+            NormalizeSettingsSection(params["sec"]);
+        tab.settings_scroll =
+            NormalizeSettingsScroll(params.count("scroll")
+                                        ? params["scroll"]
+                                        : "");
+      }
+      Log("SETTINGS_RENDER",
+          "sec=" + tab.settings_section +
+              " scroll=" + std::to_string(tab.settings_scroll));
+      load = DataUrl(InternalPageHtml(
+          "Settings", host_->history().history_,
+          host_->strip().bookmarks_bar_on_, tab.settings_section,
+          tab.settings_scroll, host_->private_window_));
     }
   }
   if (tab.view && tab.view->GetBrowser()) {
@@ -992,13 +1047,15 @@ void TabController::LoadIntoTab(Tab& tab, const std::string& url) {
   host_->chrome().RefreshChrome();
   host_->session().SaveSession();
 }
-std::string TabController::LoadUrlFor(const std::string& url) {
+std::string TabController::LoadUrlFor(const std::string& url,
+                                      const std::string& settings_section,
+                                      int settings_scroll) {
   if (url == "onyx://newtab") return DataUrl(StartPageHtml(g_blocked_total, -2, host_->private_window_));
   if (url.rfind("onyx://", 0) == 0) {
     std::string page = url.substr(
         7, url.find('?') == std::string::npos ? std::string::npos
                                               : url.find('?') - 7);
-    if (IsHostPage(page)) return DataUrl(HostPageHtml(page));
+    if (IsHostPage(page)) return DataUrl(HostPageHtml(page, host_->private_window_));
     if (IsInternalPage(page)) {
       std::string query;
       size_t q = url.find('?');
@@ -1010,7 +1067,10 @@ std::string TabController::LoadUrlFor(const std::string& url) {
       return InternalLoadUrl(page, query, host_->DataDir(),
                              Stage45PageHtml(page, render_query, host_->DataDir()));
     }
-    return DataUrl(InternalPageHtml("Settings", host_->history().history_, host_->strip().bookmarks_bar_on_));
+    return DataUrl(InternalPageHtml(
+        "Settings", host_->history().history_,
+        host_->strip().bookmarks_bar_on_, settings_section,
+        settings_scroll, host_->private_window_));
   }
   return url;
 }
@@ -1020,6 +1080,14 @@ void TabController::OpenTab(const std::string& url_in, bool activate,
                           const std::string& group_name, bool muted,
                           int group_color, const TabNavState& nav_in) {
   std::string url = url_in;
+  if (url == "onyx://newtab") {
+    std::string home = onyx::NewTabHomepageUrl(
+        g_profile, host_->private_window_);
+    if (!home.empty()) {
+      Log("NTP_HOMEPAGE_REDIRECT", SafeUrlForLog(home));
+      url = home;
+    }
+  }
   if (url.rfind("onyx://", 0) == 0 && url.find('?') != std::string::npos) {
     // أفعال داخلية في رابط ابتدائي تُطبق قبل العرض
     auto params = onyx::QueryParams(url);
@@ -1092,7 +1160,7 @@ void TabController::OpenTab(const std::string& url_in, bool activate,
     std::string page = url.substr(7, url.find('?') == std::string::npos ? std::string::npos : url.find('?') - 7);
     tab.title = InternalTabTitle(page);
     if (IsHostPage(page)) {
-      load = DataUrl(HostPageHtml(page));
+      load = DataUrl(HostPageHtml(page, host_->private_window_));
       tab.url = SafeInternalTabUrl(url);
     } else if (IsInternalPage(page)) {
       std::string query;
@@ -1134,7 +1202,23 @@ void TabController::OpenTab(const std::string& url_in, bool activate,
         tab.url = SafeInternalTabUrl(url);
       }
     } else {
-      load = DataUrl(InternalPageHtml("Settings", host_->history().history_, host_->strip().bookmarks_bar_on_));
+      // MTR-03: رابط ابتدائي بقسم صريح يفتح عليه.
+      {
+        auto params = onyx::QueryParams(url);
+        if (params.count("sec")) {
+          tab.settings_section =
+              NormalizeSettingsSection(params["sec"]);
+          tab.settings_scroll = NormalizeSettingsScroll(
+              params.count("scroll") ? params["scroll"] : "");
+        }
+      }
+      Log("SETTINGS_RENDER",
+          "sec=" + tab.settings_section +
+              " scroll=" + std::to_string(tab.settings_scroll));
+      load = DataUrl(InternalPageHtml(
+          "Settings", host_->history().history_,
+          host_->strip().bookmarks_bar_on_, tab.settings_section,
+          tab.settings_scroll, host_->private_window_));
     }
   }
   if (tab.url.rfind("onyx://", 0) == 0)
@@ -1313,6 +1397,7 @@ void TabController::CloseTab(size_t index) {
 void TabController::ActivateTab(size_t index) {
   if (index >= tabs_.size()) return;
   bool activation_changed = active_ != index;
+  if (activation_changed) host_->menus().DismissExtPopup("tab-switch");
   if (active_ < tabs_.size() && active_ != index) {
     tabs_[active_].last_active_s = NowS();
     // TABSTATE: قياس تمرير/صوت/نموذج المغادَر فورًا حتى
@@ -1326,6 +1411,7 @@ void TabController::ActivateTab(size_t index) {
   for (size_t i = 0; i < tabs_.size(); ++i) {
     if (tabs_[i].view) tabs_[i].view->SetVisible(i == active_);
   }
+  if (host_->ext_view_) host_->ext_view_->SetVisible(false);
   host_->strip().RebuildTabStrip();
   host_->chrome().RefreshChrome();
   if (host_->window_) host_->window_->Layout();

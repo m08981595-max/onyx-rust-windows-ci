@@ -91,13 +91,16 @@ bool ShellClient::OnBeforeDownload(
     g_pending_downloads[id] = {callback, path, shell_->DataDir()};
     UpsertDownloadRecord(shell_->DataDir(), id, item->GetURL().ToString(),
                          name, 0, item->GetTotalBytes(), "interrupted");
-    Log("DOWNLOAD_DANGEROUS_HELD", name + " id=" + std::to_string(id));
+    Log("DOWNLOAD_DANGEROUS_HELD",
+        "id=" + std::to_string(id));  // WSKR-05: لا اسم/مسار
     return true;
   }
   UpsertDownloadRecord(shell_->DataDir(), id, item->GetURL().ToString(), name,
                        0, item->GetTotalBytes(), "in_progress");
-  Log("DOWNLOAD_START",
-      SafeUrlForLog(item->GetURL().ToString()) + " -> " + path +
+  Log("DOWNLOAD_START",  // WSKR-05: لا مسار تنزيل
+      "id=" + std::to_string(id) + " " +
+          SafeUrlForLog(item->GetURL().ToString()) +
+          " bytes=" + std::to_string(item->GetTotalBytes()) +
           (shell_->IsPrivate() ? " private" : ""));
   callback->Continue(path, false);
   return true;
@@ -123,8 +126,10 @@ void ShellClient::OnDownloadUpdated(
         item->GetURL().ToString().c_str(), base.c_str(), full.c_str());
     if (gate == 0 || gate == 5 || gate == 6) {
       state = "complete";
-      if (gate == 5) Log("IPTC_STRIPPED", base);
-      if (gate == 6) Log("IPTC_STRIP_NOOP_OR_FAILED", base);
+      if (gate == 5) Log("IPTC_STRIPPED", "id=" + std::to_string(id));
+      if (gate == 6)
+        Log("IPTC_STRIP_NOOP_OR_FAILED",
+            "id=" + std::to_string(id));
     } else {
       state = "in_progress";
       Log("DOWNLOAD_COMPLETION_BLOCKED",
@@ -152,8 +157,9 @@ void ShellClient::OnDownloadUpdated(
       std::to_string(id) + " " + std::to_string(item->GetReceivedBytes()) +
           "/" + std::to_string(item->GetTotalBytes()) + " " + state);
   if (final_state) {
-    Log("DOWNLOAD_DONE", state + " " + full + " bytes=" +
-                             std::to_string(item->GetReceivedBytes()));
+    Log("DOWNLOAD_DONE",  // WSKR-05: لا مسار كامل
+        state + " id=" + std::to_string(id) + " bytes=" +
+            std::to_string(item->GetReceivedBytes()));
     g_download_callbacks.erase(id);
     last_written.erase(id);
   }

@@ -897,6 +897,14 @@ bool PageController::HandleInternalUrl(int browser_id,
   auto params = onyx::QueryParams(url);
   std::string base = url.substr(0, url.find('?'));
   std::string page = base.rfind("onyx://", 0) == 0 ? base.substr(7) : "";
+  // MTR-03: رابط حفظ من الإعدادات يحمل قسمه وتمريره؛
+  // يُخزنان في التبويب قبل أي إعادة تحميل فيبقى مكانه.
+  if (page == "settings" && params.count("sec") && !from_panel) {
+    host_->tabs().tabs_[i].settings_section =
+        NormalizeSettingsSection(params["sec"]);
+    host_->tabs().tabs_[i].settings_scroll = NormalizeSettingsScroll(
+        params.count("scroll") ? params["scroll"] : "");
+  }
   // TEAM16: بوابة تنقّل صفحة الحساب (مرآة throttle
   // الأصل): رابط من صفحة ليس تنقّلًا علويًا تلقائيًا،
   // فالميزة المفتوحة تلغيه برابط غير صالح؛ الميزة
@@ -966,6 +974,21 @@ bool PageController::HandleInternalUrl(int browser_id,
   // CORE-CUSTOMIZE: customize صفحة مضيف؛ فعلها
   // (bg-next) يعالجه HandleNewTabAction أدناه لا
   // Stage45Action (كان يبتلعه فلا تتغير الخلفية).
+  // EXT-TITLE: مدخل المدير الأصلي من صفحة تبويب
+  // الإضافات (رابط داخلي فقط؛ S23-01 يمنع الويب من
+  // onyx:// أصلًا في OnBeforeBrowse). خاصة: رفض
+  // معلن وإبقاء التبويب، لا مدير ولا كتابة بروفايل.
+  if (page == "extensions" && params.count("action") &&
+      params["action"] == "native-manager") {
+    if (host_->private_window_) {
+      Log("PRIVATE_SETTING_BLOCKED", "extensions-native-manager");
+      reload_target(base);
+    } else {
+      host_->ShowExtensions("chrome://extensions/");
+    }
+    host_->chrome().RefreshChrome();
+    return true;
+  }
   if (page != "customize" && IsInternalPage(page) &&
       params.count("action")) {
     std::string query = url.find('?') == std::string::npos
@@ -1130,7 +1153,8 @@ bool DownloadsController::DownloadControl(
     g_pending_downloads.erase(it);
     UpsertDownloadRecord(host_->DataDir(), id, record_url, record_name, 0, -1,
                          "in_progress");
-    Log("DOWNLOAD_DANGEROUS_CONFIRMED", record_name);
+    Log("DOWNLOAD_DANGEROUS_CONFIRMED",
+        "id=" + std::to_string(id));  // WSKR-05
     pending.callback->Continue(pending.path, false);
     return true;
   }
@@ -1200,7 +1224,8 @@ void DownloadsController::DownloadOpenReveal(uint32_t id, const std::string& nam
   // اسم أساسي فقط وملف داخل مجلد تنزيلات النافذة فعلًا.
   if (name.empty() || name.find('/') != std::string::npos ||
       name.find("\\") != std::string::npos || name == "." || name == "..") {
-    Log("DOWNLOAD_OPEN_REJECTED", name);
+    Log("DOWNLOAD_OPEN_REJECTED",
+        "id=" + std::to_string(id));  // WSKR-05
     return;
   }
   std::error_code ec;
@@ -1208,7 +1233,8 @@ void DownloadsController::DownloadOpenReveal(uint32_t id, const std::string& nam
   auto path = std::filesystem::weakly_canonical(dir / name, ec);
   if (ec || path.parent_path() != dir ||
       !std::filesystem::is_regular_file(path, ec)) {
-    Log("DOWNLOAD_OPEN_REJECTED", name);
+    Log("DOWNLOAD_OPEN_REJECTED",
+        "id=" + std::to_string(id));  // WSKR-05
     return;
   }
   std::string target = reveal ? dir.string() : path.string();

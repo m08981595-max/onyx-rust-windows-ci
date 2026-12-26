@@ -47,6 +47,11 @@ class PageController {
                      const std::string& detail = "");
   void ApplySetting(const std::string& key, const std::string& val);
   bool HandleNewTabAction(const std::map<std::string, std::string>& params);
+  // CORE-CUSTOMIZE-BACKGROUND-LIST: نتيجة منتقي ملفات
+  // الصور المخصصة المتعدد (فارغ = إلغاء)؛ إضافة
+  // للقائمة حتى 48 بتحقق/نسخ/حفظ أو رفض معلن لكل ملف.
+  void OnCustomBackgroundChosen(
+      const std::vector<std::string>& paths);
   void SavePageHtml();
   void OpenDevTools();
   void CopyTextViaPage(const std::string& text);

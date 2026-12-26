@@ -697,7 +697,8 @@ void TabStripController::RebuildSidebar() {
   // نهاية الاتجاه من هيكل النافذة (stage7_tabs.cc).
   struct Item { icon::Kind ic; int id; const char* ar; const char* en; };
   static const Item kItems[] = {
-      {icon::kLeo, kBtnLeo, "Leo AI", "Leo AI"},
+      {icon::kLeo, kBtnLeo, "مساعد ONYX (واجهة فقط)",
+       "ONYX Assistant (interface only)"},
       {icon::kTalk, kBtnSidebarBase + 7, "المكالمات", "Brave Talk"},
       {icon::kWallet, kBtnWallet, "المحفظة", "Wallet"},
       {icon::kBookmark, kBtnSidebarBase + 0, "الإشارات", "Bookmarks"},
@@ -1028,7 +1029,9 @@ void PageController::ApplySetting(const std::string& key,
       "show_clock", "show_shortcuts", "show_rewards",
       "show_background_image", "show_search_box", "hide_all_widgets",
       "shields_enabled_default", "gpc_enabled", "ask_download_path",
-      "vertical_tabs", "vertical_collapsed", "sidebar_on"};
+      "vertical_tabs", "vertical_collapsed", "sidebar_on",
+      "location_bar_is_wide", "show_home_button",
+      "homepage_is_newtabpage"};
   for (auto* k : kBoolKeys) {
     if (key == k && val != "true" && val != "false") {
       Log("SETTING_REJECTED", key + "=" + val);
@@ -1075,7 +1078,39 @@ void PageController::ApplySetting(const std::string& key,
       return;
     }
     g_profile.background_color = val;
+    // نوع Brave الثلاثي: لون مختار=color، وعينة
+    // الصورة الفارغة=brave (المخصصة تبقى مخزنة).
+    g_profile.background_type = val.empty() ? "brave" : "color";
+  } else if (key == "location_bar_is_wide") {
+    // MTRR-03: قيمة فاسدة مرفوضة أعلاه بقائمة
+    // kBoolKeys؛ الحفظ أسفل (خاصة لا تكتب) ودفع
+    // الحالة للكروم يزيل/يعيد سقف 1080 فورًا.
+    g_profile.location_bar_is_wide = on;
   } else if (key == "show_shortcuts") g_profile.show_shortcuts = on;
+  else if (key == "show_home_button") {
+    g_profile.show_home_button = on;
+    if (!host_->private_window_) SaveProfileNow();
+    Log("SETTING_SET", key + "=" + val);
+    host_->chrome().RefreshChrome();
+    if (host_->window_) host_->window_->Layout();
+    return;
+  } else if (key == "homepage_is_newtabpage")
+    g_profile.homepage_is_newtabpage = on;
+  else if (key == "homepage_url") {
+    // فارغ = مسح الرئيسة (رجوع للوحة/NTP)؛ غيره يطبَّع
+    // أو يُرفض صراحة والبروفايل لا يتغير.
+    std::string u = val.empty() ? "" : onyx::NormalizeHomepageUrl(val);
+    if (!val.empty() && u.empty()) {
+      Log("SETTING_REJECTED", key + "=" + val);
+      return;
+    }
+    g_profile.homepage_url = u;
+    if (!u.empty()) g_profile.homepage_is_newtabpage = false;
+    if (!host_->private_window_) SaveProfileNow();
+    Log("SETTING_SET", key + "=" + onyx::HostOf(u));
+    host_->chrome().RefreshChrome();
+    return;
+  }
   else if (key == "shortcuts_mode") {
     // CORE-NTP-FRECENCY: وضعا Brave فقط؛ الفاسد مرفوض
     // صراحة والبروفايل لا يتغير.
@@ -1138,7 +1173,8 @@ void PageController::ApplySetting(const std::string& key,
         if (t.url.rfind("onyx://", 0) == 0 && t.view &&
             t.view->GetBrowser())
           t.view->GetBrowser()->GetMainFrame()->LoadURL(
-              host_->tabs().LoadUrlFor(t.url));
+              host_->tabs().LoadUrlFor(t.url, t.settings_section,
+                                       t.settings_scroll));
       Log("SETTING_SET", "appearance_mode=" + mode);
       return;
     }
@@ -1182,6 +1218,7 @@ void PageController::ApplySetting(const std::string& key,
     g_profile.sidebar_on = false;  // CUSR-02: افتراضي Brave stable kShowNever
     g_profile.sidebar_mode = "off";
     g_profile.show_shortcuts = false;  // Brave طازج: لا بلاطات
+    g_profile.location_bar_is_wide = false;  // MTRR-03: افتراضي Brave
     g_profile.shortcuts_mode = "frecency";  // طازج Brave: الأكثر زيارة
     g_profile.show_stats = true;
     // CORE-CUSTOMIZE: افتراضات NTP Brave كما التسجيل.
@@ -1192,7 +1229,14 @@ void PageController::ApplySetting(const std::string& key,
     g_profile.show_search_box = true;
     g_profile.hide_all_widgets = false;
     g_profile.background_color.clear();
+    // إعادة الضبط للافتراضي عرضًا؛ ملف المخصصة يبقى
+    // مخزنًا لإعادة اختياره، وحذفه فعل إزالة صريح.
+    g_profile.background_type = "brave";
+    g_profile.custom_background_random = false;
     g_profile.ntp_shows = "dashboard";
+    g_profile.homepage_url.clear();
+    g_profile.homepage_is_newtabpage = true;
+    g_profile.show_home_button = false;
     g_profile.startup = "restore";
     g_profile.suspend_idle_minutes = 0;
     g_profile.ask_download_path = false;
@@ -1204,11 +1248,11 @@ void PageController::ApplySetting(const std::string& key,
     host_->chrome().RefreshChrome();
     return;
   } else if (key == "ntp_shows") {
-    // CORE-CUSTOMIZE: dashboard/blankpage كما
-    // NewTabPageShowsOptions؛ homepage يحتاج pref
-    // صفحة رئيسية وزر Home غير موجودين فمرفوض صراحة
-    // لا محاكاة (قرار/عمل لاحق موثق).
-    if (val != "dashboard" && val != "blankpage") {
+    // CORE-CUSTOMIZE-NEXT: الثلاثة كما
+    // NewTabPageShowsOptions؛ homepage بلا رئيسة مخصصة
+    // تسقط للوحة عند التنقل كما GetNewTabPageURL.
+    if (val != "dashboard" && val != "homepage" &&
+        val != "blankpage") {
       Log("SETTING_REJECTED", key + "=" + val);
       return;
     }
@@ -1303,7 +1347,8 @@ void PageController::ApplySetting(const std::string& key,
               page == "newtab"
                   ? DataUrl(StartPageHtml(g_blocked_total, -2,
                                           host_->private_window_))
-                  : host_->tabs().LoadUrlFor(t.url);
+                  : host_->tabs().LoadUrlFor(t.url, t.settings_section,
+                                             t.settings_scroll);
           t.view->GetBrowser()->GetMainFrame()->LoadURL(load);
         }
       }
@@ -1354,6 +1399,99 @@ void PageController::ApplySetting(const std::string& key,
   host_->chrome().RefreshChrome();
 }
 
+std::string g_last_blocked_shortcut;
+std::string g_custom_background_notice;
+NtpUndoNotice g_ntp_undo;
+// CORE-CUSTOMIZE-BACKGROUND: منتقي ملف أصلي كما
+// SelectFileDialog عند Brave (jpg/jpeg/png/gif فقط في
+// المرشح، والتحقق الحقيقي بالمحتوى في النواة لا
+// بالامتداد). الرد يحمل النافذة مرجعيًا فلا مؤشر
+// معلّق، والإلغاء/الرفض لا يمس البروفايل.
+class CustomBackgroundDialogCallback
+    : public CefRunFileDialogCallback {
+ public:
+  explicit CustomBackgroundDialogCallback(
+      CefRefPtr<ShellWindow> host)
+      : host_(host) {}
+  void OnFileDialogDismissed(
+      const std::vector<CefString>& selected_file_paths) override {
+    Log("NTP_CUSTOM_BACKGROUND_DIALOG",
+        "dismissed=" + std::to_string(selected_file_paths.size()));
+    std::vector<std::string> paths;
+    for (const auto& path : selected_file_paths)
+      paths.push_back(path.ToString());
+    host_->page().OnCustomBackgroundChosen(paths);
+  }
+
+ private:
+  CefRefPtr<ShellWindow> host_;
+  IMPLEMENT_REFCOUNTING(CustomBackgroundDialogCallback);
+};
+void PageController::OnCustomBackgroundChosen(
+    const std::vector<std::string>& paths) {
+  if (host_->closing_ || host_->private_window_) return;
+  if (paths.empty()) {
+    Log("NTP_CUSTOM_BACKGROUND_CANCELLED", "dialog");
+    return;
+  }
+  // كما MultiFilesSelected/OnSavedCustomImage عند
+  // Brave: إضافة حتى حد 48 والمضافة الأخيرة مختارة؛
+  // علم العشوائي لا يُطفأ بالإضافة (سلوك الأصل)،
+  // وفاسد/ضخم في الدفعة يُرفض وحده معلنًا ولا يمنع
+  // الصالح ولا يمس القائمة القائمة.
+  int added = 0;
+  std::string first_reason;
+  for (const std::string& path : paths) {
+    onyx::CustomBackgroundInfo info;
+    std::string reason;
+    if (!onyx::AddCustomBackgroundToList(
+            g_profile_dir, path, g_profile.custom_backgrounds, &info,
+            &reason)) {
+      if (first_reason.empty()) first_reason = reason;
+      Log("NTP_CUSTOM_BACKGROUND_REJECTED", "reason=" + reason);
+      continue;
+    }
+    g_profile.custom_backgrounds.push_back(info.stored_name);
+    g_profile.custom_background = info.stored_name;
+    ++added;
+    Log("NTP_CUSTOM_BACKGROUND_ADDED",
+        "name=" + info.stored_name + " format=" + info.format +
+            " width=" + std::to_string(info.width) + " height=" +
+            std::to_string(info.height) + " list=" +
+            std::to_string(g_profile.custom_backgrounds.size()));
+  }
+  if (added > 0) {
+    g_profile.background_type = "custom_image";
+    g_profile.background_color.clear();
+    SaveProfileNow();
+    Log("NTP_CUSTOM_BACKGROUND_SET",
+        "added=" + std::to_string(added) + " list=" +
+            std::to_string(g_profile.custom_backgrounds.size()) +
+            " random=" +
+            (g_profile.custom_background_random ? "1" : "0"));
+  }
+  g_custom_background_notice = first_reason;
+  // حدّث سطح التخصيص/المظهر/NTP الظاهر فورًا بنتيجته.
+  if (Tab* tab = host_->tabs().ActiveTab())
+    if (tab->url.rfind("onyx://customize", 0) == 0 ||
+        tab->url.rfind("onyx://settings", 0) == 0 ||
+        tab->url == "onyx://newtab")
+      host_->tabs().LoadIntoTab(*tab, tab->url);
+  host_->chrome().RefreshChrome();
+}
+// MTRR-04: مهلة إشعار Brave حرفيًا (notification.tsx
+// setTimeout 3000ms ثم showTilesRemovedNotice(false)).
+static void ArmNtpUndo(const std::string& kind,
+                       const std::string& url,
+                       const std::string& title, int index) {
+  g_ntp_undo.kind = kind;
+  g_ntp_undo.url = url;
+  g_ntp_undo.title = title;
+  g_ntp_undo.index = index;
+  g_ntp_undo.expires_s = NowS() + 3.0;
+  Log("NTP_UNDO_NOTICE_ARMED", "kind=" + kind);
+}
+
 // أفعال بلاطات NTP: إضافة/تحرير/حذف/نقل بالسحب وتبديلات.
 // true إن عولج فعل (حتى لو رُفضت قيمه). خاصة محظورة من
 // المستدعين (لا كتابة في بروفايل العادية).
@@ -1371,6 +1509,123 @@ bool PageController::HandleNewTabAction(
   };
   if (action == "bg-next") {
     g_profile.background_index = (g_profile.background_index + 1) % 4;
+  } else if (action == "bg-choose") {
+    // CORE-CUSTOMIZE-BACKGROUND: منتقي محلي فقط؛ لا
+    // URL ولا جلب شبكي (بند 40-د). خاصة محظورة في
+    // المستدعين، وحارس إضافي هنا قبل أي حوار.
+    Tab* tab = host_->tabs().ActiveTab();
+    CefRefPtr<CefBrowser> browser =
+        tab && tab->view ? tab->view->GetBrowser() : nullptr;
+    if (host_->private_window_ || !browser) {
+      Log("NTP_CUSTOM_BACKGROUND_REJECTED", "reason=no-browser");
+      return true;
+    }
+    // تأجيل الفتح لبعد إعادة تحميل الصفحة التي يسببها
+    // معالج الرابط؛ تنقّل أثناء حوار معلّق يلغي الاختيار
+    // في CEF (dismissed=0 مثبت حيًا قبل التأجيل).
+    CefRefPtr<ShellWindow> self(host_);
+    CefPostDelayedTask(
+        TID_UI,
+        base::BindOnce(
+            [](CefRefPtr<ShellWindow> host,
+               CefRefPtr<CefBrowser> browser) {
+              if (host->closing_ || host->private_window_ || !browser)
+                return;
+              std::vector<CefString> filters = {"image/*"};
+              browser->GetHost()->RunFileDialog(
+                  FILE_DIALOG_OPEN_MULTIPLE,
+                  g_profile.Ar() ? "اختر صور خلفية"
+                                 : "Choose background images",
+                  "", filters,
+                  new CustomBackgroundDialogCallback(host));
+              Log("NTP_CUSTOM_BACKGROUND_DIALOG", "open");
+            },
+            self, browser),
+        900);
+    return true;  // الحفظ عند رد الحوار لا هنا
+  } else if (action == "bg-use-custom" ||
+             action == "bg-use-random") {
+    // كما UseCustomImageBackground: قيمة = مختارة بلا
+    // عشوائي، فارغة/عشوائي صريح = random عند كل NTP.
+    std::string name = get("name");
+    if (g_profile.custom_backgrounds.empty()) {
+      g_custom_background_notice = "missing";
+      Log("NTP_CUSTOM_BACKGROUND_REJECTED", "reason=missing");
+    } else if (action == "bg-use-random") {
+      g_profile.background_type = "custom_image";
+      g_profile.custom_background_random = true;
+      g_profile.background_color.clear();
+      g_custom_background_notice.clear();
+      Log("NTP_CUSTOM_BACKGROUND_RANDOM",
+          "list=" +
+              std::to_string(g_profile.custom_backgrounds.size()));
+    } else {
+      if (name.empty()) name = g_profile.custom_background;
+      if (std::find(g_profile.custom_backgrounds.begin(),
+                    g_profile.custom_backgrounds.end(),
+                    name) == g_profile.custom_backgrounds.end())
+        name = g_profile.custom_backgrounds.front();
+      std::string bytes, reason;
+      onyx::CustomBackgroundInfo info;
+      if (!onyx::ReadCustomBackground(g_profile_dir, name, &bytes,
+                                      &info, &reason)) {
+        g_custom_background_notice = reason;
+        Log("NTP_CUSTOM_BACKGROUND_REJECTED", "reason=" + reason);
+      } else {
+        g_profile.custom_background = name;
+        g_profile.background_type = "custom_image";
+        g_profile.custom_background_random = false;
+        g_profile.background_color.clear();
+        g_custom_background_notice.clear();
+        Log("NTP_CUSTOM_BACKGROUND_SET",
+            "name=" + name + " format=" + info.format);
+      }
+    }
+  } else if (action == "bg-use-default") {
+    g_profile.background_type = "brave";
+    g_profile.background_color.clear();
+    g_custom_background_notice.clear();
+    Log("NTP_CUSTOM_BACKGROUND_DEFAULT", "selected");
+  } else if (action == "bg-remove-custom-item") {
+    // كما OnRemoveCustomImageBackground: حذف ملف
+    // وعنصر، والمختارة المحذوفة ترجع لأول باقية،
+    // والفراغ يرجع brave؛ علم العشوائي يبقى مع بقاء
+    // القائمة ويُطفأ عند الفراغ (انحراف معلن عن
+    // random=true لBrave الافتراضية).
+    std::string name = get("name");
+    auto it = std::find(g_profile.custom_backgrounds.begin(),
+                        g_profile.custom_backgrounds.end(), name);
+    if (it == g_profile.custom_backgrounds.end()) {
+      Log("NTP_CUSTOM_BACKGROUND_REJECTED", "reason=bad-name");
+    } else {
+      onyx::RemoveCustomBackgroundItem(g_profile_dir, name);
+      g_profile.custom_backgrounds.erase(it);
+      if (g_profile.custom_backgrounds.empty()) {
+        g_profile.custom_background.clear();
+        g_profile.custom_background_random = false;
+        if (g_profile.background_type == "custom_image")
+          g_profile.background_type = "brave";
+      } else if (g_profile.custom_background == name) {
+        g_profile.custom_background =
+            g_profile.custom_backgrounds.front();
+      }
+      g_custom_background_notice.clear();
+      Log("NTP_CUSTOM_BACKGROUND_REMOVED",
+          "name=" + name + " list=" +
+              std::to_string(g_profile.custom_backgrounds.size()));
+    }
+  } else if (action == "bg-clear-customs" ||
+             action == "bg-remove-custom") {
+    // إفراغ القائمة كلها؛ bg-remove-custom اسم قديم
+    // لمرحلة الصورة الواحدة يبقى مرادف إفراغ معلنًا.
+    onyx::RemoveCustomBackground(g_profile_dir);
+    g_profile.custom_backgrounds.clear();
+    g_profile.custom_background.clear();
+    g_profile.custom_background_random = false;
+    if (g_profile.background_type == "custom_image")
+      g_profile.background_type = "brave";
+    g_custom_background_notice.clear();
+    Log("NTP_CUSTOM_BACKGROUND_REMOVED", "file+profile list=0");
   } else if (action == "toggle-stats") {
     g_profile.show_stats = !g_profile.show_stats;
   } else if (action == "toggle-shortcuts") {
@@ -1423,22 +1678,86 @@ bool PageController::HandleNewTabAction(
       bool dup = false;
       for (auto& b : g_profile.blocked_shortcuts) dup = dup || b == url;
       if (!dup) g_profile.blocked_shortcuts.push_back(url);
+      g_last_blocked_shortcut = url;  // MTR-05: هدف التراجع الواحد
+      ArmNtpUndo("blocked", url, "", -1);  // MTRR-04
       Log("NTP_TILE_BLOCKED", SafeUrlForLog(url));
     } else {
       Log("NTP_TILE_BLOCK_REJECTED", SafeUrlForLog(url));
+    }
+  } else if (action == "tile-undo-block") {
+    // MTR-05: فك آخر محظور وحده كما
+    // HandleUndoMostVisitedTileAction في Brave
+    // (AddOrRemoveBlockedUrl(last,false))؛ بقية الحجب
+    // والتاريخ والمفضلة لا تُلمس. بلا آخر: رفض صريح.
+    auto itb = std::find(g_profile.blocked_shortcuts.begin(),
+                         g_profile.blocked_shortcuts.end(),
+                         g_last_blocked_shortcut);
+    if (!g_last_blocked_shortcut.empty() &&
+        itb != g_profile.blocked_shortcuts.end()) {
+      g_profile.blocked_shortcuts.erase(itb);
+      Log("NTP_TILE_BLOCK_UNDONE",
+          SafeUrlForLog(g_last_blocked_shortcut));
+      g_last_blocked_shortcut.clear();
+      if (g_ntp_undo.kind == "blocked") g_ntp_undo = NtpUndoNotice();
+    } else {
+      Log("NTP_TILE_BLOCK_UNDO_REJECTED", "none");
     }
   } else if (action == "tile-restore-blocked") {
     // استعادة افتراضي الأكثر زيارة: مسح الحجب وحده
     // (ClearBlockedUrls في الأصل)؛ المفضلة لا تُلمس.
     g_profile.blocked_shortcuts.clear();
+    g_last_blocked_shortcut.clear();
+    if (g_ntp_undo.kind == "blocked") g_ntp_undo = NtpUndoNotice();
     Log("NTP_TILES_RESTORED", "blocked-cleared");
   } else if (action == "tile-remove") {
     int idx = std::atoi(get("i").c_str());
     if (g_profile.shortcuts_mode != "frecency" && idx >= 0 &&
         idx < static_cast<int>(g_profile.shortcuts.size())) {
+      // MTRR-04: حذف مفضلة يُحفظ لتراجع واحد يعيدها
+      // بموضعها كما UndoCustomLinkAction في Brave.
+      ArmNtpUndo("favorite", g_profile.shortcuts[idx].second,
+                 g_profile.shortcuts[idx].first, idx);
       g_profile.shortcuts.erase(g_profile.shortcuts.begin() + idx);
       Log("NTP_TILE_REMOVED", std::to_string(idx));
     }
+  } else if (action == "tile-undo") {
+    // MTRR-04: تراجع إشعار NTP: آخر حذف واحد فقط،
+    // وداخل مهلة 3ث فقط؛ منتهٍ/غائب رفض صريح بلا
+    // أثر (إغلاق Brave التلقائي يلغي الإشعار لا
+    // يمد التراجع).
+    if (g_ntp_undo.kind.empty() || NowS() >= g_ntp_undo.expires_s) {
+      Log("NTP_TILE_UNDO_REJECTED",
+          g_ntp_undo.kind.empty() ? "none" : "expired");
+      g_ntp_undo = NtpUndoNotice();
+    } else if (g_ntp_undo.kind == "blocked") {
+      auto itb = std::find(g_profile.blocked_shortcuts.begin(),
+                           g_profile.blocked_shortcuts.end(),
+                           g_ntp_undo.url);
+      if (itb != g_profile.blocked_shortcuts.end())
+        g_profile.blocked_shortcuts.erase(itb);
+      if (g_last_blocked_shortcut == g_ntp_undo.url)
+        g_last_blocked_shortcut.clear();
+      Log("NTP_TILE_BLOCK_UNDONE", SafeUrlForLog(g_ntp_undo.url));
+      g_ntp_undo = NtpUndoNotice();
+    } else if (g_ntp_undo.kind == "favorite") {
+      bool dup = false;
+      for (auto& sc : g_profile.shortcuts)
+        dup = dup || sc.second == g_ntp_undo.url;
+      if (!dup) {
+        int idx = std::clamp(
+            g_ntp_undo.index, 0,
+            static_cast<int>(g_profile.shortcuts.size()));
+        g_profile.shortcuts.insert(g_profile.shortcuts.begin() + idx,
+                                   {g_ntp_undo.title, g_ntp_undo.url});
+      }
+      Log("NTP_TILE_REMOVE_UNDONE", SafeUrlForLog(g_ntp_undo.url));
+      g_ntp_undo = NtpUndoNotice();
+    }
+  } else if (action == "tile-undo-dismiss") {
+    // إغلاق الإشعار كما onHideSiteRemovalNotification.
+    Log("NTP_UNDO_NOTICE_DISMISSED",
+        g_ntp_undo.kind.empty() ? "none" : g_ntp_undo.kind);
+    g_ntp_undo = NtpUndoNotice();
   } else if (action == "tile-move") {
     int from = std::atoi(get("from").c_str());
     int to = std::atoi(get("to").c_str());

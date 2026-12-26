@@ -9,6 +9,7 @@
 #include "stage7_host.h"
 #include "stage7_icon.h"
 #include "stage7_popups.h"
+#include "stage7_extensions.h"  // EXT-002 إضافات أصلية
 #include "stage7_client.h"
 #include "stage7_tab_controllers.h"
 #include "stage7_chrome_controllers.h"
@@ -55,8 +56,10 @@ class ShellWindow : public CefWindowDelegate,
       if (private_ok_) WritePrivateOwnerPid(private_dir_);
       // TEAM12: تفضيل PDF لسياق الخاصة من مجلدها هي
       // (افتراضي الفتح) لا قراءة بروفايل العادية.
-      if (private_ok_ && request_context_)
+      if (private_ok_ && request_context_) {
         ApplyPdfPreference(request_context_, private_dir_, "private");
+        ApplyNoSuggestPreference(request_context_, "private");
+      }
     if (!private_ok_) {
         Log("PRIVATE_WINDOW_REJECTED",
             request_context_ ? "no-private-dir" : "no-request-context");
@@ -71,7 +74,31 @@ class ShellWindow : public CefWindowDelegate,
     if (!private_window_ || private_ok_)
       EnsureWsDecideToken(private_window_ ? private_dir_
                                           : g_profile_dir);
+    // CORE-EXT-IMMEDIATE-ACTIONS: نتيجة فعل تبويب
+    // فوري تصل أحدث نافذة عادية لتحديث أسطحها؛
+    // خاصة لا تسجّل ولا تلمس بروفايل العادية.
+    if (!private_window_) {
+      ShellWindow* self = this;
+      onyx_ext::SetImmediateWindowHandler(
+          self,
+          [self](const std::string& action,
+                 const std::string& id, bool ok,
+                 const std::string& detail) {
+            self->OnImmediateExtDone(action, id, ok, detail,
+                                     "tab", -1, -1, "");
+          });
+    }
   }
+
+  // نتيجة فعل إضافة فوري (تبويب/سياق/puzzle):
+  // تسجيل Rust وإشعاره، إغلاق popup معطلة/مزالة،
+  // تحديث كروم وصفحة التبويب، وإشعار قائمة للسياق.
+  void OnImmediateExtDone(const std::string& action,
+                          const std::string& id, bool ok,
+                          const std::string& detail,
+                          const std::string& surface,
+                          int anchor_x, int anchor_y,
+                          const std::string& name);
 
 
   bool PrivateReady() const {
@@ -91,6 +118,8 @@ class ShellWindow : public CefWindowDelegate,
 
   // CefWindowDelegate
   cef_runtime_style_t GetWindowRuntimeStyle() override {
+    // EXT-002: الرئيسية Alloy كما كانت؛ نافذة
+    // الإضافات Chrome تُنشأ قبلها مخفية.
     return CEF_RUNTIME_STYLE_ALLOY;
   }
 
@@ -136,12 +165,24 @@ class ShellWindow : public CefWindowDelegate,
 
   void OnWindowBoundsChanged(CefRefPtr<CefWindow>,
                              const CefRect& bounds) override {
+    // PINP-05: طبقة نقر popup الخارجي تتبع الحجم الحي
+    // ولو تغيّر والفقاعة مفتوحة (تكبير وتصغير).
+    menus().ResizeExtPopupScrim(bounds.width, bounds.height);
+    // PINPR-05: طبقة نقر القائمة الداكنة كذلك،
+    // وPINPR-07: الفقاعة المفتوحة تتبع مرساة أيقونتها.
+    menus().ResizeDarkMenuScrim(bounds.width, bounds.height);
+    menus().RepositionDarkMenu(bounds.width, bounds.height);
+    menus().RepositionExtPopup(bounds.width, bounds.height);
     // Responsive chrome: scale with window size (DIP, so DPI
     // is already accounted by CEF Views), clamped so small
     // windows are not inflated and large ones not empty.
     // 1280x800 -> 0.72 (Abdullah approved), range 0.55..0.85.
     if (chrome().chrome_delegate_) chrome().SetChromeHeight(layout::kChromeUiHeight);
-    // HARD-02: حد 1080 نافذ عبر عرض مفضل لحاوية العنوان.
+    // MTR-02: سقف 1080 هو Brave نفسه افتراضيًا
+    // (brave_toolbar_view.cc kLocationBarMaxWidth=1080،
+    // وkLocationBarIsWide=false في brave_profile_prefs.cc)؛
+    // مسار CEF الأصلي يطبقه، ومفتاح المظهر عندنا
+    // يزيله في المسار الأصلي وسطح HTML معًا (MTRR-03).
     if (!chrome().omnibox_delegate_) return;
     // TEAM11/TEAM19: حجز أزرار 300 (كان 400 Brave فحبة
     // 756 عند 1344؛ الصورة المعتمدة حبتها ~960 وعنقودنا
@@ -153,7 +194,8 @@ class ShellWindow : public CefWindowDelegate,
     // TEAM9/VIS-10: عرض/هامش بمنطق Brave الحرفي في Rust.
     int margin = 0;
     int w = onyx_location_bar_layout(bounds.width, avail, 240, &margin);
-    w = std::clamp(w, 240, 1080);
+    w = std::clamp(w, 240,
+                   g_profile.location_bar_is_wide ? avail : 1080);
     if (w != chrome().omnibox_width_) {
       chrome().omnibox_width_ = w;
       chrome().omnibox_delegate_->SetWidth(w);
@@ -174,6 +216,11 @@ class ShellWindow : public CefWindowDelegate,
     if (event.type == KEYEVENT_RAWKEYDOWN &&
         event.windows_key_code == 27 && menus().MenuOpen()) {
       menus().DismissDarkMenu("escape");
+      return true;
+    }
+    if (event.type == KEYEVENT_RAWKEYDOWN &&
+        event.windows_key_code == 27 && menus().ExtPopupOpen()) {
+      menus().DismissExtPopup("escape");
       return true;
     }
     // TEAM16-RECORDING: احتياط نافذة لـEnter شريط
@@ -212,6 +259,8 @@ class ShellWindow : public CefWindowDelegate,
 
   void OnWindowActivationChanged(CefRefPtr<CefWindow>, bool active) override {
     if (!active && menus().MenuOpen()) menus().DismissDarkMenu("deactivate");
+    if (!active && menus().ExtPopupOpen())
+      menus().DismissExtPopup("deactivate");
   }
 
 
@@ -221,8 +270,11 @@ class ShellWindow : public CefWindowDelegate,
   }
 
   CefSize GetMaximumSize(CefRefPtr<CefView> view) override {
-    // VIS-10: حد عرض شريط العنوان 1080 كما Brave.
-    if (chrome().omnibox_ && view == chrome().omnibox_) return CefSize(1080, 32);
+    // VIS-10/MTRR-03: حد 1080 كما Brave افتراضيًا؛
+    // wide يزيله.
+    if (chrome().omnibox_ && view == chrome().omnibox_ &&
+        !g_profile.location_bar_is_wide)
+      return CefSize(1080, 32);
     return CefSize();
   }
 
@@ -255,6 +307,29 @@ class ShellWindow : public CefWindowDelegate,
   }
 
   bool IsPrivate() const { return private_window_; }
+
+  // CORE-EXT-PIN-POPUP: popup فقاعة overlay داخل
+  // النافذة الرئيسية ملتصقة بأيقونة الشريط (anchor من
+  // rect الزر) لا نافذة مدير؛ المدير/المتجر نافذة
+  // Chrome style كبيرة ممركزة كما كانا.
+  void ShowExtensions(const std::string& url, int anchor_x = -1,
+                      int anchor_y = -1) {
+    if (private_window_) return;
+    if (url.rfind("chrome-extension://", 0) == 0) {
+      menus().ShowExtPopup(url, anchor_x, anchor_y);
+      return;
+    }
+    menus().DismissExtPopup("manager");
+    CefRect main = window_ ? window_->GetBoundsInScreen()
+                           : CefRect(100, 60, 1280, 800);
+    int w = std::min(1100, std::max(640, main.width - 80));
+    int h = std::min(820, std::max(480, main.height - 60));
+    int x = main.x + (main.width - w) / 2;
+    int y = main.y + (main.height - h) / 2;
+    x = std::max(main.x + 8, std::min(x, main.x + main.width - w - 8));
+    y = std::max(main.y + 8, std::min(y, main.y + main.height - h - 8));
+    onyx_ext::ShowExtWindow(url, CefRect(x, y, w, h));
+  }
 
   // عزل خاصة تنفيذًا (S45-01): كل أفعال/بيانات الخاصة في
   // مجلد مؤقت خاص بها يمحى عند الإغلاق، لا بروفايل العادية.
@@ -344,6 +419,7 @@ class ShellWindow : public CefWindowDelegate,
   CefRefPtr<CefWindow> window_;
 
   CefRefPtr<CefPanel> content_;
+  CefRefPtr<CefBrowserView> ext_view_;  // EXT-002 Chrome view
 
   bool closing_ = false;
 

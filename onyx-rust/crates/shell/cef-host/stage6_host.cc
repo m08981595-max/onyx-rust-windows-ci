@@ -167,6 +167,14 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
   IMPLEMENT_REFCOUNTING(Stage1App);
 };
 int main(int argc, char* argv[]) {
+  // IMMRRR-01: --version قبل CefExecuteProcess/CefInitialize
+  // وبروفايل وشبكة — هوية المجسات تُتحقق بهذا الاستدعاء الآمن.
+  for (int i = 1; i < argc; ++i)
+    if (argv[i] && std::string(argv[i]) == "--version") {
+      std::printf("ONYX RUST stage6 CEF host (CEF 158 / Chromium 158)\n");
+      std::fflush(stdout);
+      return 0;
+    }
   g_t0 = std::chrono::steady_clock::now();
   // TF-03: أرشفة الحزمة الحالية قبل أول تحديث تحتاج
   // مسار التنفيذي الحقيقي لRust (كما stage7)؛ غيابه كان
@@ -235,7 +243,7 @@ int main(int argc, char* argv[]) {
   if (!g_opt.lang.empty()) g_profile.lang = g_opt.lang;
   setenv("ONYX_PROFILE_DIR", g_profile_dir.c_str(), 1);
   if (!g_opt.private_window) SaveProfileNow();
-  Log("PROFILE", "dir=" + g_profile_dir + " lang=" + g_profile.lang +
+  Log("PROFILE", "lang=" + g_profile.lang +
                      " history_retention_days=" +
                      std::to_string(g_profile.history_retention_days));
   // LINK-02/03: القرار الحي Rust عبر FFI وحده؛ حد
@@ -282,7 +290,7 @@ int main(int argc, char* argv[]) {
   CefString(&settings.cache_path) = cache_dir;
   CefString(&settings.locale) = g_profile.Ar() ? "ar-EG" : "en-US";
   if (!CefInitialize(main_args, settings, app, nullptr)) {
-    Log("CEF_INIT", "FAILED profile-in-use-or-cef-error dir=" + g_profile_dir);
+    Log("CEF_INIT", "FAILED profile-in-use-or-cef-error");  // WSKRR-02: لا مسار بروفايل
     if (!private_cache_dir.empty()) RemovePrivateTree(private_cache_dir);
     if (!g_initial_private_dir.empty())
       RemovePrivateTree(g_initial_private_dir);

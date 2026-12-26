@@ -614,6 +614,10 @@ class MenuController {
   bool checkable = false;
   bool enabled = true;
   int submenu = -1;
+  // PINP-06: صف إضافة في قائمة puzzle (فهرسها في
+  // ext_menu_exts_) فيُرسم باسم يفتح popup وزر pin
+  // منفصل وزر قائمة سياق كما الأصل؛ -1 لغيرها.
+  int ext_index = -1;
 };
 void OnMenuButtonPressed(
     CefRefPtr<CefMenuButton> button, const CefPoint& point,
@@ -624,6 +628,64 @@ bool HandleShortcutKey(int vk, bool ctrl, bool shift);
 void ShowShieldsPanel();
 // تكافؤ بصري: تبويبات/قوائم/اقتراحات/عمودية/شريط جانبي
 void ShowTabMenu(CefRefPtr<CefMenuButton> button, const CefPoint& point);
+// EXT-002.1 + PINP-06: قائمة puzzle كما الأصل:
+// نقر اسم الإضافة يفتح popupها (غير المثبّتة أيضًا)،
+// وزر pin منفصل يبدّل التثبيت، وزر ⋮ قائمة سياقها،
+// ثم إدارة الإضافات.
+void ShowExtensionsMenu(int anchor_x = -1, int anchor_y = -1);
+// PINP-06: قائمة سياق إضافة (يمين أيقونتها المثبّتة
+// أو ⋮ في puzzle): فتح popup/فعل، فك/تثبيت، إدارة،
+// إزالة بتأكيد — لا فك فوري بالنقر اليمين.
+void ShowExtContextMenu(const std::string& id, int anchor_x,
+                        int anchor_y);
+// PINP-06: فعل أيقونة/اسم إضافة: popup فقاعة إن وُجد،
+// وبلا popup إعلان صريح بلا مدير صامت (onClicked
+// الأصلي غير متاح محليًا في CEF Alloy، باقٍ مرقم).
+void OpenExtAction(const onyx_ext::NativeExtension& e, int anchor_x,
+                   int anchor_y);
+// CORE-EXT-PIN-POPUP: فقاعة popup الإضافة overlay
+// داخل النافذة الرئيسية ملتصقة بأيقونتها (لا نافذة
+// مدير)، تُغلق بنقر خارجي/Escape/إلغاء تفعيل/تبديل
+// تبويب كما فقاعة Brave؛ نقر الأيقونة ثانية يبدّلها.
+void ShowExtPopup(const std::string& url, int anchor_x, int anchor_y);
+void DismissExtPopup(const std::string& reason);
+// CORE-EXT-POPUP-ADAPTIVE: قياس محتوى popup وصل من
+// حقن القياس؛ يُحبس بحدّي الأصل 25x25..800x600
+// والنافذة الحية وتُعاد تحجيم الفقاعة ملتصقة
+// بمرساتها. رابط غير المفتوحة أو خاصة أو مغلقة
+// يُرفض بلا أثر.
+void ApplyExtPopupContentSize(const std::string& url, int content_w,
+                              int content_h, int scroll_w,
+                              int scroll_h, int client_w,
+                              int client_h);
+bool ExtPopupOpen() const;
+// PINP-05: طبقة النقر الخارجي تتبع أبعاد النافذة
+// الحية عند كل فتح وتغيير حجم، لا أبعاد أول فتح.
+void ResizeExtPopupScrim(int width, int height);
+// PINPR-05: طبقة نقر القائمة الداكنة كذلك تتبع حدود
+// النافذة الحية عند الفتح وتغيير الحجم، لا أبعاد
+// g_opt الأولية.
+void ResizeDarkMenuScrim(int width, int height);
+// PINPR-07: الفقاعة المفتوحة تتبع مرساة أيقونتها عند
+// تغيير حجم النافذة فتبقى ملتصقة بها.
+void RepositionExtPopup(int width, int height);
+// PINPRR-04: القائمة الداكنة المفتوحة تتبع مرساها
+// عند تغيير الحجم (محاذاة يمين تتحرك بفرق العرض،
+// ويسار ثابتة) محبوسة داخل النافذة، وscrim كما هو.
+void RepositionDarkMenu(int width, int height);
+// PINPR-04/06: إعلان مرئي للمستخدم (معطّلة/بلا
+// popup) قائمة إشعار بنص كامل، لا فقاعة خطأ ولا
+// مدير صامت ولا سجل وحده.
+void ShowExtNotice(const onyx_ext::NativeExtension& e,
+                   const std::string& kind, int anchor_x,
+                   int anchor_y);
+std::vector<std::string> ext_menu_ids_;
+std::vector<onyx_ext::NativeExtension> ext_menu_exts_;
+std::string ext_ctx_id_;
+// PINPRRRRR-02: اسم الإضافة كما ظهر عند فتح قائمة
+// سياقها؛ رفض pin قد يُخرجها من Installed (تعارض
+// Secure) فإعادة الاستعلام وحدها تعرض المعرّف الخام.
+std::string ext_ctx_name_;
 std::vector<DarkMenuEntry> ConvertMenu(CefRefPtr<CefMenuModel> model);
 void ShowDarkMenu(CefRefPtr<CefMenuModel> model, bool align_right,
                   const std::string& kind);
@@ -670,6 +732,26 @@ CefRefPtr<CefOverlayController> menu_overlay_;
 // القائمة؛ نقرها يغلق القائمة ويبتلع النقرة كما
 // Brave (لا يفعّل رابطًا تحتها).
 CefRefPtr<CefOverlayController> menu_scrim_overlay_;
+CefRefPtr<CefLabelButton> menu_scrim_view_;
+// CORE-EXT-PIN-POPUP: فقاعة popup وطبقة نقرها الخارجي
+// ومتصفحها (يُنشأ مرة ويُعاد تحميله) وجيل إغلاقها.
+CefRefPtr<CefOverlayController> ext_popup_overlay_;
+CefRefPtr<CefOverlayController> ext_popup_scrim_overlay_;
+CefRefPtr<CefLabelButton> ext_popup_scrim_view_;
+CefRefPtr<CefBrowserView> ext_popup_view_;
+std::string ext_popup_url_;
+int ext_popup_generation_ = 0;
+// PINPR-07: مرساة الأيقونة وعرض النافذة عند الفتح؛
+// بهما تتبع الفقاعة أيقونتها عند تغيير الحجم.
+int ext_popup_anchor_x_ = -1;
+int ext_popup_anchor_y_ = -1;
+int ext_popup_win_w_ = 0;
+// CORE-EXT-POPUP-ADAPTIVE: آخر قياس محتوى مقبول
+// للفقاعة المفتوحة (0 = لم يُقس بعد فالافتراضي
+// 360x540)؛ يُصفَّر عند كل فتح وإغلاق فلا يرث
+// popup حجم سابقه، ويبقى عند إعادة موضعة النافذة.
+int ext_popup_content_w_ = 0;
+int ext_popup_content_h_ = 0;
 // TEAM14: جيل القائمة؛ إغلاق مؤجل لا يغلق قائمة فُتحت
 // بعده في نفس دورة الأحداث.
 int menu_generation_ = 0;
@@ -685,6 +767,12 @@ bool menu_align_right_ = true;
 int menu_anchor_x_ = 8;
 int menu_anchor_y_ = 76;
 int menu_avail_h_ = 0;
+// EXT-002.1.1: عرض خاص لقائمة puzzle (300) بدل
+// عرض القائمة العامة 390/501؛ 0 = العرض العام.
+int menu_width_ = 0;
+int menu_win_w_ = 0;  // عرض النافذة عند فتح القائمة
+int ext_menu_anchor_x_ = -1;
+int ext_menu_anchor_y_ = -1;
 CefRefPtr<CefRunContextMenuCallback> ctx_menu_callback_;
 // FIX-C: أزرار صفّي التحكم المدمجين لتحديثها في
 // مكانها بلا إغلاق القائمة (تكبير +/−/% وثلاثي

@@ -92,6 +92,19 @@ char* onyx_link_navigation_alloc(const char*, const char*, const char*, int,
 char* onyx_link_history_prune_alloc(const char*, long long, int, long long*,
                                     long long*, int*);
 void onyx_link_free(char*, long long);
+// CORE-WEBSTORE-RELABEL-SHELL + WSRR-01/02/04/09:
+// JS إعادة تسمية زر المتجر بهوية ONYX RUST من مصدره
+// الوحيد في crates/browser (نصوص لغات webstore.ts
+// الـ68 ونطاق manifest بحوافه)؛ 0 لغير المتجر، -2
+// تجاوز بفر. بلا بوابة Shields: مكوّن مدمج كما
+// Brave، يُحقن في تبويب المتجر ونافذة المدير
+// الأصلي (EXT-002) وإطاراتهما الفرعية ذات نطاق
+// المتجر. قرار النطاق نفسه FFI لاعتراض المدير،
+// وقرار وكيل المحاكاة loopback وحده (WSRR-04).
+int onyx_webstore_relabel_js(const char*, char*, int);
+int onyx_is_webstore_url(const char*);
+int onyx_proxy_server_allowed(const char*);
+int onyx_ignore_cert_errors_allowed(const char*, const char*);
 // CORE-NTP-FRECENCY: ترتيب بلاطات الأكثر زيارة في Rust
 // (crates/shell/src/frecency.rs)؛ TSV title\turl مرتب،
 // يحرره المضيف بـonyx_link_free. خاصة لا تستدعيه.
@@ -139,6 +152,13 @@ int onyx_gpc_effective(int, int);
 int onyx_permission_decide(const char*, const char*, int);
 int onyx_extension_scripts(const char*, const char*, char*, int);
 int onyx_extension_scripts_frame(const char*, const char*, int, char*, int);
+int onyx_ext_registry_startup(const char*, char*, int);
+int onyx_ext_pin_shutdown(const char*, char*, int);
+int onyx_ext_validate_action(const char*, const char*, const char*,
+                             char*, int);
+int onyx_ext_immediate_result(const char*, const char*, const char*,
+                              int, const char*, char*, int);
+int onyx_unified_extensions_tsv(const char*, char*, int);
 int onyx_safe_download_name(const char*, const char*, const char*, char*, int);
 void onyx_release_download_name(const char*, const char*);
 int onyx_is_dangerous_file(const char*);
@@ -588,6 +608,12 @@ struct Tab {
   double pending_scroll_x = 0.0;
   double pending_scroll_y = 0.0;
   std::string pending_scroll_url;
+  // MTR-03: قسم الإعدادات وموضع تمريره لهذا التبويب؛
+  // حفظ أي ضابط يعيد تحميل الصفحة فيبقى القسم/التمرير
+  // كما Brave، لا يرجع لـ«الخطوات الأولى». ذاكرة تبويب
+  // فقط، لا بروفايل ولا جلسة.
+  std::string settings_section = "get-started";
+  int settings_scroll = 0;
 };
 struct InitialTab {
   std::string url;
@@ -665,6 +691,10 @@ extern int g_pdf_switches_code;
 extern int g_windows_open;
 extern onyx::Profile g_profile;
 extern std::string g_profile_dir;
+// CORE-CUSTOMIZE-BACKGROUND: سبب آخر رفض صورة مخصصة
+// (رمز قصير بلا مسار) يعرضه التخصيص/المظهر صراحة؛
+// فارغ = لا رفض معلّق. جلسة فقط لا بروفايل.
+extern std::string g_custom_background_notice;
 extern std::mutex g_update_mu;
 extern std::string g_update_available_version;
 extern bool g_update_busy;
@@ -773,6 +803,8 @@ void ClearHostData(const std::map<std::string, std::string>& params,
 void ApplyPdfPreference(CefRefPtr<CefRequestContext> ctx,
                                const std::string& dir,
                                const char* label);
+void ApplyNoSuggestPreference(CefRefPtr<CefRequestContext> ctx,
+                              const char* label);
 void UpsertDownloadRecord(const std::string& dir, uint32_t id,
                                  const std::string& url,
                                  const std::string& name, int64_t received,
@@ -791,10 +823,35 @@ std::string ResolveInput(const std::string& raw);
 // FIX-A: رابط بحث بمحرك البروفايل المختار، أو فارغ
 // إن لم يُختر محرك بعد (لا بحث قبل الاختيار).
 std::string ChosenSearchUrl(const std::string& query);
-std::string HostPageHtml(const std::string& page);
+std::string HostPageHtml(const std::string& page, bool private_window);
 std::string InternalPageHtml(const std::string& page,
                                     const std::vector<std::string>& history,
-                                    bool bookmarks_bar);
+                                    bool bookmarks_bar,
+                                    const std::string& settings_section,
+                                    int settings_scroll,
+                                    bool private_window);
+// MTR-03: تطبيع قسم/تمرير إعدادات وارد من رابط داخلي؛
+// قسم مجهول يرجع get-started وتمرير يُقصّ لنطاق آمن.
+std::string NormalizeSettingsSection(const std::string& raw);
+int NormalizeSettingsScroll(const std::string& raw);
+// MTR-05: آخر موقع حُجب من بلاطات frecency في هذه
+// الجلسة لتراجع واحد (HandleUndoMostVisitedTileAction
+// في Brave يفك آخر محظور وحده)؛ فارغ = لا تراجع.
+extern std::string g_last_blocked_shortcut;
+// MTRR-04: إشعار تراجع على NTP نفسه كما Brave
+// (notification.tsx: نص + تراجع + استعادة الكل عند
+// الحجب + إغلاق، وإغلاق تلقائي بعد 3000ms؛
+// HandleUndoMostVisitedTileAction يفك آخر محظور أو
+// UndoCustomLinkAction للمفضلة). حالة جلسة واحدة:
+// آخر حذف فقط، تنتهي بعد 3ث أو بالإغلاق/التراجع.
+struct NtpUndoNotice {
+  std::string kind;  // "" | "blocked" | "favorite"
+  std::string url;
+  std::string title;  // للمفضلة: لإعادتها كما كانت
+  int index = -1;     // موضع المفضلة الأصلي
+  double expires_s = 0;  // NowS() + 3
+};
+extern NtpUndoNotice g_ntp_undo;
 bool TakePendingRedirect(uint64_t id, PendingRedirect* out);
 double ClampScroll(double v);
 std::string TruncateUtf8(std::string v, size_t max_bytes);
@@ -824,8 +881,9 @@ cef_color_t GroupChipColor(int group_id, bool* black_text,
 void StartUpdateCheck(bool apply, int delay_seconds);
 // ui_surfaces.h (أسطح TEAM17) يُضمَّن مرة واحدة في stage7_pages.cc؛
 // هذان غلافان خارجيان حول تعريفيه static بلا تغيير سلوك.
-std::string StartPageHtml(int blocked, int edit_index = -2,
-                          bool private_window = false);
-std::string SettingsHtml();
+std::string StartPageHtml(int blocked, int edit_index,
+                          bool private_window);
+std::string SettingsHtml(const std::string& section, int scroll,
+                         bool private_window);
 // Stage1RenderHandler معرّف في stage7_render.cc وحده.
 CefRefPtr<CefRenderProcessHandler> MakeStage1RenderHandler();

@@ -639,6 +639,16 @@ class ShellClient : public CefClient,
   // (مقاس: BROWSER_CLOSED عند تدمير النافذة لا التعليق).
   bool DoClose(CefRefPtr<CefBrowser> browser) override;
   void OnBeforeClose(CefRefPtr<CefBrowser> browser) override;
+  // IMMRRRRRRR-01: حقن إعادة تسمية المتجر في تبويب
+  // الشل عند بدء/نهاية تحميل كل إطار كما نافذة
+  // المدير (ExtClient)، لا عند إنشاء سياق العارض
+  // وحده؛ رابط الإطار الفرعي قد لا يكون ملتزمًا بعد
+  // عند إنشاء السياق فيرجع FFI صفرًا بلا حقن ولا
+  // فرصة ثانية (متجر subframe بلا إعادة تسمية في
+  // تشغيلة مراجعة كاملة). تعريفه في stage7_client.cc.
+  void OnLoadStart(CefRefPtr<CefBrowser> browser,
+                   CefRefPtr<CefFrame> frame,
+                   CefLoadHandler::TransitionType transition) override;
   void OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                  int status) override;
   // SUSP-01: حالة تحميل الإطار الرئيسي تحرس قبول قياس

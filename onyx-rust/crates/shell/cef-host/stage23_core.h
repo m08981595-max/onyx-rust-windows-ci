@@ -19,11 +19,15 @@
 // حل الاسم القانوني من طبقة شبكة Chromium.
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -203,6 +207,526 @@ inline bool IsValidBackgroundColor(const std::string& v) {
   return false;
 }
 
+// CORE-CUSTOMIZE-BACKGROUND(-LIST): صور خلفية مخصصة
+// محلية فقط كما ChooseLocalCustomBackground عند Brave
+// (jpg/jpeg/png/gif في منتقي ملفات متعدد، قائمة حتى
+// 48 في sanitized_background_images بالبروفايل،
+// اختيار عشوائي عند كل NTP حين random، وإزالة عنصر
+// تحذف ملفه وتختار أول باقية أو ترجع للافتراضي).
+// حدودنا المعلنة أضيق من الأصل: سقف 4MiB للصورة
+// وأبعاد 8192 و40 مليون بكسل، وتحقق بنيوي صارم
+// (توقيع/مقاطع/CRC لPNG ونهايات بلا ذيل) لا فكّ
+// معزول وإعادة ترميز PNG كما
+// CustomBackgroundFileManager؛ فبيانات وصفية في
+// الملف المختار تبقى في نسخة البروفايل المحلية ولا
+// تخرج شبكيًا أبدًا. الاسم المخزن ثابت من الصيغة
+// المكتشفة ورقم خانة لا من اسم المصدر (Brave يبقي
+// اسم المصدر مع لاحقة إزالة تكرار)، فلا مسار/عبور
+// من بروفايل أو رابط إلى قراءة ملف. اسم الصورة
+// الواحدة القديم custom_background.<ext> خانة صالحة
+// في القائمة (هجرة بلا كسر بروفايل قائم).
+inline constexpr size_t kCustomBackgroundMaxBytes = 4u << 20;
+inline constexpr size_t kCustomBackgroundMaxList = 48;
+inline constexpr int kCustomBackgroundMaxDimension = 8192;
+inline constexpr long long kCustomBackgroundMaxPixels = 40000000LL;
+struct CustomBackgroundInfo {
+  std::string format;  // png | jpeg | gif
+  std::string mime;
+  std::string stored_name;
+  int width = 0;
+  int height = 0;
+};
+inline bool CustomBackgroundDimsOk(int w, int h, std::string* reason) {
+  if (w < 1 || h < 1 || w > kCustomBackgroundMaxDimension ||
+      h > kCustomBackgroundMaxDimension ||
+      static_cast<long long>(w) * h > kCustomBackgroundMaxPixels) {
+    if (reason) *reason = "dimensions";
+    return false;
+  }
+  return true;
+}
+inline unsigned int Crc32(const unsigned char* data, size_t size) {
+  unsigned int crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < size; ++i) {
+    crc ^= data[i];
+    for (int k = 0; k < 8; ++k)
+      crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  }
+  return crc ^ 0xFFFFFFFFu;
+}
+inline bool ValidateCustomBackgroundImage(const std::string& bytes,
+                                          CustomBackgroundInfo* info,
+                                          std::string* reason) {
+  auto reject = [&](const char* r) {
+    if (reason) *reason = r;
+    return false;
+  };
+  if (bytes.empty()) return reject("empty");
+  if (bytes.size() > kCustomBackgroundMaxBytes) return reject("too-large");
+  const auto* b = reinterpret_cast<const unsigned char*>(bytes.data());
+  size_t n = bytes.size();
+  auto be32 = [&](size_t at) -> unsigned int {
+    return (static_cast<unsigned int>(b[at]) << 24) |
+           (static_cast<unsigned int>(b[at + 1]) << 16) |
+           (static_cast<unsigned int>(b[at + 2]) << 8) | b[at + 3];
+  };
+  // PNG: توقيع ومقاطع كاملة بCRC وIHDR أول وIDAT وIEND
+  // أخير بلا بايت ذيل.
+  static const unsigned char kPngSig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+  if (n >= 8 && std::equal(kPngSig, kPngSig + 8, b)) {
+    size_t at = 8;
+    bool first = true, saw_idat = false;
+    int w = 0, h = 0;
+    while (at < n) {
+      if (at + 12 > n) return reject("corrupt");
+      unsigned int len = be32(at);
+      if (len > n || at + 12 + len > n) return reject("corrupt");
+      std::string type(reinterpret_cast<const char*>(b + at + 4), 4);
+      for (char c : type)
+        if (!std::isalpha(static_cast<unsigned char>(c)))
+          return reject("corrupt");
+      if (Crc32(b + at + 4, 4 + len) != be32(at + 8 + len))
+        return reject("corrupt");
+      if (first && (type != "IHDR" || len != 13)) return reject("corrupt");
+      if (type == "IHDR") {
+        if (!first) return reject("corrupt");
+        w = static_cast<int>(be32(at + 8));
+        h = static_cast<int>(be32(at + 12));
+        unsigned char depth = b[at + 16], color = b[at + 17];
+        bool depth_ok = depth == 1 || depth == 2 || depth == 4 ||
+                        depth == 8 || depth == 16;
+        bool color_ok = color == 0 || color == 2 || color == 3 ||
+                        color == 4 || color == 6;
+        if (!depth_ok || !color_ok || b[at + 18] != 0 ||
+            b[at + 19] != 0 || b[at + 20] > 1)
+          return reject("corrupt");
+        if (!CustomBackgroundDimsOk(w, h, reason)) return false;
+      } else if (type == "IDAT") {
+        saw_idat = true;
+      } else if (type == "IEND") {
+        if (len != 0 || !saw_idat || at + 12 != n)
+          return reject("corrupt");
+        if (info) *info = {"png", "image/png", "custom_background.png", w, h};
+        return true;
+      }
+      first = false;
+      at += 12 + len;
+    }
+    return reject("corrupt");
+  }
+  // JPEG: SOI ومقاطع حتى SOF0/1/2 بأبعاد وSOS وEOI
+  // أخير بلا ذيل. فكّ الانتروبيا عند العارض؛ طبقة
+  // الافتراضي تحتها في CSS فالفاسد انتروبيًا لا يفرّغ
+  // الصفحة (حد معلن مقابل فكّ Brave المعزول).
+  if (n >= 4 && b[0] == 0xFF && b[1] == 0xD8) {
+    if (b[n - 2] != 0xFF || b[n - 1] != 0xD9) return reject("corrupt");
+    size_t at = 2;
+    int w = 0, h = 0;
+    bool saw_sof = false;
+    while (at + 4 <= n) {
+      if (b[at] != 0xFF) return reject("corrupt");
+      size_t m = at + 1;
+      while (m < n && b[m] == 0xFF) ++m;  // حشو علامة
+      if (m >= n) return reject("corrupt");
+      unsigned char marker = b[m];
+      at = m + 1;
+      if (marker == 0xD9) return reject("corrupt");  // EOI قبل SOS
+      if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+      if (at + 2 > n) return reject("corrupt");
+      unsigned int len = (static_cast<unsigned int>(b[at]) << 8) | b[at + 1];
+      if (len < 2 || at + len > n) return reject("corrupt");
+      if (marker == 0xC0 || marker == 0xC1 || marker == 0xC2) {
+        if (len < 7) return reject("corrupt");
+        h = (static_cast<int>(b[at + 3]) << 8) | b[at + 4];
+        w = (static_cast<int>(b[at + 5]) << 8) | b[at + 6];
+        if (!CustomBackgroundDimsOk(w, h, reason)) return false;
+        saw_sof = true;
+      } else if (marker == 0xDA) {  // SOS: بعده بيانات المسح حتى EOI الأخير
+        if (!saw_sof) return reject("corrupt");
+        if (info) *info = {"jpeg", "image/jpeg", "custom_background.jpg", w, h};
+        return true;
+      }
+      at += len;
+    }
+    return reject("corrupt");
+  }
+  // GIF: ترويسة وشاشة منطقية وكتل صورة/امتداد حتى
+  // المنهي 0x3B أخيرًا بلا ذيل، وصورة واحدة على الأقل.
+  if (n >= 14 && (bytes.compare(0, 6, "GIF87a") == 0 ||
+                  bytes.compare(0, 6, "GIF89a") == 0)) {
+    int w = b[6] | (b[7] << 8);
+    int h = b[8] | (b[9] << 8);
+    if (!CustomBackgroundDimsOk(w, h, reason)) return false;
+    size_t at = 13;
+    if (b[10] & 0x80) at += 3u << ((b[10] & 0x07) + 1);
+    auto sub_blocks = [&](size_t& p) -> bool {
+      while (p < n) {
+        unsigned int len = b[p++];
+        if (len == 0) return true;
+        if (p + len > n) return false;
+        p += len;
+      }
+      return false;
+    };
+    bool saw_image = false;
+    while (at < n) {
+      unsigned char kind = b[at++];
+      if (kind == 0x3B) {
+        if (!saw_image || at != n) return reject("corrupt");
+        if (info) *info = {"gif", "image/gif", "custom_background.gif", w, h};
+        return true;
+      } else if (kind == 0x21) {  // امتداد: وسم + كتل فرعية
+        if (at >= n) return reject("corrupt");
+        ++at;
+        if (!sub_blocks(at)) return reject("corrupt");
+      } else if (kind == 0x2C) {  // واصف صورة
+        if (at + 9 > n) return reject("corrupt");
+        unsigned char packed = b[at + 8];
+        at += 9;
+        if (packed & 0x80) at += 3u << ((packed & 0x07) + 1);
+        if (at >= n || b[at] < 2 || b[at] > 12) return reject("corrupt");
+        ++at;  // حد LZW الأدنى
+        if (!sub_blocks(at)) return reject("corrupt");
+        saw_image = true;
+      } else {
+        return reject("corrupt");
+      }
+    }
+    return reject("corrupt");
+  }
+  return reject("unsupported-format");
+}
+inline bool IsValidCustomBackgroundName(const std::string& name) {
+  if (name == "custom_background.png" ||
+      name == "custom_background.jpg" ||
+      name == "custom_background.gif")
+    return true;
+  // خانات القائمة: custom_background-<2..999>.<ext>
+  // بلا صفر بادئ؛ أي مسار/عبور/امتداد آخر مرفوض.
+  static const std::string kPrefix = "custom_background-";
+  if (name.rfind(kPrefix, 0) != 0) return false;
+  size_t dot = name.rfind('.');
+  if (dot == std::string::npos) return false;
+  std::string ext = name.substr(dot + 1);
+  if (ext != "png" && ext != "jpg" && ext != "gif") return false;
+  std::string num = name.substr(kPrefix.size(), dot - kPrefix.size());
+  if (num.empty() || num.size() > 3 || num[0] == '0') return false;
+  for (char c : num)
+    if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+  int slot = std::stoi(num);
+  return slot >= 2 && slot <= 999;
+}
+inline std::vector<std::string> ParseCustomBackgroundList(
+    const std::string& value) {
+  std::vector<std::string> out;
+  size_t i = 0;
+  while (i <= value.size() && out.size() < kCustomBackgroundMaxList) {
+    size_t j = value.find(',', i);
+    std::string name =
+        value.substr(i, j == std::string::npos ? j : j - i);
+    if (IsValidCustomBackgroundName(name) &&
+        std::find(out.begin(), out.end(), name) == out.end())
+      out.push_back(name);
+    if (j == std::string::npos) break;
+    i = j + 1;
+  }
+  return out;
+}
+inline std::string JoinCustomBackgroundList(
+    const std::vector<std::string>& list) {
+  std::string out;
+  for (size_t i = 0; i < list.size(); ++i) {
+    if (i) out += ",";
+    out += list[i];
+  }
+  return out;
+}
+inline std::string CustomBackgroundDir(const std::string& profile_dir) {
+  return profile_dir + "/sanitized_background_images";
+}
+inline std::string CustomBackgroundPath(const std::string& profile_dir,
+                                        const std::string& name) {
+  return IsValidCustomBackgroundName(name)
+             ? CustomBackgroundDir(profile_dir) + "/" + name
+             : "";
+}
+// نسخ آمن: قراءة بسقف قبل التخصيص الكبير، تحقق، كتابة
+// مؤقت في مجلد الوجهة ثم rename، وحذف صيغ سابقة. فشل
+// أي خطوة يترك المخزن السابق كما هو (لا نصف صورة).
+inline bool ReadCustomBackgroundSource(const std::string& source_path,
+                                       std::string* bytes,
+                                       CustomBackgroundInfo* info,
+                                       std::string* reason) {
+  auto reject = [&](const char* r) {
+    if (reason) *reason = r;
+    return false;
+  };
+  std::error_code ec;
+  auto size = std::filesystem::file_size(source_path, ec);
+  if (ec || !std::filesystem::is_regular_file(source_path, ec))
+    return reject("unreadable");
+  if (size == 0) return reject("empty");
+  if (size > kCustomBackgroundMaxBytes) return reject("too-large");
+  std::ifstream in(source_path, std::ios::binary);
+  if (!in) return reject("unreadable");
+  std::string data(static_cast<size_t>(size), '\0');
+  if (!in.read(data.data(), static_cast<std::streamsize>(size)))
+    return reject("unreadable");
+  if (!ValidateCustomBackgroundImage(data, info, reason)) return false;
+  *bytes = std::move(data);
+  return true;
+}
+inline bool WriteCustomBackgroundStored(const std::string& profile_dir,
+                                        const std::string& stored_name,
+                                        const std::string& bytes,
+                                        std::string* reason) {
+  auto reject = [&](const char* r) {
+    if (reason) *reason = r;
+    return false;
+  };
+  if (!IsValidCustomBackgroundName(stored_name)) return reject("bad-name");
+  std::error_code ec;
+  std::string dir = CustomBackgroundDir(profile_dir);
+  std::filesystem::create_directories(dir, ec);
+  if (ec) return reject("unwritable");
+  // مؤقت فريد بالخانة: إضافات متتابعة لا تتصادم، وفشل
+  // أي خطوة يترك المخزن السابق كما هو (لا نصف صورة).
+  std::string tmp = dir + "/." + stored_name + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out || !out.write(bytes.data(),
+                           static_cast<std::streamsize>(bytes.size()))) {
+      std::filesystem::remove(tmp, ec);
+      return reject("unwritable");
+    }
+    out.flush();
+    if (!out) {
+      std::filesystem::remove(tmp, ec);
+      return reject("unwritable");
+    }
+  }
+  std::string dest = dir + "/" + stored_name;
+  std::filesystem::rename(tmp, dest, ec);
+  if (ec) {  // rename فوق قائم قد يفشل على Windows: احذف ثم أعد
+    std::error_code ec2;
+    std::filesystem::remove(dest, ec2);
+    ec.clear();
+    std::filesystem::rename(tmp, dest, ec);
+    if (ec) {
+      std::filesystem::remove(tmp, ec2);
+      return reject("unwritable");
+    }
+  }
+  return true;
+}
+inline bool InstallCustomBackground(const std::string& profile_dir,
+                                    const std::string& source_path,
+                                    CustomBackgroundInfo* info,
+                                    std::string* reason) {
+  std::string bytes;
+  CustomBackgroundInfo found;
+  if (!ReadCustomBackgroundSource(source_path, &bytes, &found, reason))
+    return false;
+  if (!WriteCustomBackgroundStored(profile_dir, found.stored_name, bytes,
+                                   reason))
+    return false;
+  std::error_code ec;
+  std::string dir = CustomBackgroundDir(profile_dir);
+  for (const char* other :
+       {"custom_background.png", "custom_background.jpg",
+        "custom_background.gif"})
+    if (found.stored_name != other)
+      std::filesystem::remove(dir + "/" + other, ec);
+  if (info) *info = found;
+  return true;
+}
+// إضافة للقائمة حتى 48 كما kMaxCustomImageBackgrounds:
+// خانة حرة أولى (الاسم القديم ثم -2/-3...) ليست في
+// القائمة ولا ملف يتيم يشغلها؛ فاسد/ضخم/ممتلئة رفض
+// صريح لا يمس القائمة ولا المخزن القائم.
+inline bool AddCustomBackgroundToList(
+    const std::string& profile_dir, const std::string& source_path,
+    const std::vector<std::string>& existing,
+    CustomBackgroundInfo* info, std::string* reason) {
+  if (existing.size() >= kCustomBackgroundMaxList) {
+    if (reason) *reason = "list-full";
+    return false;
+  }
+  std::string bytes;
+  CustomBackgroundInfo found;
+  if (!ReadCustomBackgroundSource(source_path, &bytes, &found, reason))
+    return false;
+  std::string ext = found.stored_name.substr(
+      found.stored_name.rfind('.') + 1);
+  std::string dir = CustomBackgroundDir(profile_dir);
+  std::string chosen;
+  for (int slot = 1; slot <= 999 && chosen.empty(); ++slot) {
+    std::string candidate =
+        slot == 1 ? found.stored_name
+                  : "custom_background-" + std::to_string(slot) + "." + ext;
+    if (std::find(existing.begin(), existing.end(), candidate) !=
+        existing.end())
+      continue;
+    std::error_code ec;
+    if (std::filesystem::exists(dir + "/" + candidate, ec)) continue;
+    chosen = candidate;
+  }
+  if (chosen.empty()) {
+    if (reason) *reason = "list-full";
+    return false;
+  }
+  if (!WriteCustomBackgroundStored(profile_dir, chosen, bytes, reason))
+    return false;
+  found.stored_name = chosen;
+  if (info) *info = found;
+  return true;
+}
+// قراءة المخزن عند العرض بتحقق كامل من جديد: مفقود أو
+// فاسد بعد الحفظ = false فيسقط العرض للافتراضي معلنًا
+// كما بايتات Brave الفارغة عند غياب الملف، لا انهيار.
+inline bool ReadCustomBackground(const std::string& profile_dir,
+                                 const std::string& name,
+                                 std::string* bytes,
+                                 CustomBackgroundInfo* info,
+                                 std::string* reason) {
+  std::string path = CustomBackgroundPath(profile_dir, name);
+  if (path.empty()) {
+    if (reason) *reason = "bad-name";
+    return false;
+  }
+  std::error_code ec;
+  auto size = std::filesystem::file_size(path, ec);
+  if (ec) {
+    if (reason) *reason = "missing";
+    return false;
+  }
+  if (size > kCustomBackgroundMaxBytes) {
+    if (reason) *reason = "too-large";
+    return false;
+  }
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    if (reason) *reason = "missing";
+    return false;
+  }
+  std::string data(static_cast<size_t>(size), '\0');
+  if (size && !in.read(data.data(), static_cast<std::streamsize>(size))) {
+    if (reason) *reason = "missing";
+    return false;
+  }
+  if (!ValidateCustomBackgroundImage(data, info, reason)) return false;
+  if (info) info->stored_name = name;
+  if (bytes) *bytes = std::move(data);
+  return true;
+}
+inline void RemoveCustomBackgroundItem(const std::string& profile_dir,
+                                       const std::string& name) {
+  std::string path = CustomBackgroundPath(profile_dir, name);
+  if (path.empty()) return;
+  std::error_code ec;
+  std::filesystem::remove(path, ec);
+}
+inline void RemoveCustomBackground(const std::string& profile_dir) {
+  std::error_code ec;
+  std::string dir = CustomBackgroundDir(profile_dir);
+  for (const auto& entry :
+       std::filesystem::directory_iterator(dir, ec)) {
+    std::string name = entry.path().filename().string();
+    if (IsValidCustomBackgroundName(name))
+      std::filesystem::remove(entry.path(), ec);
+  }
+  for (const char* name :
+       {"custom_background.png", "custom_background.jpg",
+        "custom_background.gif"})
+    std::filesystem::remove(dir + "/" + name, ec);
+}
+// عشوائي محلي حقيقي كما Math.random عند Brave في
+// new_tab_reducer (floor(random*length) عند كل فتح)،
+// لكن في المضيف: تبديلة Fisher-Yates ببذرة إنتروبيا
+// نظام+زمن+عداد، وأول صالح فيها يُعرض فالمفقود/
+// الفاسد في القائمة يُتخطى ولا يكسر NTP، والتوزيع
+// على الصالحين منتظم. بلا عشوائي: المختارة وحدها.
+inline std::uint64_t CustomBackgroundEntropy() {
+  static std::atomic<std::uint64_t> counter{0};
+  std::uint64_t seed = 0;
+  try {
+    std::random_device rd;
+    seed = (static_cast<std::uint64_t>(rd()) << 32) ^ rd();
+  } catch (...) {
+    seed = 0x9e3779b97f4a7c15ULL;
+  }
+  auto now = std::chrono::steady_clock::now().time_since_epoch();
+  seed ^= static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+  seed ^= counter.fetch_add(0x9e3779b97f4a7c15ULL) + 1;
+  return seed;
+}
+inline std::vector<size_t> CustomBackgroundPickOrder(
+    size_t count, std::uint64_t entropy) {
+  std::vector<size_t> order(count);
+  for (size_t i = 0; i < count; ++i) order[i] = i;
+  std::mt19937_64 rng(entropy);
+  for (size_t i = count; i > 1; --i) {
+    std::uniform_int_distribution<size_t> pick(0, i - 1);
+    std::swap(order[i - 1], order[pick(rng)]);
+  }
+  return order;
+}
+inline bool ChooseCustomBackground(
+    const std::string& profile_dir,
+    const std::vector<std::string>& list, bool random,
+    const std::string& selected, std::uint64_t entropy,
+    std::string* bytes, CustomBackgroundInfo* info,
+    std::string* chosen_name, int* skipped, std::string* reason) {
+  if (skipped) *skipped = 0;
+  if (list.empty()) {
+    if (reason) *reason = "missing";
+    return false;
+  }
+  std::vector<size_t> order;
+  if (random) {
+    order = CustomBackgroundPickOrder(list.size(), entropy);
+  } else {
+    auto it = std::find(list.begin(), list.end(), selected);
+    order.push_back(it == list.end()
+                        ? 0
+                        : static_cast<size_t>(it - list.begin()));
+  }
+  std::string last_reason = "missing";
+  for (size_t idx : order) {
+    std::string data, why;
+    CustomBackgroundInfo found;
+    if (ReadCustomBackground(profile_dir, list[idx], &data, &found,
+                             &why)) {
+      if (bytes) *bytes = std::move(data);
+      if (info) *info = found;
+      if (chosen_name) *chosen_name = list[idx];
+      return true;
+    }
+    last_reason = why;
+    if (skipped) ++*skipped;
+  }
+  if (reason) *reason = last_reason;
+  return false;
+}
+inline std::string Base64Encode(const std::string& bytes) {
+  static const char kTable[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve((bytes.size() + 2) / 3 * 4);
+  for (size_t i = 0; i < bytes.size(); i += 3) {
+    unsigned int v = static_cast<unsigned char>(bytes[i]) << 16;
+    int rest = static_cast<int>(std::min<size_t>(3, bytes.size() - i));
+    if (rest > 1) v |= static_cast<unsigned char>(bytes[i + 1]) << 8;
+    if (rest > 2) v |= static_cast<unsigned char>(bytes[i + 2]);
+    out += kTable[(v >> 18) & 63];
+    out += kTable[(v >> 12) & 63];
+    out += rest > 1 ? kTable[(v >> 6) & 63] : '=';
+    out += rest > 2 ? kTable[v & 63] : '=';
+  }
+  return out;
+}
+
 struct Profile {
   std::string lang = "ar";
   std::string search_engine;  // فارغ = لم يختر بعد (سؤال أول تشغيل)
@@ -221,7 +745,27 @@ struct Profile {
   bool show_search_box = true;
   bool hide_all_widgets = false;  // يخفي بطاقات الأدوات لا الإحصاء
   std::string background_color;   // فارغ=صورة؛ وإلا لون Brave مسموح
-  std::string ntp_shows = "dashboard";  // dashboard | blankpage
+  // CORE-CUSTOMIZE-BACKGROUND-LIST: نوع خلفية NTP كما
+  // NTPBackgroundPrefs عند Brave (brave|custom_image|
+  // color) وقائمة صور مخصصة حتى 48 بأسماء ثابتة داخل
+  // sanitized_background_images وعلم random كما
+  // ShouldUseRandomValue؛ المختارة custom_background
+  // (فارغة/عشوائي عند Brave تُحفظ هنا مختارة أخيرة مع
+  // علم صريح). بروفايل الصورة الواحدة القديم بلا
+  // قائمة يُهاجر لقائمة من عنصر واحد عند القراءة.
+  std::string background_type = "brave";
+  std::string custom_background;  // اسم ثابت مختار أو فارغ
+  std::vector<std::string> custom_backgrounds;
+  bool custom_background_random = false;
+  std::string ntp_shows = "dashboard";  // dashboard | homepage | blankpage
+  // CORE-CUSTOMIZE-NEXT: رئيسية Brave (kHomePage فارغة
+  // افتراضيًا وkHomePageIsNewTabPage=true في Chromium؛
+  // تسجيلهما ليس في brave-core فلا نسبة افتراض زر لBrave:
+  // show_home_button=false حفظ لسلوكنا الظاهر القائم
+  // (الزر مخفي في كروم الويب) حتى يفعّله المستخدم).
+  std::string homepage_url;
+  bool homepage_is_newtabpage = true;
+  bool show_home_button = false;
   int background_index = 0;
   long long ntp_views = 0;
   long long ads_blocked = 0;
@@ -249,6 +793,12 @@ struct Profile {
   // light/dark صريح؛ فارغ = لم يُختر بعد فتُقرأ
   // هجرة theme القديمة ثم system (appearance.h).
   std::string appearance_mode;
+  // MTRR-03: شريط عنوان عريض كما Brave
+  // (kLocationBarIsWide="brave.location_bar_is_wide"،
+  // مسجل false في brave_profile_prefs.cc؛ سقف
+  // kLocationBarMaxWidth=1080 في brave_toolbar_view.cc
+  // يزول فقط بتفعيله من إعدادات المظهر).
+  bool location_bar_is_wide = false;
   bool ask_download_path = false;     // سؤال مكان الحفظ كل تنزيل
   bool show_shortcuts = false;        // قرارنا: بلا بلاطات حتى التفعيل؛ نسبة «إيقاف طازج» لBrave غير مثبتة من brave-core (تسجيل kNtpShortcutsVisible في Chromium) — CUSR-06
   // CORE-NTP-FRECENCY: وضعا بلاطات Brave — مفضلة
@@ -294,6 +844,28 @@ struct Profile {
   }
 };
 
+
+inline std::string NormalizeHomepageUrl(const std::string& raw);
+// وجهة تبويب جديد عند shows=homepage كما
+// GetNewTabPageURL: عادي فقط، وهي NTP/فارغة/فاسدة = لوحة
+// (فارغ هنا). خاصة لا ترث رئيسية العادي أبدًا.
+inline std::string NewTabHomepageUrl(const Profile& p,
+                                     bool private_window) {
+  if (private_window || p.ntp_shows != "homepage" ||
+      p.homepage_is_newtabpage)
+    return "";
+  return NormalizeHomepageUrl(p.homepage_url);
+}
+// وجهة زر Home: الرئيسية المخصصة أو NTP؛ خاصة NTP دائمًا.
+inline std::string HomeButtonUrl(const Profile& p,
+                                 bool private_window) {
+  if (!private_window && !p.homepage_is_newtabpage) {
+    std::string u = NormalizeHomepageUrl(p.homepage_url);
+    if (!u.empty()) return u;
+  }
+  return "onyx://newtab";
+}
+
 inline std::string ProfilePath(const std::string& dir) {
   return dir + "/profile.txt";
 }
@@ -314,6 +886,86 @@ inline long long ParseLL(const std::string& v, long long fallback) {
 inline int ClampMode(long long v) {
   return v < 0 ? 0 : (v > 2 ? 2 : static_cast<int>(v));
 }
+
+// CORE-CUSTOMIZE-NEXT: صفحة رئيسية (homepage) كما نموذج
+// Brave/Chromium: kHomePage + kHomePageIsNewTabPage +
+// kShowHomeButton (toolbar.html) وshows_options=homepage
+// (new_tab_shows_options.cc: رئيسية فارغة/هي NTP نفسها =
+// لوحة). التطبيع هنا أضيق من GURL عمدًا حمايةً: http/https
+// فقط (لا onyx:// فعل داخلي ولا javascript:/data:/file:)
+// وبلا userinfo/مسافة/تحكم، ومضيف عارٍ يُسبق https://
+// كما إصلاح إدخال Chromium. الفاسد = فارغ (رفض صريح عند
+// التطبيق، وسقوط للوحة عند القراءة لا سقوط عملية).
+inline std::string NormalizeHomepageUrl(const std::string& raw) {
+  size_t b = raw.find_first_not_of(" \t\r\n");
+  if (b == std::string::npos) return "";
+  size_t e = raw.find_last_not_of(" \t\r\n");
+  std::string v = raw.substr(b, e - b + 1);
+  if (v.size() > 2048) return "";
+  for (unsigned char c : v)
+    if (c <= 0x20 || c == 0x7f || c == '"' || c == '<' || c == '>' ||
+        c == '\\' || c == '`')
+      return "";
+  std::string low = Lower(v);
+  std::string url;
+  if (low.rfind("https://", 0) == 0) url = "https://" + v.substr(8);
+  else if (low.rfind("http://", 0) == 0) url = "http://" + v.substr(7);
+  else if (v.find("://") != std::string::npos) return "";
+  else {
+    // مخطط بلا // (javascript:...) مرفوض؛ منفذ مضيف:رقم مقبول.
+    size_t colon = v.find(':');
+    size_t slash = v.find_first_of("/?#");
+    if (colon != std::string::npos &&
+        (slash == std::string::npos || colon < slash)) {
+      std::string after = v.substr(colon + 1,
+          (slash == std::string::npos ? v.size() : slash) - colon - 1);
+      bool port = !after.empty() &&
+          after.find_first_not_of("0123456789") == std::string::npos;
+      if (!port) return "";
+    }
+    url = "https://" + v;
+  }
+  std::string rest = url.substr(url.find("://") + 3);
+  size_t ae = rest.find_first_of("/?#");
+  std::string authority = rest.substr(0, ae);
+  if (authority.empty() || authority.find('@') != std::string::npos)
+    return "";
+  std::string host = HostOf(url);
+  if (host.empty() || host.find_first_of("._-") == 0) return "";
+  if (host.find("..") != std::string::npos) return "";
+  // منفذ صريح: أرقام 1..65535 فقط. CUSNR-01: IPv6
+  // بين قوسين منفذه بعد القوس المغلق بنفس القاعدة؛
+  // قوس غير مغلق أو ذيل بعد القوس غير :منفذ رفض
+  // صريح، لا تخطي للفحص كما كان.
+  {
+    std::string port;
+    bool has_port = false;
+    if (authority[0] == '[') {
+      size_t close = authority.find(']');
+      if (close == std::string::npos) return "";
+      if (close + 1 < authority.size()) {
+        if (authority[close + 1] != ':') return "";
+        has_port = true;
+        port = authority.substr(close + 2);
+      }
+    } else {
+      size_t colon = authority.rfind(':');
+      if (colon != std::string::npos) {
+        has_port = true;
+        port = authority.substr(colon + 1);
+      }
+    }
+    if (has_port) {
+      if (port.empty() ||
+          port.find_first_not_of("0123456789") != std::string::npos)
+        return "";
+      long long n = ParseLL(port, -1);
+      if (n < 1 || n > 65535) return "";
+    }
+  }
+  return url;
+}
+
 inline Profile LoadProfile(const std::string& dir) {
   Profile p;
   std::ifstream in(ProfilePath(dir));
@@ -323,6 +975,8 @@ inline Profile LoadProfile(const std::string& dir) {
   bool saw_mode = false;
   bool saw_sidebar_on = false;
   bool saw_sidebar_mode = false;
+  bool saw_background_type = false;
+  bool saw_custom_background_list = false;
   std::string line;
   while (std::getline(in, line)) {
     size_t eq = line.find('=');
@@ -360,9 +1014,33 @@ inline Profile LoadProfile(const std::string& dir) {
     else if (k == "background_color") {
       if (IsValidBackgroundColor(v)) p.background_color = v;
     }
-    else if (k == "ntp_shows") {
-      if (v == "dashboard" || v == "blankpage") p.ntp_shows = v;
+    else if (k == "background_type") {
+      saw_background_type = true;
+      if (v == "brave" || v == "custom_image" || v == "color")
+        p.background_type = v;
+      else
+        p.background_type.clear();  // فاسد: يُشتق أسفل
     }
+    else if (k == "custom_background") {
+      // اسم ثابت وحده؛ مسار/عبور في بروفايل فاسد يُسقط.
+      p.custom_background =
+          IsValidCustomBackgroundName(v) ? v : "";
+    }
+    else if (k == "custom_background_list") {
+      saw_custom_background_list = true;
+      p.custom_backgrounds = ParseCustomBackgroundList(v);
+    }
+    else if (k == "custom_background_random")
+      p.custom_background_random = ParseBool(v, false);
+    else if (k == "ntp_shows") {
+      if (v == "dashboard" || v == "homepage" || v == "blankpage")
+        p.ntp_shows = v;
+    }
+    else if (k == "homepage_url") p.homepage_url = NormalizeHomepageUrl(v);
+    else if (k == "homepage_is_newtabpage")
+      p.homepage_is_newtabpage = ParseBool(v, p.homepage_is_newtabpage);
+    else if (k == "show_home_button")
+      p.show_home_button = ParseBool(v, p.show_home_button);
     else if (k == "background_index")
       p.background_index = static_cast<int>(ParseLL(v, 0)) % 4;
     else if (k == "ntp_views") p.ntp_views = ParseLL(v, 0);
@@ -398,6 +1076,10 @@ inline Profile LoadProfile(const std::string& dir) {
       if (v == "system" || v == "light" || v == "dark")
         p.appearance_mode = v;
     }
+    else if (k == "brave.location_bar_is_wide" ||
+             k == "location_bar_is_wide")
+      p.location_bar_is_wide =
+          ParseBool(v, p.location_bar_is_wide);
     else if (k == "ask_download_path")
       p.ask_download_path = ParseBool(v, p.ask_download_path);
     else if (k == "show_shortcuts") p.show_shortcuts = ParseBool(v, p.show_shortcuts);
@@ -481,6 +1163,38 @@ inline Profile LoadProfile(const std::string& dir) {
   else if (saw_sidebar_on)
     p.sidebar_mode = p.sidebar_on ? "on" : "off";
   if (p.background_index < 0) p.background_index = 0;
+  // هجرة/تطبيع نوع الخلفية: بروفايل قبل النوع لونه
+  // القائم يعني color وغيابه brave؛ نوع مخصص بلا اسم
+  // صالح أو لون بلا قيمة يسقط للافتراضي لا لفراغ.
+  if (!saw_background_type || p.background_type.empty())
+    p.background_type = p.background_color.empty() ? "brave" : "color";
+  // هجرة الصورة الواحدة: بلا مفتاح قائمة والمختارة
+  // صالحة تصبح قائمة من واحد؛ مختارة صالحة خارج قائمة
+  // قائمة تُلحق بها (لا فقدان)، ومختارة غائبة/فاسدة
+  // مع قائمة ترجع لأولها. نوع مخصص بلا قائمة يسقط.
+  if (!saw_custom_background_list &&
+      IsValidCustomBackgroundName(p.custom_background))
+    p.custom_backgrounds = {p.custom_background};
+  if (IsValidCustomBackgroundName(p.custom_background) &&
+      std::find(p.custom_backgrounds.begin(),
+                p.custom_backgrounds.end(),
+                p.custom_background) == p.custom_backgrounds.end() &&
+      p.custom_backgrounds.size() < kCustomBackgroundMaxList)
+    p.custom_backgrounds.push_back(p.custom_background);
+  if (!p.custom_backgrounds.empty() &&
+      std::find(p.custom_backgrounds.begin(),
+                p.custom_backgrounds.end(),
+                p.custom_background) == p.custom_backgrounds.end())
+    p.custom_background = p.custom_backgrounds.front();
+  if (p.custom_backgrounds.empty()) {
+    p.custom_background.clear();
+    p.custom_background_random = false;
+  }
+  if (p.background_type == "custom_image" &&
+      p.custom_backgrounds.empty())
+    p.background_type = "brave";
+  if (p.background_type == "color" && p.background_color.empty())
+    p.background_type = "brave";
   return p;
 }
 inline void SaveProfile(const std::string& dir, const Profile& p) {
@@ -502,7 +1216,18 @@ inline void SaveProfile(const std::string& dir, const Profile& p) {
         << "\nshow_search_box=" << (p.show_search_box ? "true" : "false")
         << "\nhide_all_widgets=" << (p.hide_all_widgets ? "true" : "false")
         << "\nbackground_color=" << p.background_color
+        << "\nbackground_type=" << p.background_type
+        << "\ncustom_background=" << p.custom_background
+        << "\ncustom_background_list="
+        << JoinCustomBackgroundList(p.custom_backgrounds)
+        << "\ncustom_background_random="
+        << (p.custom_background_random ? "true" : "false")
         << "\nntp_shows=" << p.ntp_shows
+        << "\nhomepage_url=" << p.homepage_url
+        << "\nhomepage_is_newtabpage="
+        << (p.homepage_is_newtabpage ? "true" : "false")
+        << "\nshow_home_button="
+        << (p.show_home_button ? "true" : "false")
         << "\nbackground_index=" << p.background_index
         << "\nntp_views=" << p.ntp_views
         << "\nads_blocked=" << p.ads_blocked
@@ -520,6 +1245,8 @@ inline void SaveProfile(const std::string& dir, const Profile& p) {
         << "\nsidebar_on=" << (p.sidebar_on ? "true" : "false")
         << "\nsidebar_mode=" << p.sidebar_mode
         << "\nappearance_mode=" << p.appearance_mode
+        << "\nbrave.location_bar_is_wide="
+        << (p.location_bar_is_wide ? "true" : "false")
         << "\nask_download_path=" << (p.ask_download_path ? "true" : "false")
         << "\nshow_shortcuts=" << (p.show_shortcuts ? "true" : "false")
         << "\nshortcuts_mode=" << p.shortcuts_mode

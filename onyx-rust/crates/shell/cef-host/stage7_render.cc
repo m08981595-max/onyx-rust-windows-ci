@@ -424,7 +424,8 @@ class Stage1RenderHandler : public CefRenderProcessHandler {
                     "return m.tagName.toLowerCase()+' t='+"
                     "m.currentTime.toFixed(2)+' paused='+(m.paused?1:0)+"
                     "' muted='+(m.muted?1:0)+"
-                    "' ready='+m.readyState+' dur='+"
+                    "' ready='+m.readyState+' ended='+(m.ended?1:0)+"
+                    "' now='+(performance.now()/1000).toFixed(2)+' dur='+"
                     "(isFinite(m.duration)?m.duration.toFixed(2):'-1')+"
                     "' err='+(m.error?m.error.code:0)+' src='+"
                     "String(m.currentSrc||'').split('?')[0]}"
@@ -461,7 +462,7 @@ class Stage1RenderHandler : public CefRenderProcessHandler {
       std::string kind =
           extra_info->GetString("onyx_browser_kind").ToString();
       if (kind == "tab" || kind == "chrome" || kind == "popup" ||
-          kind == "chrome-aux") {
+          kind == "chrome-aux" || kind == "extensions") {
         browser_kinds_[browser->GetIdentifier()] = kind;
         ReportRendererIdentity(browser, browser->GetMainFrame());
       }
@@ -523,6 +524,45 @@ class Stage1RenderHandler : public CefRenderProcessHandler {
     bool inherited_sub =
         !frame->IsMain() && (url == "about:blank" || url == "about:srcdoc");
     if (url.rfind("http", 0) != 0 && !inherited_sub) return;
+    // CORE-WEBSTORE-RELABEL-SHELL + WSRR-01/02/03:
+    // إعادة تسمية زر المتجر بهوية ONYX RUST مكوّن
+    // مدمج كما webstore.ts في Brave، لا حقن Shields
+    // تجميلي: تُحقن هنا عند إنشاء سياق كل إطار ذي
+    // نطاق متجر (رئيسي وفرعي، كما all_frames:true
+    // وdocument_start في manifest الأصل) قبل قراءة
+    // البروفايل وبوابة site.enabled أدناه وقبل
+    // سكربتات الصفحة في هذا الإطار، فتعمل في تبويب
+    // المتجر والخاصة ونافذة المدير حتى لو Shields
+    // مطفأة للموقع. النص والنطاق من FFI Rust وحده
+    // (مصدر crates/browser، نصوص لغات الأصل الـ68)؛
+    // خارج النطاق FFI يرجع 0 فلا حقن. حد بنيوي
+    // معلن: CEF بلا API عالم معزول، فالحقن عالم
+    // رئيسي لا معزول كcontent script الأصل؛ الحقن
+    // لا يعتمد على حارسه (WSGR-03) فزرع أي قيمة
+    // قبله لا يمنع المراقب، وازدواج المراقبين
+    // محدود بعدد حقنات المضيف وidempotent. السجل
+    // يحمل الرابط والإطار (WSRR-03).
+    bool webstore_frame = false;
+    {
+      static thread_local char relabel_buf[32768];
+      int rn = onyx_webstore_relabel_js(url.c_str(), relabel_buf,
+                                        sizeof(relabel_buf));
+      if (rn > 0) {
+        webstore_frame = true;
+        frame->ExecuteJavaScript(std::string(relabel_buf, rn), url,
+                                 0);
+        Log("WEBSTORE_RELABEL",
+            std::string("source=renderer phase=context-created") +
+                (frame->IsMain() ? " frame=main" : " frame=sub") +
+                " url=" + SafeUrlForLog(url));
+      } else if (rn < 0) {
+        Log("WEBSTORE_RELABEL_FAILED",
+            std::string("source=renderer phase=context-created") +
+                (frame->IsMain() ? " frame=main" : " frame=sub") +
+                " code=" + std::to_string(rn) +
+                " url=" + SafeUrlForLog(url));
+      }
+    }
     // TABR-03: خطاف قياس مبكر قبل سكربتات الصفحة في كل
     // إطار (رئيسي وفرعي عبر الأصل): تحرير فعلي موثوق
     // يعلّم المستند، وسياقات WebAudio تُتتبَّع من
@@ -581,6 +621,17 @@ class Stage1RenderHandler : public CefRenderProcessHandler {
     onyx::Profile profile = onyx::LoadProfile(dir);
     std::string host = onyx::HostOf(url);
     onyx::SiteShields site = profile.ForHost(host);
+    // WSRR-11: دليل سجل أن إعادة تسمية المتجر عملت
+    // وحالة Shields للموقع كما هي فعلًا (مطفأة في
+    // مجس المحاكاة عمدًا)، لا استنتاج من صيغة ملف
+    // البروفايل وحده. إطار متجر فقط، بلا رابط كامل.
+    if (webstore_frame) {
+      Log("WEBSTORE_SHIELDS",
+          "host=" + host +
+              (site.enabled ? " enabled=1" : " enabled=0") +
+              (frame->IsMain() ? " frame=main" : " frame=sub") +
+              (is_private_ctx ? " private=1" : " private=0"));
+    }
     // TEAM12: حقن مزوّد محفظة ONYX RUST Wallet
     // (EIP-1193/6963) قبل سكربتات الصفحة والإضافات
     // بقاعدة Brave للإطارات: رئيسي أو فرعي نفس

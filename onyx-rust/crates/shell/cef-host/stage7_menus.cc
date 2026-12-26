@@ -6,6 +6,8 @@
 
 #include "stage7_window.h"
 
+#include "ext_popup_size.h"
+
 
 // TEAM12 VIS: تحويل نموذج القائمة القائم (أوامر/
 // حالات/فرعيات/اختصارات) إلى صفوف overlay داكنة.
@@ -68,6 +70,7 @@ void MenuController::HideDarkMenu() {
   if (menu_scrim_overlay_) {
     menu_scrim_overlay_->Destroy();
     menu_scrim_overlay_ = nullptr;
+    menu_scrim_view_ = nullptr;
   }
   // TEAM13: إخفاء قائمة سياق بلا اختيار يلغي
   // callback عند CEF مرة واحدة، فلا يبقى معلّقًا
@@ -114,19 +117,46 @@ void MenuController::ShowDarkMenu(CefRefPtr<CefMenuModel> model,
   menu_subs_.clear();
   menu_sub_titles_.clear();
   menu_root_ = ConvertMenu(model);
+  if (kind == "extensions") {
+    // PINP-06: صفوف الإضافات بفهرسها لترسم باسم/pin/⋮.
+    for (auto& e : menu_root_)
+      if (e.command >= 7301 &&
+          e.command < 7301 + static_cast<int>(ext_menu_exts_.size()))
+        e.ext_index = e.command - 7301;
+  }
   menu_align_right_ = align_right;
   menu_kind_ = kind;
+  menu_win_w_ = host_->window_ ? host_->window_->GetBounds().width : 0;
   // TEAM18-MENU: القائمة الرئيسية بطاقة عائمة كما
   // الصورة 1344×756 — يسارًا في RTL بهامش 10 وتحت
   // الكروم (41+49) بهامش 12 فتبدأ عند y=102، ومرآتها
   // يمينًا في LTR. قوائم التبويب تبقى عند شريطها.
   CefRect wb = host_->window_ ? host_->window_->GetBounds() : CefRect(0,0,g_opt.width,g_opt.height);
-  int menu_w = host_->chrome().Rtl() ? 501 : 390;
-  menu_anchor_x_ = align_right ? wb.width - menu_w - 8 : 8;
+  // EXT-002.1.1: قائمة puzzle عرضها 300 (هدف
+  // 280–320) في LTR وRTL معًا، ملتصقة بزرها
+  // وتحت التولبار فلا تغطيه؛ غيرها كما كان.
+  bool ext_menu = kind == "extensions" || kind == "ext-context" ||
+                  kind == "ext-remove" || kind == "ext-notice";
+  // PINPR-06: سياق/تأكيد إزالة/إشعار بعرض 440 فلا
+  // تُقص نصوصها الكاملة؛ puzzle تبقى 300 كما كانت.
+  int ext_w = kind == "extensions" ? 300 : 440;
+  menu_width_ = ext_menu ? ext_w : 0;
+  int menu_w = ext_menu ? ext_w : (host_->chrome().Rtl() ? 501 : 390);
+  if (ext_menu && ext_menu_anchor_x_ >= 0)
+    menu_anchor_x_ = align_right ? ext_menu_anchor_x_ - menu_w
+                                 : ext_menu_anchor_x_;
+  else
+    menu_anchor_x_ = align_right ? wb.width - menu_w - 8 : 8;
+  menu_anchor_x_ =
+      std::max(8, std::min(menu_anchor_x_, wb.width - menu_w - 8));
   // تحت كروم الويب المقاس (137) لقائمة التطبيق،
   // وتحت شريط التبويبات المقاس (66) لقائمة التبويبات فوق
-  // التولبار كما الأصل.
-  menu_anchor_y_ = kind == "app" ? layout::kChromeUiHeight : layout::kChromeTabStripHeight;
+  // التولبار كما الأصل. puzzle تحت زرها/التولبار.
+  menu_anchor_y_ = ext_menu
+      ? std::max(layout::kChromeUiHeight + 6,
+                 ext_menu_anchor_y_ >= 0 ? ext_menu_anchor_y_ + 6 : 0)
+      : (kind == "app" ? layout::kChromeUiHeight
+                       : layout::kChromeTabStripHeight);
   menu_avail_h_ =
       std::max(200, wb.height - menu_anchor_y_ - 8);
   RenderDarkMenu(menu_root_, "");
@@ -156,6 +186,9 @@ void MenuController::ShowContextMenu(
   menu_sub_titles_.clear();
   menu_root_ = ConvertMenu(model);
   menu_kind_ = "context";
+  menu_width_ = 0;
+  menu_align_right_ = false;  // مرساة نقطة النقر ثابتة
+  menu_win_w_ = host_->window_ ? host_->window_->GetBounds().width : 0;
   ctx_menu_callback_ = callback;
   const int kWidth = 320;  // brave_layout MENU_WIDTH
   int rows = 0, seps = 0;
@@ -191,7 +224,8 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
   // زوايا 12، سطح بني داكن شبه شفاف تظهر الخلفية
   // خلفه، حد دافئ خافت، نص كريمي واختصار/أيقونة
   // كريمي خافت — لا خط ذهبي علوي ولا لوح أسود ملتصق.
-  const int kWidth = host_->chrome().Rtl() ? 501 : 390;
+  const int kWidth =
+      menu_width_ > 0 ? menu_width_ : (host_->chrome().Rtl() ? 501 : 390);
   const int kRadius = 8;
   // TEAM18-MENU حكم بصري: ألفا 242 لا 224 حتى لا
   // تنفذ شرائح NTP من صف خروج، وسطح أفتح قليلًا
@@ -265,7 +299,10 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
     auto bl = band->SetToBoxLayout(hs);
     auto corner = [&](bool left) {
       auto b = CefLabelButton::CreateLabelButton(host_, "");
-      b->SetID(400001);
+      // PINPR-05: زاوية بطاقة القائمة بمعرّفها المنفصل
+      // 400003 لا معرّف scrim الفقاعة 400001؛ نقرها
+      // جزء من القائمة فلا يغلق فقاعة ولا قائمة.
+      b->SetID(400003);
       b->SetInkDropEnabled(false);
       // خلفية زر CEF من الثيم لا الشفاف: الشفاف رسم
       // مربعات سوداء صريحة في اللقطة؛ لون سطح القائمة
@@ -522,6 +559,89 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
     if (row_layout) row_layout->SetFlexForView(label_btn, 1);
     panel->AddChildView(row);
   };
+  // PINP-06: صف إضافة puzzle كما الأصل بثلاثة أزرار
+  // حقيقية: الاسم يفتح popup/الفعل، وزر pin منفصل
+  // يبدّل التثبيت، و⋮ يفتح قائمة السياق. المعطّلة
+  // اسمها رمادي لا يفتح، وpin/⋮ يعملان.
+  auto add_ext_row = [&](const DarkMenuEntry& e) {
+    bool ar = host_->chrome().Rtl();
+    const auto& ext = ext_menu_exts_[static_cast<size_t>(e.ext_index)];
+    auto row = CefPanel::CreatePanel(
+        new SizedPanelDelegate(kWidth, row_h, kMenuBg));
+    row->SetBackgroundColor(kMenuBg);
+    CefBoxLayoutSettings hs;
+    hs.horizontal = true;
+    hs.inside_border_horizontal_spacing = 0;
+    hs.between_child_spacing = 0;
+    auto row_layout = row->SetToBoxLayout(hs);
+    auto pad = [&](int w, cef_color_t c = CefColorSetARGB(0, 0, 0, 0)) {
+      auto sp = CefPanel::CreatePanel(new SizedPanelDelegate(w, row_h, c));
+      sp->SetBackgroundColor(c);
+      return CefRefPtr<CefView>(sp);
+    };
+    auto mk = [&](const std::string& text, int w, int id, bool enabled,
+                  bool align_start) {
+      auto btn = CefLabelButton::CreateLabelButton(host_, text);
+      btn->SetID(id);
+      btn->SetInkDropEnabled(false);
+      btn->SetBackgroundColor(kClear);
+      btn->SetEnabledTextColors(enabled ? kMenuText : kMenuDisabled);
+      btn->SetTextColor(CEF_BUTTON_STATE_DISABLED, kMenuDisabled);
+      btn->SetEnabled(enabled);
+      btn->SetMinimumSize(CefSize(w, row_h));
+      btn->SetMaximumSize(CefSize(w, row_h));
+      btn->SetFontList("sans-serif, 15px");
+      bool right = host_->chrome().Rtl() == align_start;
+      btn->SetHorizontalAlignment(right ? CEF_HORIZONTAL_ALIGNMENT_RIGHT
+                                        : CEF_HORIZONTAL_ALIGNMENT_LEFT);
+      btn->SetAccessibleName(text);
+      return btn;
+    };
+    std::vector<CefRefPtr<CefView>> parts;
+    parts.push_back(pad(1, kMenuBorder));
+    parts.push_back(pad(13));
+    auto ic_btn = CefLabelButton::CreateLabelButton(host_, "");
+    ic_btn->SetID(100000 + e.command);
+    ic_btn->SetInkDropEnabled(false);
+    ic_btn->SetBackgroundColor(kClear);
+    // PINPR-04: معطّلة رمادية لكن قابلة للنقر لتصل
+    // حارس OpenExtAction فيعلن مرئيًا، لا صمت ولا
+    // فقاعة محظورة؛ pin/⋮ يعملان كما كانا.
+    ic_btn->SetEnabled(true);
+    ic_btn->SetMinimumSize(CefSize(28, row_h));
+    ic_btn->SetMaximumSize(CefSize(28, row_h));
+    ic_btn->SetAccessibleName(e.label);
+    auto img = icon::Make(icon::kPuzzle, 18,
+                          e.enabled ? kMenuIcon : kMenuDisabled);
+    ic_btn->SetImage(CEF_BUTTON_STATE_NORMAL, img);
+    ic_btn->SetImage(CEF_BUTTON_STATE_HOVERED, img);
+    ic_btn->SetImage(CEF_BUTTON_STATE_PRESSED, img);
+    parts.push_back(ic_btn);
+    parts.push_back(pad(8));
+    auto name_btn = mk(e.label, 40, 100000 + e.command, true, true);
+    if (!e.enabled) {
+      name_btn->SetEnabledTextColors(kMenuDisabled);
+      name_btn->SetTextColor(CEF_BUTTON_STATE_NORMAL, kMenuDisabled);
+      name_btn->SetTextColor(CEF_BUTTON_STATE_HOVERED, kMenuDisabled);
+      name_btn->SetTextColor(CEF_BUTTON_STATE_PRESSED, kMenuDisabled);
+    }
+    parts.push_back(name_btn);
+    std::string pin_text = ext.pinned ? (ar ? "فك" : "Unpin")
+                                      : (ar ? "تثبيت" : "Pin");
+    auto pin_btn = mk(pin_text, ar ? 52 : 56,
+                      100000 + 7201 + e.ext_index, true, false);
+    pin_btn->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
+    parts.push_back(pin_btn);
+    auto ctx_btn = mk("⋮", 30, 100000 + 7401 + e.ext_index, true, false);
+    ctx_btn->SetHorizontalAlignment(CEF_HORIZONTAL_ALIGNMENT_CENTER);
+    parts.push_back(ctx_btn);
+    parts.push_back(pad(13));
+    parts.push_back(pad(1, kMenuBorder));
+    if (host_->chrome().Rtl()) std::reverse(parts.begin(), parts.end());
+    for (auto& v : parts) row->AddChildView(v);
+    if (row_layout) row_layout->SetFlexForView(name_btn, 1);
+    panel->AddChildView(row);
+  };
   if (!title.empty()) add_row(300000, title, "", true, true);
   for (auto& e : entries) {
     if (e.separator) {
@@ -544,6 +664,11 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
       sep->AddChildView(line);
       sep->AddChildView(pad2);
       panel->AddChildView(sep);
+      continue;
+    }
+    if (e.ext_index >= 0 &&
+        e.ext_index < static_cast<int>(ext_menu_exts_.size())) {
+      add_ext_row(e);
       continue;
     }
     if (e.command == kMenuSidebarRow) {
@@ -594,6 +719,11 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
   // (تُنشأ مرة وتبقى عبر القوائم الفرعية؛ القائمة
   // الجديدة تُضاف بعدها فتبقى فوقها). زر شفاف بصورة
   // شفافة كاملة فلا يرسم سطحًا فوق الصفحة.
+  // PINPR-05: حدود النافذة الحية لا أبعاد g_opt
+  // الأولية؛ تكبير قبل الفتح أو والقائمة مفتوحة
+  // (OnWindowBoundsChanged) يغطي المنطقة الجديدة
+  // فيبتلع نقرها ويغلق ولا يصل لما تحتها.
+  CefRect live_wb = host_->window_->GetBounds();
   if (!menu_scrim_overlay_) {
     auto scrim = CefLabelButton::CreateLabelButton(host_, "");
     scrim->SetID(400000);
@@ -601,8 +731,8 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
     // زر بملء النافذة أي رسم حالة له يسودّها كلها.
     scrim->SetInkDropEnabled(false);
     scrim->SetBackgroundColor(CefColorSetARGB(0, 0, 0, 0));
-    scrim->SetMinimumSize(CefSize(g_opt.width, g_opt.height));
-    scrim->SetMaximumSize(CefSize(g_opt.width, g_opt.height));
+    scrim->SetMinimumSize(CefSize(live_wb.width, live_wb.height));
+    scrim->SetMaximumSize(CefSize(live_wb.width, live_wb.height));
     scrim->SetAccessibleName(host_->chrome().Rtl() ? "إغلاق القائمة" : "Close menu");
     {
       std::vector<uint8_t> px(4, 0);
@@ -613,14 +743,16 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
       scrim->SetImage(CEF_BUTTON_STATE_HOVERED, img);
       scrim->SetImage(CEF_BUTTON_STATE_PRESSED, img);
     }
+    menu_scrim_view_ = scrim;
     menu_scrim_overlay_ =
         host_->window_->AddOverlayView(scrim, CEF_DOCKING_MODE_CUSTOM, false);
     if (menu_scrim_overlay_) {
       menu_scrim_overlay_->SetBounds(
-          CefRect(0, 0, g_opt.width, g_opt.height));
+          CefRect(0, 0, live_wb.width, live_wb.height));
       menu_scrim_overlay_->SetVisible(true);
     }
   }
+  ResizeDarkMenuScrim(live_wb.width, live_wb.height);
   // TEAM14: تمرير حقيقي عند الفائض: صفوف تنكمش بمنطق
   // Rust حتى 24 كما قبل، وما زاد عن المتاح يُمرَّر
   // بـCefScrollView (عجلة/شريط) بدل قصّ عند حافة
@@ -645,7 +777,7 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
   if (menu_overlay_) {
     // قائمة فرعية أطول من جذرها لا تُقصّ عند القاع.
     int y = std::min(menu_anchor_y_,
-                     std::max(8, g_opt.height - 8 - view_h));
+                     std::max(8, live_wb.height - 8 - view_h));
     menu_overlay_->SetBounds(CefRect(menu_anchor_x_, y, kWidth, view_h));
     menu_overlay_->SetVisible(true);
     panel->SetBackgroundColor(kClear);
@@ -657,9 +789,584 @@ void MenuController::RenderDarkMenu(const std::vector<DarkMenuEntry>& entries,
                        " height=" + std::to_string(view_h) +
                        " content_h=" + std::to_string(height) +
                        " scroll=" + (scroll ? "1" : "0") +
+                       " width=" + std::to_string(kWidth) +
                        " x=" + std::to_string(menu_anchor_x_) +
                        " y=" + std::to_string(menu_anchor_y_) +
                        " sub=" + (title.empty() ? "0" : "1"));
+}
+// EXT-002.1 + PINP-06: أوامر قائمة puzzle/سياقها.
+// 7200 إدارة، 7201+i تبديل pin، 7301+i فتح popup/فعل
+// الإضافة i (نقر اسمها كما الأصل، غير المثبّتة أيضًا)،
+// 7401+i قائمة سياقها، و7600..7606 أفعال السياق
+// (7604/7605 تأكيد إزالة قديم لم يعد يُعرض: تأكيد
+// الإزالة حوار Chromium الأصلي نفسه).
+constexpr int kExtMenuManage = 7200;
+constexpr int kExtMenuPinBase = 7201;
+constexpr int kExtMenuOpenBase = 7301;
+constexpr int kExtMenuCtxBase = 7401;
+constexpr int kExtCtxOpen = 7600;
+constexpr int kExtCtxPin = 7601;
+constexpr int kExtCtxManage = 7602;
+constexpr int kExtCtxRemove = 7603;
+constexpr int kExtCtxRemoveConfirm = 7604;
+constexpr int kExtCtxRemoveCancel = 7605;
+constexpr int kExtCtxToggle = 7606;
+// PINPRR-03: نص معلومات طويل (اسم إضافة) يُلفّ على
+// صفوف كاملة بلا قصّ بعرض 440: كلمات حتى 40 محرفًا
+// للصف، وكلمة أطول تُكسر عند حد محرف UTF-8 لا بايت.
+// كل صف معطّل بمعرّف معلومات وحيد 7610+ فلا فعل له.
+static std::vector<std::string> WrapMenuInfoText(
+    const std::string& text) {
+  const size_t kMaxCp = 40;
+  auto cp_len = [](const std::string& t) {
+    size_t n = 0;
+    for (unsigned char c : t)
+      if ((c & 0xC0) != 0x80) ++n;
+    return n;
+  };
+  std::vector<std::string> words;
+  size_t start = 0;
+  while (start <= text.size()) {
+    size_t sp = text.find(' ', start);
+    std::string word = text.substr(
+        start, sp == std::string::npos ? std::string::npos : sp - start);
+    while (cp_len(word) > kMaxCp) {
+      size_t bytes = 0, cp = 0;
+      while (bytes < word.size() && cp < kMaxCp) {
+        ++bytes;
+        while (bytes < word.size() &&
+               (static_cast<unsigned char>(word[bytes]) & 0xC0) == 0x80)
+          ++bytes;
+        ++cp;
+      }
+      words.push_back(word.substr(0, bytes));
+      word = word.substr(bytes);
+    }
+    if (!word.empty()) words.push_back(word);
+    if (sp == std::string::npos) break;
+    start = sp + 1;
+  }
+  std::vector<std::string> lines;
+  std::string line;
+  for (auto& word : words) {
+    if (!line.empty() && cp_len(line) + 1 + cp_len(word) > kMaxCp) {
+      lines.push_back(line);
+      line = word;
+    } else {
+      if (!line.empty()) line += ' ';
+      line += word;
+    }
+  }
+  if (!line.empty() || lines.empty()) lines.push_back(line);
+  return lines;
+}
+static void AddWrappedInfo(CefRefPtr<CefMenuModel> model,
+                           const std::string& text, int* next_id) {
+  for (auto& line : WrapMenuInfoText(text)) {
+    model->AddItem(*next_id, line);
+    model->SetEnabled(*next_id, false);
+    ++(*next_id);
+  }
+}
+void MenuController::ShowExtNotice(
+    const onyx_ext::NativeExtension& e, const std::string& kind,
+    int anchor_x, int anchor_y) {
+  // PINPR-04/06: إعلان مرئي بنص كامل في قائمة إشعار
+  // ملتصقة بالأيقونة، لا سجل وحده ولا فقاعة خطأ.
+  ext_menu_anchor_x_ = anchor_x;
+  ext_menu_anchor_y_ = anchor_y;
+  bool ar = host_->chrome().Rtl();
+  auto model = CefMenuModel::CreateMenuModel(host_);
+  // PINPRR-03: الاسم الطويل ملفوف كاملًا بلا قصّ.
+  // PINPRRRRR-02: غياب الاسم (فارغ أو المعرّف نفسه)
+  // يُعرض معرّفًا معلن السبب لا معرّفًا خامًا وحده.
+  int info_id = 7610;
+  std::string title = e.name;
+  if (title.empty() || title == e.id)
+    title = ar ? "إضافة " + e.id + " (الاسم غير متاح)"
+               : "Extension " + e.id + " (name unavailable)";
+  AddWrappedInfo(model, title, &info_id);
+  // PINPRRRR-03: رفض تبديل pin إعلان مرئي بنتيجته
+  // الفعلية في كل أسطح التبديل، لا نجاح كاذب ولا
+  // إسقاط في السجل وحده.
+  std::string message;
+  if (kind == "disabled") {
+    message = ar ? "الإضافة معطّلة" : "Extension is disabled";
+  } else if (kind == "pin-ineligible") {
+    message = ar ? "لن تُثبّت في شريط الأدوات: تسجيلها غير مؤهل "
+                   "للتثبيت؛ لم تُكتب نية"
+                 : "Not pinned to toolbar: its registration is "
+                   "ineligible; no intent was written";
+  } else if (kind == "pin-unreadable") {
+    message = ar ? "لن يتغيّر تثبيتها: تعذّرت قراءة سجل "
+                   "الإضافات؛ لم تُكتب نية"
+                 : "Pin unchanged: extension registry is "
+                   "unreadable; no intent was written";
+  } else if (kind == "pin-write-failed") {
+    message = ar ? "لن يتغيّر تثبيتها: تعذّرت كتابة نية التثبيت"
+                 : "Pin unchanged: could not write the pin intent";
+  } else if (kind == "immediate-disabled") {
+    // IMMR-04: كود صفحة مفتوحة قد يستمر حتى إعادة
+    // تحميل/تنقل؛ لا ادعاء توقف خلال ثوانٍ.
+    message = ar ? "عُطّلت فورًا؛ لا تعمل في صفحات جديدة، "
+                   "وكود صفحة مفتوحة قد يستمر حتى إعادة "
+                   "تحميلها أو التنقل منها"
+                 : "Disabled now; it does not run on new "
+                   "pages, and code in an open page may "
+                   "continue until reload or navigation";
+  } else if (kind == "immediate-enabled") {
+    message = ar ? "فُعّلت فورًا" : "Enabled now";
+  } else if (kind == "immediate-removed") {
+    message = ar ? "أُزيلت فورًا من السجل والقرص؛ كود "
+                   "صفحة مفتوحة قد يستمر حتى إعادة "
+                   "تحميلها أو التنقل منها"
+                 : "Removed now from registry and disk; "
+                   "code in an open page may continue "
+                   "until reload or navigation";
+  } else if (kind == "immediate-cancelled") {
+    message = ar ? "أُلغيت الإزالة؛ لم يتغير شيء"
+                 : "Removal cancelled; nothing changed";
+  } else if (kind.rfind("immediate-failed", 0) == 0) {
+    message = ar ? "تعذّر تطبيق الفعل فورًا؛ لم يُكتب طابور"
+                 : "Could not apply now; no queue was written";
+  } else {
+    message = ar ? "بلا نافذة منبثقة (فعل النقر غير متاح محليًا)"
+                 : "No popup (action click unavailable locally)";
+  }
+  AddWrappedInfo(model, message, &info_id);
+  Log("EXT_ACTION_NOTICE",
+      "kind=" + kind + " id=" + e.id + " visible=1");
+  ShowDarkMenu(model, !ar, "ext-notice");
+}
+// CORE-EXT-IMMEDIATE-ACTIONS: نتيجة فعل فوري على
+// أسطح النافذة: تسجيل Rust (طبقة جلسة + مسح طابور
+// قديم + إشعار تبويب)، إغلاق popup معطلة/مزالة
+// فورًا، تحديث كروم/أيقونات، إعادة تحميل تبويب
+// الإضافات إن كان نشطًا فتظهر الحالة والإشعار،
+// وإشعار قائمة مرئي لفعل سياق/puzzle.
+void ShellWindow::OnImmediateExtDone(
+    const std::string& action, const std::string& id, bool ok,
+    const std::string& detail, const std::string& surface,
+    int anchor_x, int anchor_y, const std::string& name) {
+  if (private_window_) return;
+  static thread_local char buf[512];
+  int n = onyx_ext_immediate_result(
+      g_profile_dir.c_str(), action.c_str(), id.c_str(),
+      ok ? 1 : 0, detail.c_str(), buf, sizeof(buf));
+  Log("EXT_IMMEDIATE_RESULT",
+      "surface=" + surface + " action=" + action + " id=" + id +
+          " ok=" + (ok ? "1" : "0") + " detail=" + detail +
+          " " + (n > 0 ? std::string(buf, n) : "result-failed"));
+  if (ok && action != "enable" && menus().ExtPopupOpen() &&
+      menus().ext_popup_url_.find(id) != std::string::npos)
+    menus().DismissExtPopup("immediate-" + action);
+  chrome().last_chrome_state_js_.clear();
+  chrome().PushChromeState();
+  chrome().RefreshChrome();
+  Tab* tab = tabs().ActiveTab();
+  if (tab && tab->url == "onyx://extensions")
+    chrome().NavigateActive("onyx://extensions");
+  if (surface == "context") {
+    onyx_ext::NativeExtension ext;
+    ext.id = id;
+    ext.name = name;
+    for (auto& e : onyx_ext::Installed(g_profile_dir))
+      if (e.id == id && !e.name.empty()) ext = e;
+    std::string kind =
+        !ok ? (detail == "cancelled" ? "immediate-cancelled"
+                                     : "immediate-failed")
+            : action == "disable" ? "immediate-disabled"
+            : action == "enable"  ? "immediate-enabled"
+                                  : "immediate-removed";
+    menus().ShowExtNotice(ext, kind, anchor_x, anchor_y);
+  }
+}
+void MenuController::OpenExtAction(const onyx_ext::NativeExtension& e,
+                                   int anchor_x, int anchor_y) {
+  if (host_->private_window_) return;
+  // PINPR-04: حارس enabled هنا وفي زر الشريط معًا؛
+  // أيقونة مثبّتة معطّلة لا تفتح فقاعة محظورة
+  // ERR_BLOCKED_BY_CLIENT بل إعلانًا مرئيًا معلنًا،
+  // متسقًا مع اسم puzzle المعطّل وعنصر سياق Open.
+  if (!e.enabled) {
+    Log("EXT_ACTION_DISABLED", "id=" + e.id + " popup=0");
+    ShowExtNotice(e, "disabled", anchor_x, anchor_y);
+    return;
+  }
+  if (!e.popup.empty()) {
+    host_->ShowExtensions("chrome-extension://" + e.id + "/" + e.popup,
+                          anchor_x, anchor_y);
+    return;
+  }
+  // PINP-06 + PINPR-06: بلا popup الأصل يطلق
+  // action.onClicked؛ إطلاقه غير متاح محليًا في CEF
+  // Alloy (لا جسر API إضافات لشريطنا) فلا مدير صامت
+  // يخالف الأصل، بل إعلان مرئي للمستخدم لا سجل فقط،
+  // وباقٍ مرقم في الوثيقة.
+  Log("EXT_ACTION_NO_POPUP",
+      "id=" + e.id + " onclicked=unavailable-local manager=0");
+  ShowExtNotice(e, "no-popup", anchor_x, anchor_y);
+}
+void MenuController::ShowExtensionsMenu(int anchor_x, int anchor_y) {
+  ext_menu_anchor_x_ = anchor_x;
+  ext_menu_anchor_y_ = anchor_y;
+  bool ar = host_->chrome().Rtl();
+  auto model = CefMenuModel::CreateMenuModel(host_);
+  ext_menu_ids_.clear();
+  ext_menu_exts_ = onyx_ext::Installed(g_profile_dir);
+  for (size_t i = 0; i < ext_menu_exts_.size(); ++i) {
+    const auto& e = ext_menu_exts_[i];
+    ext_menu_ids_.push_back(e.id);
+    // الاسم وحده حتى لا يُقصّ داخل عرض 300؛ حالة pin
+    // على زر pin المنفصل في الصف لا علامة صح على الاسم.
+    int id = kExtMenuOpenBase + static_cast<int>(i);
+    model->AddItem(id, e.name);
+    model->SetEnabled(id, e.enabled);
+  }
+  if (!ext_menu_ids_.empty()) model->AddSeparator();
+  model->AddItem(kExtMenuManage,
+                 ar ? "إدارة الإضافات" : "Manage extensions");
+  Log("EXT_MENU", "items=" + std::to_string(ext_menu_ids_.size()) +
+                      " anchor=" + std::to_string(anchor_x) + "," +
+                      std::to_string(anchor_y) + " rtl=" +
+                      (ar ? "1" : "0"));
+  ShowDarkMenu(model, !ar, "extensions");
+}
+void MenuController::ShowExtContextMenu(const std::string& id,
+                                        int anchor_x, int anchor_y) {
+  if (host_->private_window_) return;
+  ext_menu_anchor_x_ = anchor_x;
+  ext_menu_anchor_y_ = anchor_y;
+  bool ar = host_->chrome().Rtl();
+  onyx_ext::NativeExtension ext;
+  bool found = false;
+  for (auto& e : onyx_ext::Installed(g_profile_dir))
+    if (e.id == id) {
+      ext = e;
+      found = true;
+    }
+  if (!found) {
+    // لا قائمة ولا أمر سياقي معلّق على معرّف قديم.
+    ext_ctx_id_.clear();
+    ext_ctx_name_.clear();
+    Log("EXT_CONTEXT_MENU", "id=" + id + " found=0");
+    return;
+  }
+  // PINPRRRRR-02: الاسم يُحفظ مع المعرّف عند الفتح؛
+  // أمر pin لاحق قد يرفض لغير مؤهل أخرجه التعارض
+  // من Installed فلا اسم عند إعادة الاستعلام.
+  ext_ctx_id_ = id;
+  ext_ctx_name_ = ext.name;
+  auto model = CefMenuModel::CreateMenuModel(host_);
+  if (!ext.popup.empty()) {
+    // PINPR-04: معطّلة عنصر Open معطّل بسبب صريح في
+    // تسميته، متسقًا مع إعلان أيقونة الشريط/puzzle.
+    model->AddItem(kExtCtxOpen,
+                   ext.enabled
+                       ? (ar ? "فتح النافذة المنبثقة" : "Open popup")
+                       : (ar ? "فتح النافذة المنبثقة — الإضافة معطّلة"
+                             : "Open popup — extension disabled"));
+    model->SetEnabled(kExtCtxOpen, ext.enabled);
+  } else {
+    // معلن لا صامت: لا popup ولا إطلاق onClicked محليًا.
+    model->AddItem(kExtCtxOpen,
+                   ar ? "بلا نافذة منبثقة (فعل النقر غير متاح محليًا)"
+                      : "No popup (action click unavailable locally)");
+    model->SetEnabled(kExtCtxOpen, false);
+  }
+  model->AddItem(kExtCtxPin,
+                 ext.pinned ? (ar ? "فك التثبيت من الشريط"
+                                  : "Unpin from toolbar")
+                            : (ar ? "تثبيت في الشريط" : "Pin to toolbar"));
+  model->AddItem(kExtCtxManage,
+                 ar ? "إدارة الإضافة" : "Manage extension");
+  // CORE-EXT-IMMEDIATE-ACTIONS: تبديل فوري من
+  // السياق/puzzle بدلالات تبديل المدير نفسها.
+  model->AddItem(kExtCtxToggle,
+                 ext.enabled ? (ar ? "تعطيل الإضافة"
+                                   : "Disable extension")
+                             : (ar ? "تفعيل الإضافة"
+                                   : "Enable extension"));
+  model->AddSeparator();
+  model->AddItem(kExtCtxRemove,
+                 ar ? "إزالة من ONYX RUST…" : "Remove from ONYX RUST…");
+  Log("EXT_CONTEXT_MENU",
+      "id=" + id + " pinned=" + (ext.pinned ? "1" : "0") +
+          " popup=" + (ext.popup.empty() ? "0" : "1") +
+          " enabled=" + (ext.enabled ? "1" : "0") +
+          " items=open,pin,manage,toggle,remove");
+  ShowDarkMenu(model, !ar, "ext-context");
+}
+// CORE-EXT-PIN-POPUP: فقاعة popup حقيقية overlay داخل
+// النافذة الرئيسية بمحتوى الإضافة نفسه، لا نافذة مدير.
+// طبقة نقر خارجي شفافة تحتها تبتلع النقرة وتغلق كما
+// قائمة TEAM14، وEscape من داخلها/الكروم/الصفحة،
+// وإلغاء تفعيل النافذة وتبديل التبويب يغلقانها كما
+// فقاعة Brave. CORE-EXT-POPUP-ADAPTIVE: الحجم يتكيف
+// مع محتوى popup المقاس حيًا ضمن حدّي الأصل
+// 25x25..800x600 والنافذة الحية (ext_popup_size.h)؛
+// قبل أول قياس الافتراضي القائم 360x540.
+bool MenuController::ExtPopupOpen() const {
+  return ext_popup_overlay_ != nullptr && !ext_popup_url_.empty();
+}
+void MenuController::DismissExtPopup(const std::string& reason) {
+  if (!ExtPopupOpen()) return;
+  int generation = ++ext_popup_generation_;
+  // تأجيل التدمير لدورة UI التالية كما قائمة TEAM14:
+  // تدمير طبقة النقر داخل معالج ضغطها انهار حيًا قبلًا.
+  CefPostTask(TID_UI,
+              base::BindOnce(
+                  [](CefRefPtr<ShellWindow> self, int generation,
+                     std::string reason) {
+                    auto& menus = self->menus();
+                    if (!menus.ExtPopupOpen() ||
+                        menus.ext_popup_generation_ != generation)
+                      return;
+                    // إخفاء لا تدمير: إعادة إضافة BrowserView
+                    // نفسه للوحة جديدة بعد تدمير overlay
+                    // تركته أبيض فارغًا عند إعادة الفتح
+                    // (مقاس حيًا بلقطة)؛ اللوحة تبقى وتُخفى
+                    // والمحتوى يفرغ فلا سكربت يعمل مخفيًا.
+                    menus.ext_popup_overlay_->SetVisible(false);
+                    if (menus.ext_popup_scrim_overlay_)
+                      menus.ext_popup_scrim_overlay_->SetVisible(false);
+                    if (menus.ext_popup_view_ &&
+                        menus.ext_popup_view_->GetBrowser() &&
+                        menus.ext_popup_view_->GetBrowser()
+                            ->GetMainFrame())
+                      menus.ext_popup_view_->GetBrowser()
+                          ->GetMainFrame()
+                          ->LoadURL("about:blank");
+                    menus.ext_popup_url_.clear();
+                    menus.ext_popup_content_w_ = 0;
+                    menus.ext_popup_content_h_ = 0;
+                    Log("EXT_POPUP", "dismissed=" + reason);
+                    self->chrome().RefreshChrome();
+                  },
+                  CefRefPtr<ShellWindow>(host_), generation, reason));
+}
+void MenuController::ResizeDarkMenuScrim(int width, int height) {
+  if (!menu_scrim_overlay_ || width <= 0 || height <= 0) return;
+  // PINPR-05: حدّا حجم الزر وحدود الطبقة معًا بأبعاد
+  // النافذة الحية عند الفتح وكل تغيير حجم والقائمة
+  // مفتوحة، كفقاعة PINP-05.
+  if (menu_scrim_view_) {
+    menu_scrim_view_->SetMinimumSize(CefSize(width, height));
+    menu_scrim_view_->SetMaximumSize(CefSize(width, height));
+  }
+  menu_scrim_overlay_->SetBounds(CefRect(0, 0, width, height));
+  if (menu_overlay_)
+    Log("DARK_MENU_SCRIM", "resized=" + std::to_string(width) + "x" +
+                               std::to_string(height));
+}
+void MenuController::RepositionDarkMenu(int width, int height) {
+  if (!menu_overlay_ || width <= 0 || height <= 0) return;
+  // PINPRR-04: قائمة محاذاة يمين (LTR إضافات/تطبيق)
+  // مرساها عند حافة تتحرك مع العرض فتتحرك بفرقه
+  // كفقاعة PINPR-07، ومحاذاة يسار (RTL) ثابتة عند
+  // حافتها؛ الحبس داخل النافذة الجديدة في الحالتين،
+  // وscrim يتبع وحده كما PINPR-05 بلا مساس.
+  if (menu_align_right_ && menu_win_w_ > 0)
+    menu_anchor_x_ += width - menu_win_w_;
+  menu_win_w_ = width;
+  CefRect bounds = menu_overlay_->GetBounds();
+  int x = std::max(8, std::min(menu_anchor_x_,
+                               std::max(8, width - bounds.width - 8)));
+  int y = std::max(8, std::min(menu_anchor_y_,
+                               std::max(8, height - bounds.height - 8)));
+  menu_anchor_x_ = x;
+  menu_overlay_->SetBounds(CefRect(x, y, bounds.width, bounds.height));
+  Log("DARK_MENU", "kind=" + menu_kind_ + " repositioned x=" +
+                       std::to_string(x) + " y=" + std::to_string(y));
+}
+void MenuController::ResizeExtPopupScrim(int width, int height) {
+  if (!ext_popup_scrim_overlay_ || width <= 0 || height <= 0) return;
+  // PINP-05: حدّا حجم الزر وحدود الطبقة معًا بأبعاد
+  // النافذة الحية؛ تثبيتهما عند أول فتح كان يترك
+  // منطقة النافذة الجديدة بلا ابتلاع نقر خارجي.
+  if (ext_popup_scrim_view_) {
+    ext_popup_scrim_view_->SetMinimumSize(CefSize(width, height));
+    ext_popup_scrim_view_->SetMaximumSize(CefSize(width, height));
+  }
+  ext_popup_scrim_overlay_->SetBounds(CefRect(0, 0, width, height));
+  if (ExtPopupOpen())
+    Log("EXT_POPUP_SCRIM", "resized=" + std::to_string(width) + "x" +
+                               std::to_string(height));
+}
+// حدود فقاعة ملتصقة بمرساة أيقونتها داخل النافذة
+// الحية؛ الفتح وإعادة التموضع عند تغيير الحجم
+// (PINPR-07) وتكيّف المحتوى بحساب واحد نقي
+// (ext_popup_size.h) فلا يتباعدان. content 0 قبل
+// أول قياس فيعطي الافتراضي القائم 360x540 محبوسًا
+// بالنافذة كما قبل (عدا أرضية 200/160 القديمة التي
+// كانت تمنع تقلص الصغير؛ صارت حدّ الأصل الأدنى).
+static CefRect ExtPopupBounds(const CefRect& wb, int anchor_x,
+                              int anchor_y, bool rtl,
+                              int content_w, int content_h) {
+  auto b = onyx_ext_popup::PopupBounds(
+      wb.width, wb.height, anchor_x, anchor_y, rtl,
+      layout::kChromeUiHeight, content_w, content_h);
+  return CefRect(b.x, b.y, b.width, b.height);
+}
+void MenuController::RepositionExtPopup(int width, int height) {
+  if (!ExtPopupOpen() || !ext_popup_overlay_ || width <= 0 ||
+      height <= 0)
+    return;
+  // PINPR-07: أيقونة الشريط عند نهاية الاتجاه؛ في LTR
+  // تتحرك مع عرض النافذة فتتحرك المرساة بفرقه، وفي
+  // RTL عند الحافة اليسرى فمرساتها ثابتة. الفقاعة
+  // تُعاد ملتصقة بها ومحبوسة داخل النافذة الجديدة.
+  if (!host_->chrome().Rtl() && ext_popup_anchor_x_ >= 0 &&
+      ext_popup_win_w_ > 0)
+    ext_popup_anchor_x_ += width - ext_popup_win_w_;
+  ext_popup_win_w_ = width;
+  CefRect bounds = ExtPopupBounds(CefRect(0, 0, width, height),
+                                  ext_popup_anchor_x_,
+                                  ext_popup_anchor_y_,
+                                  host_->chrome().Rtl(),
+                                  ext_popup_content_w_,
+                                  ext_popup_content_h_);
+  ext_popup_overlay_->SetBounds(bounds);
+  Log("EXT_POPUP", "repositioned bounds=" +
+                       std::to_string(bounds.x) + "," +
+                       std::to_string(bounds.y) + "," +
+                       std::to_string(bounds.width) + "x" +
+                       std::to_string(bounds.height));
+}
+void MenuController::ApplyExtPopupContentSize(
+    const std::string& url, int content_w, int content_h,
+    int scroll_w, int scroll_h, int client_w, int client_h) {
+  // بوابة: فقاعة مفتوحة بعينها في نافذة عادية،
+  // وقياس موجب؛ غير ذلك بلا أثر ولا سجل إغراق.
+  if (host_->private_window_ || !ExtPopupOpen() ||
+      !ext_popup_overlay_ || !host_->window_ ||
+      url != ext_popup_url_ || content_w <= 0 || content_h <= 0)
+    return;
+  int clamped_w = onyx_ext_popup::ClampContentWidth(content_w);
+  int clamped_h = onyx_ext_popup::ClampContentHeight(content_h);
+  if (clamped_w == ext_popup_content_w_ &&
+      clamped_h == ext_popup_content_h_)
+    return;
+  ext_popup_content_w_ = clamped_w;
+  ext_popup_content_h_ = clamped_h;
+  CefRect wb = host_->window_->GetBounds();
+  CefRect bounds = ExtPopupBounds(wb, ext_popup_anchor_x_,
+                                  ext_popup_anchor_y_,
+                                  host_->chrome().Rtl(),
+                                  clamped_w, clamped_h);
+  ext_popup_overlay_->SetBounds(bounds);
+  // سجل واحد لكل تحجيم فعلي: المحتوى الخام
+  // والمحبوس والحدود والتمرير/المنفذ وقت القياس،
+  // فيُثبت أن تجاوز السقف تمرير لا قصّ صامت وأن
+  // الصغير تقلص فعلًا.
+  Log("EXT_POPUP",
+      "resized content=" + std::to_string(content_w) + "x" +
+          std::to_string(content_h) + " clamped=" +
+          std::to_string(clamped_w) + "x" +
+          std::to_string(clamped_h) + " bounds=" +
+          std::to_string(bounds.x) + "," +
+          std::to_string(bounds.y) + "," +
+          std::to_string(bounds.width) + "x" +
+          std::to_string(bounds.height) + " scroll=" +
+          std::to_string(scroll_w) + "x" +
+          std::to_string(scroll_h) + " client=" +
+          std::to_string(client_w) + "x" +
+          std::to_string(client_h));
+}
+void MenuController::ShowExtPopup(const std::string& url, int anchor_x,
+                                  int anchor_y) {
+  if (host_->private_window_ || !host_->window_) return;
+  if (ExtPopupOpen() && ext_popup_url_ == url) {
+    DismissExtPopup("toggle");
+    return;
+  }
+  HideDarkMenu();
+  // قياس جديد لكل فتح: لا يرث popup حجم سابقه،
+  // والابتدائي 360x540 حتى يصل قياسه الحقيقي.
+  ext_popup_content_w_ = 0;
+  ext_popup_content_h_ = 0;
+  CefRect wb = host_->window_->GetBounds();
+  CefRect bounds = ExtPopupBounds(wb, anchor_x, anchor_y,
+                                  host_->chrome().Rtl(), 0, 0);
+  int x = bounds.x, y = bounds.y, w = bounds.width, h = bounds.height;
+  ext_popup_anchor_x_ = anchor_x;
+  ext_popup_anchor_y_ = anchor_y;
+  ext_popup_win_w_ = wb.width;
+  if (!ext_popup_scrim_overlay_) {
+    auto scrim = CefLabelButton::CreateLabelButton(host_, "");
+    scrim->SetID(400001);
+    scrim->SetInkDropEnabled(false);
+    scrim->SetBackgroundColor(CefColorSetARGB(0, 0, 0, 0));
+    scrim->SetMinimumSize(CefSize(wb.width, wb.height));
+    scrim->SetMaximumSize(CefSize(wb.width, wb.height));
+    scrim->SetAccessibleName(host_->chrome().Rtl() ? "إغلاق نافذة الإضافة"
+                                                   : "Close extension popup");
+    std::vector<uint8_t> px(4, 0);
+    auto img = CefImage::CreateImage();
+    img->AddBitmap(1.0f, 1, 1, CEF_COLOR_TYPE_RGBA_8888,
+                   CEF_ALPHA_TYPE_POSTMULTIPLIED, px.data(), px.size());
+    scrim->SetImage(CEF_BUTTON_STATE_NORMAL, img);
+    scrim->SetImage(CEF_BUTTON_STATE_HOVERED, img);
+    scrim->SetImage(CEF_BUTTON_STATE_PRESSED, img);
+    ext_popup_scrim_view_ = scrim;
+    ext_popup_scrim_overlay_ = host_->window_->AddOverlayView(
+        scrim, CEF_DOCKING_MODE_CUSTOM, false);
+    if (ext_popup_scrim_overlay_) {
+      ext_popup_scrim_overlay_->SetBounds(
+          CefRect(0, 0, wb.width, wb.height));
+      ext_popup_scrim_overlay_->SetVisible(true);
+    }
+  }
+  // PINP-05: أبعاد حية عند كل فتح ولو وُجدت الطبقة.
+  ResizeExtPopupScrim(wb.width, wb.height);
+  if (!ext_popup_view_) {
+    auto client = new onyx_ext::ExtClient();
+    ShellWindow* host = host_;
+    client->on_escape = [host]() {
+      host->menus().DismissExtPopup("escape");
+    };
+    client->on_popup_size = [host](const std::string& url, int cw,
+                                   int ch, int sw, int sh, int vw,
+                                   int vh) {
+      host->menus().ApplyExtPopupContentSize(url, cw, ch, sw, sh,
+                                             vw, vh);
+    };
+    CefBrowserSettings bs;
+    bs.background_color = CefColorSetARGB(255, 255, 255, 255);
+    auto extra = CefDictionaryValue::Create();
+    extra->SetString("onyx_browser_kind", "extensions");
+    ext_popup_view_ = CefBrowserView::CreateBrowserView(
+        client, url, bs, extra, host_->RequestContext(), host_);
+  } else if (ext_popup_view_->GetBrowser() &&
+             ext_popup_view_->GetBrowser()->GetMainFrame()) {
+    ext_popup_view_->GetBrowser()->GetMainFrame()->LoadURL(url);
+  }
+  if (!ext_popup_overlay_) {
+    auto panel = CefPanel::CreatePanel(
+        new SizedPanelDelegate(w, h, CefColorSetARGB(255, 255, 255, 255)));
+    panel->SetBackgroundColor(CefColorSetARGB(255, 255, 255, 255));
+    CefBoxLayoutSettings ls;
+    ls.horizontal = false;
+    ls.inside_border_horizontal_spacing = 0;
+    ls.inside_border_vertical_spacing = 0;
+    auto layout = panel->SetToBoxLayout(ls);
+    panel->AddChildView(ext_popup_view_);
+    layout->SetFlexForView(ext_popup_view_, 1);
+    ext_popup_overlay_ = host_->window_->AddOverlayView(
+        panel, CEF_DOCKING_MODE_CUSTOM, false);
+  }
+  if (ext_popup_scrim_overlay_)
+    ext_popup_scrim_overlay_->SetVisible(true);
+  if (ext_popup_overlay_) {
+    ext_popup_overlay_->SetBounds(CefRect(x, y, w, h));
+    ext_popup_overlay_->SetVisible(true);
+  }
+  ext_popup_url_ = url;
+  ++ext_popup_generation_;
+  Log("EXT_POPUP", "show url=" + url + " bounds=" + std::to_string(x) +
+                       "," + std::to_string(y) + "," +
+                       std::to_string(w) + "x" + std::to_string(h));
+  ext_popup_view_->RequestFocus();
 }
 void MenuController::OnMenuButtonPressed(
     CefRefPtr<CefMenuButton> button, const CefPoint& point,
@@ -896,6 +1603,139 @@ void MenuController::ShowTabMenu(CefRefPtr<CefMenuButton> button,
 }
 void MenuController::ExecuteCommand(CefRefPtr<CefMenuModel>, int command_id,
                                  cef_event_flags_t) {
+  if (command_id == kExtMenuManage) {
+    host_->ShowExtensions("chrome://extensions/");
+    return;
+  }
+  if (command_id >= kExtMenuPinBase &&
+      command_id < kExtMenuPinBase +
+                       static_cast<int>(ext_menu_ids_.size())) {
+    if (host_->private_window_) return;
+    size_t pin_index =
+        static_cast<size_t>(command_id - kExtMenuPinBase);
+    onyx_ext::PinToggleDecision decision = onyx_ext::TogglePinned(
+        g_profile_dir, ext_menu_ids_[pin_index]);
+    host_->chrome().last_chrome_state_js_.clear();
+    host_->chrome().PushChromeState();
+    if (decision != onyx_ext::PinToggleDecision::kPin &&
+        decision != onyx_ext::PinToggleDecision::kUnpin &&
+        pin_index < ext_menu_exts_.size()) {
+      ShowExtNotice(
+          ext_menu_exts_[pin_index],
+          decision == onyx_ext::PinToggleDecision::kRefusedIneligible
+              ? "pin-ineligible"
+              : decision ==
+                        onyx_ext::PinToggleDecision::kRefusedWriteFailed
+                    ? "pin-write-failed"
+                    : "pin-unreadable",
+          ext_menu_anchor_x_, ext_menu_anchor_y_);
+    }
+    return;
+  }
+  // PINP-06: نقر اسم الإضافة في puzzle يفتح popupها
+  // ولو غير مثبّتة، و⋮ يفتح قائمة سياقها.
+  if (command_id >= kExtMenuOpenBase &&
+      command_id < kExtMenuOpenBase +
+                       static_cast<int>(ext_menu_exts_.size())) {
+    OpenExtAction(ext_menu_exts_[command_id - kExtMenuOpenBase],
+                  ext_menu_anchor_x_, ext_menu_anchor_y_);
+    host_->chrome().RefreshChrome();
+    return;
+  }
+  if (command_id >= kExtMenuCtxBase &&
+      command_id < kExtMenuCtxBase +
+                       static_cast<int>(ext_menu_exts_.size())) {
+    ShowExtContextMenu(ext_menu_exts_[command_id - kExtMenuCtxBase].id,
+                       ext_menu_anchor_x_, ext_menu_anchor_y_);
+    return;
+  }
+  if (command_id >= kExtCtxOpen && command_id <= kExtCtxToggle) {
+    if (host_->private_window_ || ext_ctx_id_.empty()) return;
+    bool ar = host_->chrome().Rtl();
+    if (command_id == kExtCtxOpen) {
+      for (auto& e : onyx_ext::Installed(g_profile_dir))
+        if (e.id == ext_ctx_id_)
+          OpenExtAction(e, ext_menu_anchor_x_, ext_menu_anchor_y_);
+    } else if (command_id == kExtCtxPin) {
+      onyx_ext::PinToggleDecision decision =
+          onyx_ext::TogglePinned(g_profile_dir, ext_ctx_id_);
+      host_->chrome().last_chrome_state_js_.clear();
+      host_->chrome().PushChromeState();
+      if (decision != onyx_ext::PinToggleDecision::kPin &&
+          decision != onyx_ext::PinToggleDecision::kUnpin) {
+        onyx_ext::NativeExtension ext;
+        ext.id = ext_ctx_id_;
+        // PINPRRRRR-02: اسم فتح السياق أولًا، واسم
+        // Installed الحالي يغلبه إن بقيت مسجلة؛
+        // المعرّف وحده آخر ملاذ معلن السبب في
+        // ShowExtNotice لا عنوانًا خامًا.
+        ext.name = ext_ctx_name_.empty() ? ext_ctx_id_
+                                         : ext_ctx_name_;
+        for (auto& e : onyx_ext::Installed(g_profile_dir))
+          if (e.id == ext_ctx_id_ && !e.name.empty()) ext = e;
+        ShowExtNotice(
+            ext,
+            decision == onyx_ext::PinToggleDecision::kRefusedIneligible
+                ? "pin-ineligible"
+                : decision ==
+                          onyx_ext::PinToggleDecision::kRefusedWriteFailed
+                      ? "pin-write-failed"
+                      : "pin-unreadable",
+            ext_menu_anchor_x_, ext_menu_anchor_y_);
+        return;
+      }
+    } else if (command_id == kExtCtxManage) {
+      host_->ShowExtensions("chrome://extensions/?id=" + ext_ctx_id_);
+    } else if (command_id == kExtCtxToggle ||
+               command_id == kExtCtxRemove) {
+      // CORE-EXT-IMMEDIATE-ACTIONS: تبديل/إزالة
+      // فورية من السياق/puzzle. التحقق Rust أولًا
+      // (رفضه إشعار مرئي بلا فعل)، والإزالة تأكيدها
+      // حوار Chromium الأصلي الذي يظهره المحرك،
+      // لا قائمة تأكيد ثانية ولا طابور.
+      std::string name = ext_ctx_name_;
+      bool enabled = true;
+      for (auto& e : onyx_ext::Installed(g_profile_dir))
+        if (e.id == ext_ctx_id_) {
+          if (!e.name.empty()) name = e.name;
+          enabled = e.enabled;
+        }
+      std::string action = command_id == kExtCtxRemove
+                               ? "remove"
+                               : (enabled ? "disable" : "enable");
+      static thread_local char buf[512];
+      int n = onyx_ext_validate_action(
+          g_profile_dir.c_str(), action.c_str(),
+          ext_ctx_id_.c_str(), buf, sizeof(buf));
+      std::string verdict =
+          n > 0 ? std::string(buf, n) : "ok=0 reason=ffi-failed";
+      Log("EXT_CONTEXT_IMMEDIATE",
+          "action=" + action + " id=" + ext_ctx_id_ + " " +
+              verdict);
+      if (verdict.rfind("ok=1", 0) != 0) {
+        onyx_ext::NativeExtension ext;
+        ext.id = ext_ctx_id_;
+        ext.name = name.empty() ? ext_ctx_id_ : name;
+        ShowExtNotice(ext, "immediate-failed",
+                      ext_menu_anchor_x_, ext_menu_anchor_y_);
+        return;
+      }
+      ShellWindow* host = host_;
+      std::string id = ext_ctx_id_;
+      int anchor_x = ext_menu_anchor_x_;
+      int anchor_y = ext_menu_anchor_y_;
+      onyx_ext::ImmediateExtAction(
+          action, id,
+          [host, action, id, anchor_x, anchor_y, name](
+              bool ok, const std::string& detail) {
+            host->OnImmediateExtDone(action, id, ok, detail,
+                                     "context", anchor_x,
+                                     anchor_y, name);
+          });
+    }
+    host_->chrome().RefreshChrome();
+    return;
+  }
   switch (command_id) {
     case kMenuNewTab: host_->tabs().OpenTab("onyx://newtab"); break;
     case kMenuPrivate: {
@@ -1126,7 +1966,8 @@ void MenuController::ShowGroupEditor(int group_id) {
 void MenuController::ShowSiteInfo() {
   Tab* tab = host_->tabs().ActiveTab();
   if (!tab || tab->url.rfind("http", 0) != 0) {
-    Log("SITE_INFO_INTERNAL", tab ? tab->url : "");
+    Log("SITE_INFO_INTERNAL",
+        tab ? SafeUrlForLog(tab->url) : "");  // WSJR-06
     return;
   }
   std::string host = onyx::HostOf(tab->url);
@@ -1228,7 +2069,7 @@ class SavePageVisitor : public CefStringVisitor {
       path = dir_ + "/" + name + " (" + std::to_string(n) + ").html";
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << html;
-    Log("PAGE_SAVED", path + " bytes=" + std::to_string(html.size()));
+    Log("PAGE_SAVED", "bytes=" + std::to_string(html.size()));  // WSJR-06: لا مسار
   }
 
  private:
@@ -1534,6 +2375,10 @@ bool ChromeController::HandleTextfieldKey(CefRefPtr<CefTextfield> field, int vk,
   last_textfield_find_ = is_find;
   if (vk == 27 && host_->menus().MenuOpen()) {  // TEAM14
     host_->menus().DismissDarkMenu("escape");
+    return true;
+  }
+  if (vk == 27 && host_->menus().ExtPopupOpen()) {
+    host_->menus().DismissExtPopup("escape");
     return true;
   }
   if (field == omnibox_) {

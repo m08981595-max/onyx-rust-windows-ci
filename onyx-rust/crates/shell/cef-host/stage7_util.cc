@@ -5,6 +5,7 @@
 // هذا الملف: سجل/روابط/مجلدات خاصة/بروفايل/رمز حارس العامل
 
 #include "stage7_host.h"
+#include <cctype>  // WSKR-03 SafeUrlForLog
 #include <random>
 #ifndef _WIN32
 #include <sys/wait.h>
@@ -72,15 +73,404 @@ std::string ChosenSearchUrl(const std::string& query) {
   return g_profile.SearchAction() + "?q=" + UrlEncode(query);
 }
 std::string SafeUrlForLog(const std::string& url) {
-  if (url.rfind("data:", 0) == 0)
-    return "data:(internal " + std::to_string(url.size()) + " bytes)";
-  if (url.rfind("file://", 0) == 0 &&
-      url.find("/playlist-player-") != std::string::npos)
-    return "onyx://playlist(player)";
-  std::string cut = StripQuery(url);
-  size_t scheme = cut.find("://");
-  if (scheme != std::string::npos) {
-    size_t auth = scheme + 3;
+  // WSKR-03: تطبيع قبل الحجب كما محلل Chromium:
+  // تاب/سطر جديد/إرجاع تُحذف من الرابط كله،
+  // وC0/مسافة بادئة تُجرَّد، والمخطط يُقارن بلا
+  // حساسية حالة؛ فـFILE:/DATA:/MAILTO: ومسافة
+  // بادئة وتاب داخل javascript لا تمر حرفية
+  // في أي سجل تنقّل/حجب/تنزيل. بقية تحكم C0/DEL
+  // تُحذف من الناتج فلا حقن أسطر سجل.
+  std::string cleaned;
+  cleaned.reserve(url.size());
+  for (char ch : url) {
+    unsigned char c = static_cast<unsigned char>(ch);
+    if (c < 0x20 || c == 0x7f) continue;
+    cleaned.push_back(ch);
+  }
+  size_t begin = cleaned.find_first_not_of(' ');
+  cleaned = begin == std::string::npos
+                ? std::string()
+                : cleaned.substr(begin);
+  size_t colon = cleaned.find(':');
+  std::string scheme;
+  if (colon != std::string::npos && colon > 0 &&
+      std::isalpha(static_cast<unsigned char>(cleaned[0]))) {
+    bool valid = true;
+    for (size_t i = 0; i < colon; i++) {
+      unsigned char c = static_cast<unsigned char>(cleaned[i]);
+      if (!std::isalnum(c) && c != '+' && c != '-' && c != '.')
+        valid = false;
+      scheme.push_back(
+          static_cast<char>(std::tolower(c)));
+    }
+    if (!valid) scheme.clear();
+  }
+  // WSKR-03 احتياط سجل وحده: مخطط حساس مفصول
+  // بمسافات داخلية ("java script:"/"file :")
+  // لا يمر حرفيًا ولو لم يكن رابطًا شرعيًا.
+  auto sensitive = [](const std::string& s) {
+    return s == "data" || s == "file" || s == "blob" ||
+           s == "mailto" || s == "tel" || s == "sms" ||
+           s == "javascript" || s == "vbscript" ||
+           s == "view-source";
+  };
+  if (!sensitive(scheme)) {
+    std::string nospace;
+    for (char ch : cleaned)
+      if (ch != ' ') nospace.push_back(ch);
+    size_t nc = nospace.find(':');
+    if (nc != std::string::npos && nc > 0 &&
+        std::isalpha(
+            static_cast<unsigned char>(nospace[0]))) {
+      std::string cand;
+      bool valid = true;
+      for (size_t i = 0; i < nc; i++) {
+        unsigned char c =
+            static_cast<unsigned char>(nospace[i]);
+        if (!std::isalnum(c) && c != '+' && c != '-' &&
+            c != '.')
+          valid = false;
+        cand.push_back(static_cast<char>(std::tolower(c)));
+      }
+      if (valid && sensitive(cand)) {
+        scheme = cand;
+        cleaned = nospace;
+        colon = nc;
+      }
+    }
+  }
+  // مسار file ومحتوى data/blob وعنوان معالج خارجي
+  // أو محتوى سكربت لا يُسجل حرفيًا أبدًا؛ المخطط
+  // والحجم فقط (WSIR-04/WSJR-06/WSKR-03).
+  if (scheme == "data")
+    return "data:(internal " + std::to_string(url.size()) +
+           " bytes)";
+  if (scheme == "file")
+    return "file:(local " + std::to_string(url.size()) +
+           " bytes)";
+  if (scheme == "blob")
+    return "blob:(local " + std::to_string(url.size()) +
+           " bytes)";
+  if (scheme == "mailto" || scheme == "tel" ||
+      scheme == "sms" || scheme == "javascript" ||
+      scheme == "vbscript")
+    return scheme + ":(redacted " +
+           std::to_string(url.size()) + " bytes)";
+  // WSKRRR-01/02 وWSKRRRRRR-01/02: قائمة سماح لا
+  // مطاردة صيغ، وفك صورة الحكم حتى الاستقرار لا
+  // بحد مرورات ولا بتعداد صيغ باقية. القطع أولًا
+  // عند ?/# حرفية وحدها لأنها وحدها تُنزع من
+  // الناتج (استعلام حرفي آمن يبقى آمنًا)، ثم يُفك
+  // ترميز % في رأس الصورة تكراريًا حتى لا يبقى
+  // أي %XX قابل للفك مهما تراكب الترميز جزئيًا
+  // أو متداخلًا أو فوق أي حد سابق (8/32): فاصل
+  // أو نقطتان أو slash/backslash جزئية الصيغة
+  // تصير حرفها الحقيقي في صورة الحكم ويُحكم
+  // عليها بالقاعدة نفسها، وما بقي % بعد الاستقرار
+  // فهو خامل لا يصنع فاصلًا ولا مخططًا ولا ذيلًا.
+  // الفك بقائمة مرتبطة وطابور مرشحين: كل فك ينقص
+  // الطول، وثلاثيات %XX لا تتداخل، فالعمل خطي
+  // في طول الرأس بلا حد طبقات وبلا تربيع عدائي.
+  // حرف مفكوك قيمته تحكم/مسافة يُحذف فيلتحم
+  // جاراه وقد يصنعان ثلاثية جديدة تُفك بدورها.
+  // أصل كل حرف متتبع: 1 حرفي، 0 ناتج فك، فذيل
+  // محلي خلف فاصل مشفر يُحكم عليه ولو بسلطة إن
+  // كانت علامته نفسها مشفرة، ومسار ويب حرفي
+  // بسلطة (/home/page) وذيل بريء (query=1) و
+  // host:port وC:page في مسار/استعلام وurn:isbn
+  // باقية. view-source لا يُعفى إلا بمخطط حرفي
+  // فعلًا فيعمل التكرار على ذيله. حجب سجل وحده
+  // لا يمس التنقّل؛ مسار نسبي بلا علامة محلية
+  // يبقى كما example.com/path مقصودًا.
+  {
+    std::string compact;
+    for (char ch : cleaned)
+      if (ch != ' ') compact.push_back(ch);
+    size_t literal_sep = compact.find_first_of("?#");
+    std::string head = literal_sep == std::string::npos
+                           ? compact
+                           : compact.substr(0, literal_sep);
+    auto hexval = [](char ch) -> int {
+      if (ch >= '0' && ch <= '9') return ch - '0';
+      if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+      if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+      return -1;
+    };
+    size_t n = head.size();
+    std::string node_ch = head;
+    for (size_t i = 0; i < n; i++)
+      node_ch[i] = static_cast<char>(std::tolower(
+          static_cast<unsigned char>(node_ch[i])));
+    std::string node_origin(n, '\1');
+    std::string node_alive(n, '\1');
+    size_t* node_prev = n ? new size_t[n] : nullptr;
+    size_t* node_next = n ? new size_t[n] : nullptr;
+    size_t stack_cap = 3 * n + 3;
+    size_t* stack = new size_t[stack_cap];
+    size_t stack_size = 0;
+    for (size_t i = 0; i < n; i++) {
+      node_prev[i] =
+          i ? i - 1 : std::string::npos;
+      node_next[i] =
+          i + 1 < n ? i + 1 : std::string::npos;
+      if (node_ch[i] == '%') stack[stack_size++] = i;
+    }
+    auto push_candidate = [&](size_t idx) {
+      if (idx != std::string::npos && node_alive[idx] &&
+          node_ch[idx] == '%' && stack_size < stack_cap)
+        stack[stack_size++] = idx;
+    };
+    while (stack_size) {
+      size_t idx = stack[--stack_size];
+      if (!node_alive[idx] || node_ch[idx] != '%')
+        continue;
+      size_t mid = node_next[idx];
+      if (mid == std::string::npos) continue;
+      size_t last = node_next[mid];
+      if (last == std::string::npos) continue;
+      int hi = hexval(node_ch[mid]);
+      int lo = hexval(node_ch[last]);
+      if (hi < 0 || lo < 0) continue;
+      unsigned char val =
+          static_cast<unsigned char>(hi * 16 + lo);
+      size_t before = node_prev[idx];
+      size_t after = node_next[last];
+      node_alive[mid] = '\0';
+      node_alive[last] = '\0';
+      if (val <= 0x20 || val == 0x7f) {
+        node_alive[idx] = '\0';
+        if (before != std::string::npos)
+          node_next[before] = after;
+        if (after != std::string::npos)
+          node_prev[after] = before;
+        push_candidate(before);
+        if (before != std::string::npos)
+          push_candidate(node_prev[before]);
+      } else {
+        node_ch[idx] = static_cast<char>(std::tolower(val));
+        node_origin[idx] = '\0';
+        node_next[idx] = after;
+        if (after != std::string::npos)
+          node_prev[after] = idx;
+        push_candidate(idx);
+        push_candidate(before);
+        if (before != std::string::npos)
+          push_candidate(node_prev[before]);
+      }
+    }
+    std::string judge;
+    std::string judge_origin;
+    for (size_t i = 0; i < n; i++) {
+      if (!node_alive[i] ||
+          node_prev[i] != std::string::npos)
+        continue;
+      for (size_t at = i; at != std::string::npos;
+           at = node_next[at]) {
+        judge.push_back(node_ch[at]);
+        judge_origin.push_back(node_origin[at]);
+      }
+      break;
+    }
+    delete[] node_prev;
+    delete[] node_next;
+    delete[] stack;
+    auto local_markers = [](const std::string& s) {
+      return s.find("file:") != std::string::npos ||
+             s.find("/home/") != std::string::npos ||
+             s.find("/users/") != std::string::npos ||
+             s.find("\\users\\") != std::string::npos ||
+             s.find("/root/") != std::string::npos ||
+             s.find("/private/") != std::string::npos ||
+             s.find("~/") != std::string::npos ||
+             s.find("~\\") != std::string::npos ||
+             s.find("\\\\") != std::string::npos;
+    };
+    auto drive_at = [](const std::string& s, size_t i) {
+      return i + 2 < s.size() &&
+             std::isalpha(static_cast<unsigned char>(s[i])) &&
+             s[i + 1] == ':' &&
+             (s[i + 2] == '/' || s[i + 2] == '\\');
+    };
+    // drive-relative ويندوزي C:اسم — حرف ونقطتان
+    // أيًا كان ما بعدهما (أو لا شيء).
+    auto drive_rel_at = [](const std::string& s, size_t i) {
+      return i + 1 < s.size() &&
+             std::isalpha(static_cast<unsigned char>(s[i])) &&
+             s[i + 1] == ':';
+    };
+    // مرشح أحادي بنقطتين (WSKRRRRRRRR-01):
+    // حرفي أو غير حرفي (1 و_ و- و. و~ و=...)
+    // كما يُحجب صريحًا بحجم مرشح 1، لا حرفيًا
+    // فقط. الفواصل والنقطتان نفسها ليست مرشحًا
+    // فمرشح فارغ (:8080) يبقى كما كان، ومتعدد
+    // (ab:8080 و12:30) ومتعدد البايت يبقيان.
+    auto single_colon_at = [](const std::string& s,
+                              size_t i) {
+      return i + 1 < s.size() && s[i] != '/' &&
+             s[i] != '\\' && s[i] != '?' &&
+             s[i] != '#' && s[i] != ':' &&
+             s[i + 1] == ':';
+    };
+    // drive/مرشح أحادي عند حد فاصل داخل ذيل
+    // بلا سلطة (foo/C:secret وfoo/_:8080) لا في
+    // مسار ويب حرفي بسلطة (C:page) ولا بعد =
+    // في استعلام بريء (query=C:page).
+    auto boundary_drive = [&](const std::string& s) {
+      for (size_t i = 1; i + 1 < s.size(); i++) {
+        char prev = s[i - 1];
+        if ((prev == '/' || prev == '\\' || prev == '?' ||
+             prev == '#' || prev == '~') &&
+            single_colon_at(s, i))
+          return true;
+      }
+      return false;
+    };
+    auto judge_local = [&](const std::string& j,
+                           const std::string& jo) {
+      bool local = false;
+      if (!j.empty() &&
+          (j[0] == '/' || j[0] == '\\' || j[0] == '~'))
+        local = true;
+      size_t cpos = j.find(':');
+      size_t sep = j.find_first_of("/\\");
+      bool has_scheme = cpos != std::string::npos &&
+                        (sep == std::string::npos ||
+                         cpos < sep);
+      std::string cand =
+          has_scheme ? j.substr(0, cpos) : std::string();
+      std::string tail =
+          has_scheme ? j.substr(cpos + 1) : j;
+      bool allow = cand == "http" || cand == "https" ||
+                   cand == "chrome" || cand == "onyx" ||
+                   cand == "about";
+      // سلطة شرعية: // ثم مضيف، لا /// ولا UNC بـ\\.
+      bool authority = tail.size() > 2 && tail[0] == '/' &&
+                       tail[1] == '/' && tail[2] != '/' &&
+                       tail[2] != '\\';
+      bool tail_absolute =
+          !tail.empty() &&
+          (tail[0] == '~' ||
+           ((tail[0] == '/' || tail[0] == '\\') &&
+            !authority));
+      // إعفاء view-source للتكرار فقط إن كان
+      // المخطط الحرفي view-source فعلًا؛ صورة
+      // مفكوكة cand=view-source بمخطط حرفي مختلف
+      // (مشفر جزئيًا/مضاعف/تحكم) تُحجب كغير شرعي.
+      if (cand == "view-source")
+        return scheme != "view-source" || local;
+      // ذيل خلف ?/# مفكوكة من ترميز يُحكم عليه:
+      // drive/file دائمًا، وذيل محلي بلا سلطة
+      // شرعية دائمًا، وبسلطة إن كانت علامة الذيل
+      // المحلية نفسها مفكوكة من ترميز (slash أو
+      // backslash أو ~ مشفرة قبل home/Users) لا
+      // حرفية كمسار ويب. ذيل بريء يبقى.
+      for (size_t i = 0; i < j.size(); i++) {
+        if ((j[i] != '?' && j[i] != '#') ||
+            jo[i] == '\1')
+          continue;
+        std::string rest = j.substr(i + 1);
+        if (rest.empty()) continue;
+        // خلف فاصل مفكوك الحكم كالصريح ولو
+        // بسلطة شرعية: مرشح أحادي حرفي أو غير
+        // حرفي فورًا أو عند حد فاصل داخل الذيل
+        // يُحجب (WSKRRRRRRRR-01)، وذيل بريء
+        // (query=1 وquery=C:page وab:8080
+        // و/home/user حرفيًا بسلطة) يبقى.
+        if (single_colon_at(rest, 0) ||
+            boundary_drive(rest) ||
+            rest.find("file:") != std::string::npos)
+          local = true;
+        else if (rest[0] == '/' || rest[0] == '\\' ||
+                 rest[0] == '~') {
+          if (!(allow && authority) ||
+              (jo[i + 1] == '\0' && local_markers(rest)))
+            local = true;
+        } else if (!(allow && authority) &&
+                   (local_markers(rest) ||
+                    boundary_drive(rest)))
+          local = true;
+      }
+      if (allow) {
+        // الشرعي بصيغته فقط: ذيل file:/drive ولو
+        // drive-relative (https:C:secret) أو مسار
+        // مطلق بسلطة فارغة (https:///home) أو علامة
+        // محلية في ذيل بلا سلطة (about:blank\Users\
+        // وhttps:foo/home/) يُحجب، ومسار ويب شرعي
+        // بسلطة ولو فيه /home/ يبقى.
+        if (tail_absolute || drive_at(tail, 0) ||
+            drive_rel_at(tail, 0) ||
+            tail.find("file:") != std::string::npos ||
+            (!authority &&
+             (local_markers(tail) ||
+              boundary_drive(tail))))
+          local = true;
+      } else if (has_scheme) {
+        bool valid_scheme =
+            !cand.empty() &&
+            std::isalpha(
+                static_cast<unsigned char>(cand[0]));
+        for (char ch : cand) {
+          unsigned char c =
+              static_cast<unsigned char>(ch);
+          if (!std::isalnum(c) && c != '+' && c != '-' &&
+              c != '.')
+            valid_scheme = false;
+        }
+        // host:port بلا مخطط (127.0.0.1:8080/path و
+        // localhost:8080) صيغة شبكية لا مسار محلي،
+        // بشرط مرشح متعدد الحروف: أحادي الحرف
+        // (C:8080 وa:1 ومشفرهما) محرك/مخطط يُحجب
+        // احتياطًا دائمًا قبل هذا الإعفاء
+        // (WSKRRRRRRR-01)، فلا يعطّل حجب
+        // cand.size() == 1 أدناه.
+        bool host_port = false;
+        if (cand.size() > 1 && !tail.empty() &&
+            std::isdigit(
+                static_cast<unsigned char>(tail[0]))) {
+          size_t k = 0;
+          while (k < tail.size() &&
+                 std::isdigit(static_cast<unsigned char>(
+                     tail[k])))
+            k++;
+          host_port = k == tail.size() || tail[k] == '/';
+          for (char ch : cand) {
+            unsigned char c =
+                static_cast<unsigned char>(ch);
+            if (!std::isalnum(c) && c != '.' && c != '-' &&
+                c != '_')
+              host_port = false;
+          }
+        }
+        if (!host_port) {
+          if (cand.size() == 1) local = true;  // محرك
+          if (cand == "filesystem" || cand == "jar")
+            local = true;  // غلافي أصل محلي/أرشيف
+          if (tail_absolute || local_markers(tail) ||
+              drive_at(tail, 0) || drive_rel_at(tail, 0) ||
+              (!authority && boundary_drive(tail)))
+            local = true;
+          if (!valid_scheme &&
+              tail.find_first_of("/\\:") !=
+                  std::string::npos)
+            local = true;
+        }
+      } else {
+        if (local_markers(j) || boundary_drive(j))
+          local = true;
+      }
+      return local;
+    };
+    if (judge_local(judge, judge_origin))
+      return "local:(redacted " +
+             std::to_string(url.size()) + " bytes)";
+  }
+  if (scheme == "view-source")
+    return "view-source:(" +
+           SafeUrlForLog(cleaned.substr(colon + 1)) + ")";
+  std::string cut = StripQuery(cleaned);
+  size_t auth_scheme = cut.find("://");
+  if (auth_scheme != std::string::npos) {
+    size_t auth = auth_scheme + 3;
     size_t slash = cut.find('/', auth);
     size_t at = slash == std::string::npos
                     ? cut.rfind('@')
@@ -449,7 +839,11 @@ void SaveProfileNow() {
           "version", "language", "search_engine", "bookmarks_bar",
           "show_shields_stats", "show_clock", "clock_format",
           "show_rewards", "show_background_image", "show_search_box",
-          "hide_all_widgets", "background_color", "ntp_shows",
+          "hide_all_widgets", "background_color", "background_type",
+          "custom_background", "custom_background_list",
+          "custom_background_random", "ntp_shows",
+          "homepage_url", "homepage_is_newtabpage",
+          "show_home_button",
           "background_index",
           "ntp_views", "ads_blocked", "trackers_blocked",
           "https_upgrades", "bandwidth_saved_bytes", "download_dir",
@@ -458,6 +852,9 @@ void SaveProfileNow() {
           "startup", "bookmarks_bar_always", "vertical_tabs",
           "vertical_collapsed", "sidebar_on", "sidebar_mode",
           "appearance_mode",
+          // MTRR-03: مفتاح wide معروف للمضيف؛ غيابه هنا
+          // كان يدمجه كمجهول فيزدوج ويبعث قيمة قديمة.
+          "brave.location_bar_is_wide", "location_bar_is_wide",
           "ask_download_path",
           "show_shortcuts", "shortcuts_mode", "blocked_shortcut",
           "suspend_idle_minutes", "shortcut", "site"};

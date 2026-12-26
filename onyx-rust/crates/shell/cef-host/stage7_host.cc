@@ -5,6 +5,9 @@
 // هذا الملف: تعريفات متغيرات مشتركة + Stage1App + main/RunWinMain
 
 #include "stage7_window.h"
+#ifndef _WIN32
+#include <sys/file.h>  // flock لقفل ملكية البروفايل
+#endif
 
 // تعريفات المتغيرات المشتركة (كانت static متناثرة في الملف الأصلي؛
 // الترتيب النسبي بينها كما كان).
@@ -18,6 +21,45 @@ int g_pdf_switches_code = 0;
 int g_windows_open = 0;
 onyx::Profile g_profile;
 std::string g_profile_dir;
+// EXTU-02: ملكية البروفايل قبل أي كتابة/ترحيل/طابور.
+// نسخة ثانية على نفس البروفايل كانت تطبّق الطابور
+// وتكتب Preferences تحت الشغالة ثم تفشل CEF فيضيع
+// الفعل. قفل حصري غير حاجب على ملف داخل البروفايل
+// يُمسك عمر العملية (نظام التشغيل يحرره عند الموت
+// ولو انهيارًا، فلا قفل عالق)؛ من يفشل يخرج بلا لمس
+// (فتح ملف قائم لا يغيّر محتواه ولا زمنه). خاصة لا
+// تقفل: لا تكتب بروفايل العادية أصلًا (S6-04).
+static bool AcquireProfileLock(const std::string& profile_dir) {
+  std::error_code ec;
+  std::filesystem::create_directories(profile_dir, ec);
+  std::string lock_path = profile_dir + "/.onyx-profile.lock";
+#ifdef _WIN32
+  static HANDLE lock_handle = INVALID_HANDLE_VALUE;
+  lock_handle = CreateFileA(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (lock_handle == INVALID_HANDLE_VALUE) return false;
+  OVERLAPPED ov = {};
+  if (!LockFileEx(lock_handle,
+                  LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0,
+                  MAXDWORD, MAXDWORD, &ov)) {
+    CloseHandle(lock_handle);
+    lock_handle = INVALID_HANDLE_VALUE;
+    return false;
+  }
+  return true;
+#else
+  static int lock_fd = -1;
+  lock_fd = open(lock_path.c_str(), O_RDWR | O_CREAT, 0600);
+  if (lock_fd < 0) return false;
+  if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+    close(lock_fd);
+    lock_fd = -1;
+    return false;
+  }
+  return true;
+#endif
+}
 // Self-update state (Windows/GitHub Releases): startup check only
 // notifies via banner; install starts from banner or explicit flag.
 std::mutex g_update_mu;
@@ -120,6 +162,61 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
     command_line->AppendSwitch("disable-dev-shm-usage");
 #endif
     command_line->AppendSwitch("no-first-run");
+    // WSFR-09/بند 40 (محلي فقط): منع خدمات Chromium
+    // الخلفية التي كانت تطلب clients2/time و
+    // redirector.gvt1 وwww.google في كل سيناريو حتى
+    // بلا متجر وبلا مدير، وdisable-component-update
+    // وحده لم يوقف طلب الوقت (مقاس في مراجعة WSFR).
+    // مفاتيح مدروسة لا تمس تنقّل المستخدم الصريح ولا
+    // تثبيت متجر بفعله: تعطيل شبكة الخلفية
+    // والـvariations/field-trial والمزامنة (ملغاة
+    // أصلًا بند 40-أ) وdomain-reliability وpings
+    // التدقيق. لا disable-quic ولا منع DNS هنا:
+    // QUIC/DNS نقل تصفح مشروع للمستخدم، قياسهما في
+    // عزل شبكة موثق في CORE-WEBSTORE-WSGR-FIX-AR.md
+    // وبقاؤهما قرار عبد الله/مالك البوابات. وجود
+    // كل مفتاح في libcef 158 فُحص بسلسلته قبل
+    // إضافته؛ الأثر الحي يُقاس بالمجس لا يُدّعى.
+    // WSGR-05 تضييق: حُذف disable-background-networking
+    // الواسع وno-pings (hyperlink auditing بفعل النقر
+    // كما Brave) وdisable-field-trial-config (تهيئة
+    // اختبار) وdisable-variations (إطفاء خدمة التجارب
+    // كلها)؛ بديل variations الأضيق توجيه خادمها
+    // لloopback ميت فلا طلب خارجي ولا DNS وهمي وتبقى
+    // آلة التجارب بقيمها الافتراضية، وثمنه المعلن لا
+    // بذرة جديدة حتى قرار عبد الله بخادم مقابل (بند
+    // 40 يمنعه الآن). disable-sync ملغاة بند 40-أ، و
+    // disable-domain-reliability يضيفه Brave نفسه.
+    // الأثمان وقرار عبد الله في WSGR-FIX-AR.md.
+    // WSHR-07: كما Brave في command_line_utils.cc
+    // (AppendBraveCommandLineOptions): كل مفتاح
+    // variations يُضاف فقط إن غاب من CLI المستخدم،
+    // فلا يُفرض loopback فوق خادم وجّهه المستخدم
+    // بنفسه؛ وكل مفتاح مستقل (حضور الآمن لا يمنع
+    // إضافة غير الآمن بقيمتنا، كما الأصل).
+    if (!command_line->HasSwitch("variations-server-url"))
+      command_line->AppendSwitchWithValue(
+          "variations-server-url",
+          "https://127.0.0.1:9/variations/seed");
+    if (!command_line->HasSwitch(
+            "variations-insecure-server-url"))
+      command_line->AppendSwitchWithValue(
+          "variations-insecure-server-url",
+          "https://127.0.0.1:9/variations/seed");
+    command_line->AppendSwitch("disable-sync");
+    command_line->AppendSwitch("disable-domain-reliability");
+    // CLAUSE40D-OPTIONS: جلب doodle في NTP
+    // الأصلية البديلة لتبويب options يذهب إلى
+    // www.google.com/async/ddljson؛ مصدر
+    // Chromium (google_logo_api.cc) يقرأ مفتاح
+    // google-doodle-url إن حضر بدل رابط Google.
+    // يُوجَّه لloopback ميت كما variations
+    // (WSGR) فلا خارجي ولا DNS وهمي، وفقط إن
+    // غاب من CLI المستخدم. لا doodle عندنا:
+    // صفحتنا onyx://newtab محلية.
+    if (!command_line->HasSwitch("google-doodle-url"))
+      command_line->AppendSwitchWithValue(
+          "google-doodle-url", "https://127.0.0.1:9/ddljson");
     // TEAM12 PDF: لا disable-extensions — عارض PDF
     // مكوّن امتداد في Chromium وتعطيل الإضافات يقتله.
     // إضافات المستخدم عندنا بسجلّنا وحقن محتوى فقط؛
@@ -147,12 +244,101 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
         "HttpsFirstMode,HttpsFirstModeV2,HttpsFirstBalancedMode,"
         "AutomaticHttps,BackForwardCache,"
         // تعطيلات Brave لميزات PDF الخادمية (Drive).
-        "PdfSaveToDrive,PdfSaveToDriveSurvey");
-    command_line->AppendSwitchWithValue("onyx-profile-dir", g_profile_dir);
-    // TEAM9 اختبار فقط: خادم HTTPS محلي بشهادة ذاتية
-    // (PSST https وحده)؛ بلا متغير البيئة لا مفتاح.
-    if (std::getenv("ONYX_IGNORE_CERT_ERRORS"))
-      command_line->AppendSwitch("ignore-certificate-errors");
+        "PdfSaveToDrive,PdfSaveToDriveSurvey,"
+        // EXT-002: Actor UI ينهار عند إرفاق Chrome view
+        // (TabInterface null، gdb InstaBox2).
+        "ActorUi,Actor,GlicActorUi,ActorTask,"
+        // بند 40-د (CLAUSE40D): www.google عند كل
+        // إقلاع خامل مصدره المقاس netlog هو
+        // AimEligibilityService في Chromium: طلب
+        // www.google.com/async/folae?udm=50 عند
+        // الإقلاع (traffic_annotation aim_eligibility_
+        // fetch) لأن محرك Chromium الداخلي الافتراضي
+        // Google، وdisable-extensions خفّض www ‏7←1
+        // وبقي folae نفسه، وGlic وحده لم يوقفه
+        // (مقاس). طلب الإقلاع محكوم بميزة
+        // AimServerRequestOnStartupEnabled وحدها في
+        // المصدر، وAimEnabled مفتاح قتل AIM كله؛
+        // لا AI Mode عندنا (Leo واجهة فقط fail-closed
+        // بند 37-ب، ولا خدمة خارجية بند 40، وبحثنا
+        // محلي onyx://search) فتُطفأ الثلاث مع Glic
+        // مساعد Google الخادمي. البحث بعد Enter إلى
+        // محرك المستخدم لا يُمس.
+        "Glic,AimEnabled,AimServerRequestOnStartupEnabled,"
+        "AimServerRequestOnIdentityChangeEnabled,"
+        // WSFR-09: preconnect محرك البحث طلب خلفي
+        // (www.google CONNECT متكرر بلا بحث وبلا
+        // اقتراحات، بند 39) لا تنقّل مستخدم؛ إطفاؤه
+        // لا يمس البحث نفسه بعد Enter. CLAUSE40D:
+        // الاسم الحاكم في مصدر Chromium 158 هو
+        // PreconnectToSearch (kPreconnectToSearch في
+        // search_engine_preconnector.cc) لا
+        // SearchEnginePreconnect وحده؛ بعد إطفاء AIM
+        // بقي www ‏5 كلها is_preconnect في netlog،
+        // فأُضيف الاسم الحقيقي وبقي القديم توافقًا.
+        "SearchEnginePreconnect,PreconnectToSearch,"
+        // CLAUSE40D-OPTIONS: تعطيل/إزالة إضافة
+        // وoptions مفتوحة يستبدل Chromium تبويبها
+        // بـchrome://new-tab-page الأصلية (مقاس:
+        // ظهرت بعد DISABLED مباشرة)، وNTP Google
+        // تجلب www.google.com/async/ddljson
+        // (doodle) و/async/newtab_ogb (OneGoogleBar)
+        // بلا فعل مستخدم. صفحتنا onyx://newtab
+        // محلية ولا OGB عندنا (كما Brave)، فمفتاح
+        // قتل NTP الأصلية NtpOneGoogleBar
+        // (ntp_features.cc: kill switch) يُطفأ؛
+        // جلب doodle لا يحكمه NtpLogo (مقاس: بقي
+        // ddljson معه) بل مفتاح google-doodle-url
+        // أدناه. لا قدرة معتمدة تُمس.
+        "NtpOneGoogleBar,"
+        // WSFR-09: استعلام وقت الشبكة clients2/time
+        // خدمة خلفية (NetworkTimeServiceQuerying)
+        // وتلميحات التحسين جلب خلفي؛ لا تنقّل مستخدم.
+        "NetworkTimeServiceQuerying,OptimizationHints");
+    // EXT-002: في العمليات الفرعية g_profile_dir فارغ؛
+    // قيمة فارغة تقتل CEF (FATAL !value.empty) وتفشل
+    // GPU/الشبكة، فلا تُمرَّر إلا بقيمة فعلية.
+    if (!g_profile_dir.empty())
+      command_line->AppendSwitchWithValue("onyx-profile-dir",
+                                          g_profile_dir);
+    // WSFR-06: خطاف شهادة المحاكاة الذاتية لم يعد
+    // يعمل بمجرد وجود المتغير؛ قرار Rust يشترط
+    // «1» حرفيًا ووكيل loopback مقبولًا معًا، وغيره
+    // يُرفض ويسجل بلا قيمة فلا مفتاح تجاهل أخطاء
+    // في تصفح عادي أو مع وكيل خارجي.
+    if (const char* cert = std::getenv("ONYX_IGNORE_CERT_ERRORS");
+        cert && *cert) {
+      const char* proxy_env = std::getenv("ONYX_PROXY_SERVER");
+      if (onyx_ignore_cert_errors_allowed(
+              cert, proxy_env ? proxy_env : "")) {
+        command_line->AppendSwitch("ignore-certificate-errors");
+        if (process_type.empty())
+          Log("ONYX_IGNORE_CERT_ERRORS", "allowed=1 loopback-sim=1");
+      } else if (process_type.empty()) {
+        Log("ONYX_IGNORE_CERT_ERRORS",
+            "allowed=0 rejected=needs-1-and-loopback-proxy");
+      }
+    }
+    // CORE-WEBSTORE-RELABEL-SHELL + WSRR-04: وكيل
+    // محلي يحاكي صفحة المتجر بنطاقها الحقيقي
+    // (host-resolver-rules لا يصل عملية الشبكة في
+    // CEF هنا، مقاس حيًا: حمّل المتجر الحقيقي،
+    // و/etc/hosts للقراءة فقط). الخطاف مشحون في
+    // الثنائي فلا يكفي اتفاق «اختبار فقط»: قرار Rust
+    // لا يقبل إلا loopback صريح الشكل، وغيره يُرفض
+    // ويسجل بلا قيمته فلا يصير --proxy-server أبدًا.
+    // بلا متغير البيئة لا مفتاح ولا وكيل إطلاقًا.
+    if (const char* proxy = std::getenv("ONYX_PROXY_SERVER");
+        proxy && *proxy) {
+      if (onyx_proxy_server_allowed(proxy)) {
+        command_line->AppendSwitchWithValue("proxy-server", proxy);
+        if (process_type.empty())
+          Log("ONYX_PROXY_SERVER", "allowed=1 loopback=1");
+      } else if (process_type.empty()) {
+        Log("ONYX_PROXY_SERVER",
+            "allowed=0 rejected=non-loopback-or-invalid");
+      }
+    }
     // TEAM14-INTEGRATION (TEAM14-PDF §5-5): عقد
     // مفاتيح الإقلاع الفعلية (مفاتيحنا + ما مرره
     // المستخدم) بقرار Rust؛ disable-extensions يقتل
@@ -168,6 +354,44 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
         if (!value.empty()) lines += "=" + value;
         lines += "\n";
       }
+      // WSGR-02/08: المفاتيح الفعلية بسجل واحد
+      // مفصول بمسافات حتى يؤكد المجس غياب
+      // proxy-server/ignore-certificate-errors عند
+      // الرفض وحضور مفاتيح الخلفية الأضيق، لا
+      // استنتاجًا من الكود وحده. قيمة
+      // disable-features تُسجل، وقيمة variations
+      // الافتراضية loopback وحدها تُسجل حرفيًا؛
+      // قيمة مستخدم (WSIR-09: قد تحمل سرًا في
+      // الاستعلام) تُسجل بصمة FNV-1a وطولًا فقط
+      // فتُؤكد آليًا بلا تسجيل القيمة نفسها. بقية
+      // القيم (وكيل/مسارات) لا تُسجل.
+      std::string names;
+      for (auto& kv : switches) {
+        if (!names.empty()) names += " ";
+        std::string name = kv.first.ToString();
+        names += name;
+        std::string value = kv.second.ToString();
+        if (name == "disable-features") {
+          names += "=" + value;
+        } else if (name == "variations-server-url" ||
+                   name == "variations-insecure-server-url") {
+          if (value == "https://127.0.0.1:9/variations/seed") {
+            names += "=" + value;
+          } else {
+            unsigned long long hash = 14695981039346656037ULL;
+            for (unsigned char c : value) {
+              hash ^= c;
+              hash *= 1099511628211ULL;
+            }
+            char hex[17];
+            std::snprintf(hex, sizeof(hex), "%016llx", hash);
+            names += "=user-set:len=" +
+                     std::to_string(value.size()) +
+                     ":fnv1a64=" + hex;
+          }
+        }
+      }
+      Log("HOST_SWITCHES", names);
       g_pdf_switches_code = onyx_pdf_host_switches_ok(lines.c_str());
       Log("PDF_HOST_SWITCHES",
           std::string("code=") + std::to_string(g_pdf_switches_code) +
@@ -200,6 +424,8 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
     // جارية من تشغيل سابق تصبح منقطعة قابلة للاستئناف.
     ApplyPdfPreference(CefRequestContext::GetGlobalContext(),
                        g_profile_dir, "global");
+    ApplyNoSuggestPreference(
+        CefRequestContext::GetGlobalContext(), "global");
     SyncPermissionContentSettings(CefRequestContext::GetGlobalContext(),
                                   g_profile_dir);
     for (auto& kv : g_profile.sites)
@@ -446,6 +672,8 @@ class Stage1App : public CefApp, public CefBrowserProcessHandler {
         urls.push_back(t);
       }
     }
+    // EXT-002: نافذة الإضافات Chrome قبل الرئيسية.
+    if (!g_opt.private_window) onyx_ext::CreateExtWindowFirst();
     auto* shell = new ShellWindow(g_opt.private_window, urls);
     shell->Create();
     // Self-update: explicit flags act now; normal startup checks
@@ -623,6 +851,14 @@ static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
                     "/.cache/onyx-rust-profile";
 #endif
   }
+  // EXTU-02: إثبات ملكية البروفايل قبل LoadProfile/
+  // SaveProfileNow/خدمات/ترحيل/طابور/CEF. نسخة ثانية
+  // تخرج هنا بلا لمس البروفايل إطلاقًا.
+  if (!g_opt.private_window && !AcquireProfileLock(g_profile_dir)) {
+    Log("PROFILE_IN_USE",
+        "second-instance-exits-without-touching-profile");
+    return 1;
+  }
   g_profile = onyx::LoadProfile(g_profile_dir);
   NoteProfileBaseline();  // CUSR-01 قبل أي حفظ/دمج قرص
   if (!g_opt.lang.empty()) g_profile.lang = g_opt.lang;
@@ -631,7 +867,7 @@ static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
   // أصلًا، ولو كان ملفها موجودًا (لا إعادة كتابة ولا --lang
   // يُحفظ منها).
   if (!g_opt.private_window) SaveProfileNow();
-  Log("PROFILE", "dir=" + g_profile_dir + " lang=" + g_profile.lang +
+  Log("PROFILE", "lang=" + g_profile.lang +
                      " history_retention_days=" +
                      std::to_string(g_profile.history_retention_days));
   // LINK-02/03: القرار الحي Rust عبر FFI وحده؛ حد
@@ -707,14 +943,54 @@ static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
   }
   WritePrivateOwnerPid(g_initial_private_dir);
   WritePrivateOwnerPid(private_cache_dir);
+  // EXT-002: بروفايل Chromium دائم root=<profile> و
+  // cache=<profile>/Default حتى تعمل خدمة الإضافات
+  // الأصلية وتبقى الإضافات/أذوناتها بعد إعادة التشغيل.
+  // هجرة: cef-cache القديم يُنقل إلى Default مرة واحدة
+  // إن لم يوجد، فلا تضيع كوكيز/كاش المستخدم.
   std::string cache_dir = private_cache_dir.empty()
-                              ? g_profile_dir + "/cef-cache"
-                              : private_cache_dir;
+                              ? g_profile_dir + "/Default"
+                              : private_cache_dir + "/Default";
+  if (private_cache_dir.empty() &&
+      !std::filesystem::exists(cache_dir, cache_ec) &&
+      std::filesystem::exists(g_profile_dir + "/cef-cache", cache_ec)) {
+    std::filesystem::rename(g_profile_dir + "/cef-cache", cache_dir,
+                            cache_ec);
+    Log("PROFILE_MIGRATE",
+        cache_ec ? "cef-cache->Default FAILED" : "cef-cache->Default ok");
+  }
   std::filesystem::create_directories(cache_dir, cache_ec);
+  CefString(&settings.root_cache_path) =
+      private_cache_dir.empty() ? g_profile_dir : private_cache_dir;
   CefString(&settings.cache_path) = cache_dir;
   CefString(&settings.locale) = g_profile.Ar() ? "ar-EG" : "en-US";
+  // CORE-EXT-REGISTRY-UNIFY: ترحيل extensions.txt إلى
+  // سجل Chromium وتطبيق طابور الأفعال الأصلية قبل
+  // CefInitialize حصرًا (Chromium يملك Preferences
+  // أثناء التشغيل). خاصة: لا كتابة في بروفايل العادية.
+  if (!g_opt.private_window) {
+    static thread_local char ext_reg_buf[8192];
+    int en = onyx_ext_registry_startup(g_profile_dir.c_str(),
+                                       ext_reg_buf,
+                                       sizeof(ext_reg_buf));
+    if (en > 0) {
+      std::string report(ext_reg_buf, en);
+      size_t start = 0;
+      while (start < report.size()) {
+        size_t nl = report.find('\n', start);
+        Log("EXT_REGISTRY",
+            report.substr(start, nl == std::string::npos
+                                     ? std::string::npos
+                                     : nl - start));
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+      }
+    } else {
+      Log("EXT_REGISTRY", "startup-report-failed");
+    }
+  }
   if (!CefInitialize(main_args, settings, app, sandbox_info)) {
-    Log("CEF_INIT", "FAILED profile-in-use-or-cef-error dir=" + g_profile_dir);
+    Log("CEF_INIT", "FAILED profile-in-use-or-cef-error");  // WSKRR-02: لا مسار بروفايل
     if (!private_cache_dir.empty()) RemovePrivateTree(private_cache_dir);
     if (!g_initial_private_dir.empty())
       RemovePrivateTree(g_initial_private_dir);
@@ -728,6 +1004,35 @@ static int OnyxHostMain(int argc, char* argv[], void* sandbox_info
   LinkedCratesEvent("shutdown",
                     g_opt.private_window ? "1" : "0");
   CefShutdown();
+  // CORE-EXT-PIN-POPUP: تفضيل pin غير مسجل في سياق
+  // CEF Alloy (has_pref=0 سياقًا عامًا ومتصفحًا،
+  // can_set=0، وتحرير الملف أثناء التشغيل يدهسه
+  // Chromium عند الخروج — كلها مقاسة حيًا) فلا كتابة
+  // حية ممكنة؛ النية المطابَقة فعّالة فورًا على
+  // أسطحنا وتُحسم في Preferences هنا بعد تحرر
+  // Chromium منها، وعند الإقلاع التالي إن مات المضيف
+  // قبلها. خاصة لا تمس بروفايل العادية.
+  if (!g_opt.private_window) {
+    static thread_local char ext_reg_buf2[8192];
+    int en = onyx_ext_pin_shutdown(g_profile_dir.c_str(),
+                                       ext_reg_buf2,
+                                       sizeof(ext_reg_buf2));
+    if (en > 0) {
+      std::string report(ext_reg_buf2, en);
+      size_t start = 0;
+      while (start < report.size()) {
+        size_t nl = report.find('\n', start);
+        Log("EXT_PIN_SHUTDOWN",
+            report.substr(start, nl == std::string::npos
+                                     ? std::string::npos
+                                     : nl - start));
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+      }
+    } else {
+      Log("EXT_PIN_SHUTDOWN", "report-failed");
+    }
+  }
   if (!private_cache_dir.empty()) RemovePrivateTree(private_cache_dir);
   Log("EXIT", "clean blocked_total=" + std::to_string(g_blocked_total));
   return 0;
