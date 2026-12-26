@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Local heavy pages + extension log sink for the restart-policy
-Windows CI proof. Loopback only, no external network."""
-import http.server, os, sys, time
+"""Local heavy pages + slow download + extension log sink for the
+restart-policy Windows CI proof. Loopback only, no external network.
+Heavy page: 80 MB Float64Array, unsaved-form input, optional audible
+oscillator (autoplay allowed only via the POC extension hook)."""
+import http.server, os, time
 from urllib.parse import urlparse, parse_qs, unquote
 
 LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ext.log")
 HEAVY = """<!doctype html><title>HEAVY-{n}</title><body style="font-family:sans-serif">
-<h1>HEAVY TAB {n}</h1><p id=s>allocating</p><script>
+<h1>HEAVY TAB {n}</h1><p id=s>allocating</p><input id=f placeholder="draft">
+<script>
 const a = new Float64Array(10*1024*1024); // 80 MB
 for (let i=0;i<a.length;i+=1024) a[i]=i;
 window.__keep=a;
@@ -27,6 +30,19 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_response(200); self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body))); self.end_headers()
             self.wfile.write(body)
+        elif self.path.startswith("/slow-download"):
+            # Drip-feed ~60s so the download stays in_progress.
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", "attachment; filename=slow.bin")
+            self.send_header("Content-Length", str(60 * 65536))
+            self.end_headers()
+            try:
+                for _ in range(60):
+                    self.wfile.write(b"x" * 65536); self.wfile.flush()
+                    time.sleep(1)
+            except Exception:
+                pass
         elif self.path.startswith("/log"):
             m = unquote(parse_qs(urlparse(self.path).query).get("m", [""])[0])
             with open(LOG, "a") as f:
