@@ -726,7 +726,9 @@ impl Integration {
     /// في مجلد البروفايل، معرّف بسطر): غيابها بوابة
     /// خدمة مقابلنا بلا مسح ولا لمس؛ حضورها مسح مترجم
     /// فوق سجل إضافات القرص نفسه وكتابة التعطيل في
-    /// `extensions.txt` فعلًا وإشعارات معلّقة للصفحة.
+    /// `extensions.txt` فعلًا وإشعارات معلّقة للصفحة؛
+    /// والمدرجة الأصلية في سجل Chromium تُطابَق تعطيلًا
+    /// للإقلاع التالي (UNIFY) فلا تبقى عاملة بصمت.
     pub fn host_extension_blocklist(&mut self, dir: &Path, channel: &str) -> MalwareOutcome {
         let list_path = dir.join("extension-blocklist.txt");
         let Ok(text) = std::fs::read_to_string(&list_path) else {
@@ -748,14 +750,18 @@ impl Integration {
         let outcome =
             self.host
                 .on_extension_blocklist_update(&mut self.link, true, true, &ids, channel);
-        if !outcome.disabled_ids.is_empty() {
-            let serialized = self.link.extensions_mut().serialize();
-            let text = if serialized.is_empty() {
-                String::new()
-            } else {
-                format!("{serialized}\n")
-            };
-            let _ = crate::stage6_core::write_atomic(&dir.join("extensions.txt"), &text);
+        for id in &ids {
+            if crate::extensions_stage5::native_extensions(dir)
+                .iter()
+                .any(|e| &e.id == id && e.registered && e.enabled)
+            {
+                let _ = crate::extensions_stage5::queue_native_action(dir, "disable", id);
+            }
+        }
+        // EXTU-04: تعطيل المستهدفة بسطورها وحدها مع
+        // حفظ حرفي للمحظورة/المشوّهة، لا serialize.
+        for id in &outcome.disabled_ids {
+            crate::extensions_stage5::manual_line_action(dir, "disable", id, None);
         }
         outcome
     }

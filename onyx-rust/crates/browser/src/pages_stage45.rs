@@ -20,7 +20,13 @@ use crate::data_stage4::{
     DownloadManager, PermissionDecision, PermissionStore, SitePermission,
 };
 use crate::extensions_stage5::{
-    parse_manifest, sensitive_permissions, ExtensionError, ExtensionInfo, ExtensionRegistry,
+    ext_prefs_unreadable, extensions_root_blocked, key_extension_id, manual_effective_id,
+    manual_id_taken_by_other_path, manual_is_internal_copy, manual_is_native_duplicate,
+    manual_line_action, manual_raw_lines, manual_upsert_entry, native_extensions,
+    native_id_reserved, parse_manifest, pin_files_unreadable, pinned_extension_ids,
+    queue_pin_toggle, record_immediate_result, sensitive_permissions, unified_extensions,
+    validate_native_action, ExtSource, ExtensionError, ExtensionInfo, ExtensionRegistry,
+    MigrationStatus,
 };
 use crate::vault::{
     autofill_allowed, origin_of, read_sealed_file, sealed_needs_upgrade, write_sealed_atomic,
@@ -122,6 +128,42 @@ fn enforce_auto_lock() {
 fn set_notice(dir: &Path, s: impl Into<String>) {
     notices().lock().unwrap().insert(dir_key(dir), s.into());
 }
+/// CORE-EXT-IMMEDIATE-ACTIONS: نتيجة فعل فوري من
+/// المضيف تُسجَّل طبقة جلسة/تنظيف طابور قديم في
+/// browser-ui، وإشعارها المرئي هنا يطابق النتيجة
+/// الفعلية: نجاح فوري، أو إلغاء تأكيد الإزالة
+/// الأصلي، أو فشل معلن بلا طابور صامت. يرجع عدد
+/// أسطر الطابور القديم الممسوحة عند النجاح.
+pub fn ext_immediate_notice(dir: &Path, action: &str, id: &str, ok: bool, detail: &str) -> usize {
+    let cleared = record_immediate_result(dir, action, id, ok);
+    let name = unified_extensions(dir)
+        .iter()
+        .find(|e| e.id == id)
+        .map(|e| e.name.clone())
+        .unwrap_or_else(|| "الإضافة".to_string());
+    set_notice(
+        dir,
+        if ok {
+            match action {
+                // IMMR-04: لا ادعاء توقف كود صفحة مفتوحة
+                // خلال ثوانٍ؛ مقاسًا قد يستمر يتيمًا حتى
+                // إعادة تحميل/تنقل، والجديد وحده محظور.
+                "disable" => format!(
+                    "عُطّلت {name} فورًا؛ لا تعمل في صفحات جديدة، وكودها في صفحة مفتوحة قد يستمر حتى إعادة تحميلها أو التنقل منها."
+                ),
+                "enable" => format!("فُعّلت {name} فورًا."),
+                "remove" => "أُزيلت الإضافة فورًا من السجل والقرص؛ كودها في صفحة مفتوحة قد يستمر حتى إعادة تحميلها أو التنقل منها.".to_string(),
+                _ => "طُبِّق الفعل فورًا.".to_string(),
+            }
+        } else if detail == "cancelled" {
+            "أُلغيت الإزالة؛ لم يتغير شيء.".to_string()
+        } else {
+            format!("تعذّر تطبيق الفعل فورًا ({detail})؛ لم يُكتب طابور. جرّب المدير الأصلي.")
+        },
+    );
+    cleared
+}
+
 fn take_notice(dir: &Path) -> String {
     notices()
         .lock()
@@ -1149,16 +1191,50 @@ fn clear_data_page(dir: &Path) -> String {
     )
 }
 
+/// سجل اليدوي وحده للحقن/الأفعال القديمة، مستبعدًا أي
+/// إدخال صار أصليًا في سجل Chromium بمعرّفه الفعّال
+/// (مفتاح manifest أولًا EXTU-01، ثم مسار/ملفات
+/// Default/Extensions/مكوّن/Secure) ومكررًا يدويًا
+/// ثانيًا بمعرّف واحد، فلا حقن مكرر فوق حقن Chromium
+/// ولا فوق يدوي أول.
 pub fn load_extensions(dir: &Path) -> ExtensionRegistry {
+    let native = native_extensions(dir);
     let mut reg = ExtensionRegistry::default();
-    for (path, enabled, hash) in ExtensionRegistry::parse_entries(&read_file(dir, "extensions.txt"))
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // أسطر صالحة UTF-8 وحدها تُحمَّل؛ سطر غير UTF-8
+    // يبقى ببايتاته ولا يعمي تحميل الصالح (EXTURR-04:
+    // قراءة الملف كله نصًا كانت ترجع فارغًا).
+    for (path, enabled, hash) in ExtensionRegistry::parse_entries(&manual_raw_lines(dir).join("\n"))
     {
         let manifest = Path::new(&path).join("manifest.json");
         if let Ok(text) = std::fs::read_to_string(&manifest) {
             if let Ok(mut ext) = parse_manifest(&text, &path) {
+                // مثبتة من المتجر بلا مفتاح manifest:
+                // .../extensions/<id>/<version> معرّفها
+                // معرّف المتجر. بمفتاح صالح parse_manifest
+                // أعطى معرّف المفتاح أصلًا ولا يُستبدل.
+                let has_key = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("key").cloned())
+                    .is_some();
+                if !has_key {
+                    // EXTURRRRRR-01: معرّف التخطيط من
+                    // المسار القانوني (شرطة أخيرة/`.`/
+                    // رابط وسيط) كما التثبيت والمعاينة،
+                    // لا من صياغة السطر الخام.
+                    if let Some(effective) = manual_effective_id(&path) {
+                        ext.id = effective;
+                    }
+                }
                 // manifest تغيّر بعد الموافقة: تعطيل حتى
                 // إعادة موافقة صريحة (S45-09).
                 ext.enabled = enabled && (hash.is_empty() || hash == ext.manifest_hash);
+                if manual_is_native_duplicate(dir, &ext.id, &path, &native) {
+                    continue;
+                }
+                if !seen_ids.insert(ext.id.clone()) {
+                    continue; // مكرر يدوي ثانٍ محظور معلن.
+                }
                 // تحميل من القرص: تخطي مكوّن مدمج مقصود
                 // وموثق (LINK-07) — ليس إضافة مستخدم
                 // ولا يُعرض ولا يُحقن؛ الرفض هنا لا
@@ -1193,8 +1269,57 @@ fn install_extension(
 /// تعرض ما في manifest فعلًا (اسم/إصدار/وصف/
 /// أذونات/معرّف)؛ لا أيقونة مخترعة (رمز عام كما
 /// الافتراضي عند غياب أيقونة) ولا تفاصيل وهمية.
+fn migration_reason_ar(code: &str) -> &'static str {
+    match code {
+        "path-missing" => "مسار الإضافة غير موجود على القرص",
+        "manifest-invalid" => "manifest غير صالح",
+        "unsupported-manifest-version" => "إصدار manifest غير مدعوم",
+        "manifest-key-invalid" => "مفتاح manifest غير صالح",
+        "manifest-key-missing" => "لا مفتاح في manifest فلا تُسجَّل داخليًا في Chromium",
+        "manifest-key-id-mismatch" => "مفتاح manifest لا يطابق معرّف مجلد الإضافة",
+        "builtin-component" => "مكوّن مدمج لا إضافة مستخدم",
+        "manifest-changed-since-consent" => "تغيّر manifest بعد الموافقة؛ أعد التثبيت بموافقة صريحة",
+        "secure-preferences-owns-entry" => "إدخالها في Secure Preferences لا يُدهس",
+        "id-collision-native" => {
+            "معرّفها (من مفتاح manifest) يصطدم بإضافة أصلية مختلفة؛ لا تُرحَّل ولا تُحقن يدويًا"
+        }
+        "destination-exists-different" => "وجهة الترحيل موجودة بمحتوى مختلف أو جزئية",
+        "disk-orphan-not-registered" => "ملفات على القرص بلا تسجيل في Chromium",
+        // PINPRRRR-02: شجرة extensions يدوية بلا سطر:
+        // بطاقة واحدة معلنة لا إبقاء سجلّي صامت.
+        "manual-tree-not-registered" => {
+            "ملفات صالحة في شجرة extensions اليدوية بلا سطر يدوي ولا تسجيل في Chromium؛ لا تُعدّ مثبتة ولا تُحقن"
+        }
+        "manual-tree-invalid" => {
+            "مدخل في شجرة extensions اليدوية بلا إضافة صالحة قابلة للتحميل؛ لا يُعدّ مثبتًا ولا يُحقن"
+        }
+        "disk-orphan-prefs-unreadable" => {
+            "ملفات على القرص وتعذّرت قراءة سجل Chromium؛ لا تُعدّ مثبتة ولا تُحقن حتى تُصلح Preferences"
+        }
+        "duplicate-manual-entry" => "إدخال يدوي مكرر بمعرّف واحد؛ الأول يملكه وهذا محفوظ محظور",
+        "invalid-version" => "إصدار manifest غير آمن للمسار",
+        "copy-failed" => "تعذّر نسخ ملفاتها إلى سجل Chromium",
+        // السبب السادس عشر في قائمة الشريحة: كان في
+        // تقرير الإقلاع وحده بلا نص عربي هنا.
+        "prefs-write-failed" => "تعذّرت كتابة Preferences؛ لم يُحذف اليدوي ولا الطابور",
+        "component-entry-exists" => {
+            "معرّفها يملكه مكوّن Chromium ‏(location=5/10)؛ لا يُدهس ولا تُحقن يدويًا"
+        }
+        "prefs-unreadable" => {
+            "Preferences أو Secure Preferences بشكل غير متوقع؛ لا ترحيل ولا كتابة حتى تُصلح"
+        }
+        "manual-line-invalid" => "سطر في extensions.txt غير مفهوم؛ محفوظ حرفيًا ولا يُحذف صامتًا",
+        _ => "سبب ترحيل غير معروف",
+    }
+}
+
 fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
-    let reg = load_extensions(dir);
+    // سجل موحد: أصلية Chromium بحالتها + يدوية لم
+    // تُرحَّل بحالة ترحيلها، بلا مكرر (UNIFY).
+    let unified = unified_extensions(dir);
+    // CORE-EXT-PIN-POPUP: حالة pin الفعالة من تفضيل
+    // Chromium ونيتها المطابَقة، لا ملف ONYX وحده.
+    let pinned_ids = pinned_extension_ids(dir);
     let q = params.get("q").cloned().unwrap_or_default();
     let qlc = q.trim().to_lowercase();
     let puzzle = "<svg width=22 height=22 viewBox=\"0 0 24 24\" fill=none aria-hidden=true>\
@@ -1203,7 +1328,7 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
         A1.5 1.5 0 0 1 5.5 5H10V3.5Z\" stroke=currentColor stroke-width=1.7 stroke-linejoin=round/></svg>";
     let mut cards = String::new();
     let mut shown = 0usize;
-    for e in &reg.items {
+    for e in &unified {
         if !qlc.is_empty()
             && !e.name.to_lowercase().contains(&qlc)
             && !e.description.to_lowercase().contains(&qlc)
@@ -1212,7 +1337,21 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
             continue;
         }
         shown += 1;
-        let sensitive = sensitive_permissions(e);
+        let sensitive = sensitive_permissions(&ExtensionInfo {
+            id: e.id.clone(),
+            name: e.name.clone(),
+            version: e.version.clone(),
+            manifest_version: e.manifest_version,
+            description: e.description.clone(),
+            permissions: e.permissions.clone(),
+            host_permissions: e.host_permissions.clone(),
+            content_scripts: Vec::new(),
+            has_background: e.has_background,
+            has_popup: !e.popup.is_empty(),
+            path: e.path.clone(),
+            enabled: e.enabled,
+            manifest_hash: String::new(),
+        });
         let mut perms: Vec<String> = e.permissions.clone();
         perms.extend(e.host_permissions.iter().cloned());
         let perms_text = if perms.is_empty() {
@@ -1228,32 +1367,138 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
                 esc(&sensitive.join("، "))
             )
         };
-        let obstacle = if e.has_background || e.has_popup {
-            "<p class=warn>لها background/نافذة منبثقة غير مدعومة بعد؛ \
-             تعمل content scripts فقط.</p>"
-        } else {
-            ""
+        let source_label =
+            if e.migration == MigrationStatus::Blocked("disk-orphan-prefs-unreadable") {
+                // EXTURRRRR-03: التسجيل غير مقروء، فلا
+                // ادعاء «غير مسجلة» يقينًا.
+                "قرصية · السجل غير مقروء"
+            } else {
+                match (e.source, e.from_webstore, e.location) {
+                    (ExtSource::Native, true, _) => "متجر Chrome · أصلية",
+                    (ExtSource::Native, _, Some(4)) => "أصلية · unpacked",
+                    (ExtSource::Native, _, _) if e.registered => "أصلية · سجل Chromium",
+                    (ExtSource::Native, _, _) => "قرصية غير مسجلة",
+                    (ExtSource::ManualLegacy, _, _) => "يدوية قديمة",
+                }
+            };
+        let obstacle = match (&e.migration, e.source) {
+            (MigrationStatus::Ready, _) if e.enabled => {
+                "<p class=warn>ستُرحَّل إلى سجل Chromium عند إعادة التشغيل؛ \
+                 تعمل الآن content scripts فقط.</p>"
+                    .to_string()
+            }
+            // EXTURRRRRR-02: Ready معطّلة (حجز تحميل
+            // سجلّي لمعرّف تخطيطها أو سطر معطّل) لا
+            // تُحقن الآن؛ لا ادعاء عمل قبل الترحيل.
+            (MigrationStatus::Ready, _) => {
+                "<p class=warn>ستُرحَّل إلى سجل Chromium عند إعادة التشغيل؛ \
+                 معطّلة الآن ولا تُحقن قبلها.</p>"
+                    .to_string()
+            }
+            (MigrationStatus::Blocked(code), _) => format!(
+                "<p class=warn>تعذّر ترحيلها إلى سجل Chromium: {}.</p>",
+                migration_reason_ar(code)
+            ),
+            _ if e.source == ExtSource::ManualLegacy
+                && (e.has_background || !e.popup.is_empty()) =>
+            {
+                "<p class=warn>لها background/نافذة منبثقة غير مدعومة في \
+                 السجل اليدوي؛ تعمل content scripts فقط.</p>"
+                    .to_string()
+            }
+            _ => String::new(),
+        };
+        let pending_label = match e.pending.as_deref() {
+            Some("disable") => " · سيُطبَّق التعطيل عند إعادة التشغيل",
+            Some("enable") => " · سيُطبَّق التفعيل عند إعادة التشغيل",
+            Some("remove") => " · ستُطبَّق الإزالة عند إعادة التشغيل",
+            _ => "",
+        };
+        let (remove_action, toggle_action) = match e.source {
+            ExtSource::Native => (
+                "native-remove",
+                if e.enabled {
+                    "native-disable"
+                } else {
+                    "native-enable"
+                },
+            ),
+            ExtSource::ManualLegacy => ("remove", if e.enabled { "disable" } else { "enable" }),
         };
         let desc = if e.description.trim().is_empty() {
             "بدون وصف في manifest.".to_string()
         } else {
             e.description.clone()
         };
+        // فعل يدوي على سطر بعينه عند تصادم/تكرار معرّف.
+        let line_suffix = e
+            .manual_line
+            .map(|n| format!("&amp;line={n}"))
+            .unwrap_or_default();
         cards.push_str(&format!(
             "<article class=\"card{off}\">\
              <div class=head><span class=icon>{puzzle}</span>\
              <div class=titlebox><div class=name title=\"{name}\">{name}</div>\
-             <div class=ver>الإصدار {version} · MV{mv}</div></div></div>\
+             <div class=ver>الإصدار {version} · MV{mv} · {source_label}</div></div></div>\
              <p class=desc>{desc}</p>\
              <p class=meta title=\"{perms}\">{perms}</p>{sensitive_html}{obstacle}\
              <p class=id dir=ltr>{id}</p>\
              <div class=foot>\
-             <a class=remove href=\"onyx://extensions?action=remove&amp;id={id}&amp;confirm=1\">إزالة</a>\
-             <span class=spacer></span><span class=state>{state}</span>\
-             <a class=\"switch{on}\" role=switch aria-checked={checked} \
-             aria-label=\"{toggle_label}: {name}\" \
-             href=\"onyx://extensions?action={action}&amp;id={id}\"><i></i></a>\
+             {foot_actions}\
              </div></article>",
+            source_label = source_label,
+            foot_actions = if e.source == ExtSource::Native && !e.registered {
+                format!(
+                    "<span class=state>{}{}</span>",
+                    if e.enabled { "مفعّلة" } else { "معطّلة" },
+                    pending_label,
+                )
+            } else {
+                format!(
+                    "<a class=remove href=\"onyx://extensions?action={remove_action}&amp;id={id}{line_suffix}&amp;confirm=1\">إزالة</a>{pin_html}{update_html}\
+                     <span class=spacer></span><span class=state>{state}{pending_label}</span>\
+                     <a class=\"switch{on}\" role=switch aria-checked={checked} \
+                     aria-label=\"{toggle_label}: {name}\" \
+                     href=\"onyx://extensions?action={toggle_action}&amp;id={id}{line_suffix}\"><i></i></a>",
+                    remove_action = remove_action,
+                    id = e.id,
+                    line_suffix = line_suffix,
+                    pin_html = if e.source == ExtSource::Native && e.registered {
+                        let is_pinned = pinned_ids.contains(&e.id);
+                        format!(
+                            "<a class=pin href=\"onyx://extensions?action=native-pin&amp;id={}\" \
+                             aria-pressed={}>{}</a>",
+                            e.id,
+                            is_pinned,
+                            if is_pinned {
+                                "إلغاء التثبيت في الشريط"
+                            } else {
+                                "تثبيت في الشريط"
+                            },
+                        )
+                    } else {
+                        String::new()
+                    },
+                    update_html = if e.source == ExtSource::ManualLegacy
+                        && crate::crx_install::is_extension_id(&e.id)
+                        && e.path.replace('\\', "/").contains(&format!("/extensions/{}/", e.id))
+                    {
+                        format!(
+                            "<a class=update href=\"{}\" download>تحديث من المتجر</a>",
+                            crate::crx_install::crx_download_url(&e.id)
+                        )
+                    } else {
+                        String::new()
+                    },
+                    state = if e.enabled { "مفعّلة" } else { "معطّلة" },
+                    pending_label = pending_label,
+                    on = if e.enabled { " on" } else { "" },
+                    checked = e.enabled,
+                    toggle_label = if e.enabled { "تعطيل" } else { "تفعيل" },
+                    name = esc(&e.name),
+                    toggle_action = toggle_action,
+                )
+            },
             off = if e.enabled { "" } else { " off" },
             puzzle = puzzle,
             name = esc(&e.name),
@@ -1264,19 +1509,14 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
             sensitive_html = sensitive_html,
             obstacle = obstacle,
             id = e.id,
-            state = if e.enabled { "مفعّلة" } else { "معطّلة" },
-            on = if e.enabled { " on" } else { "" },
-            checked = e.enabled,
-            toggle_label = if e.enabled { "تعطيل" } else { "تفعيل" },
-            action = if e.enabled { "disable" } else { "enable" },
         ));
     }
     let body = if shown == 0 {
-        if reg.items.is_empty() {
+        if unified.is_empty() {
             format!(
                 "<section class=empty><span class=empty-icon>{puzzle}</span>\
                  <h2>لا إضافات مثبتة</h2>\
-                 <p>ثبّت إضافة محلية من مجلد unpacked في شريط وضع المطور أعلاه.</p></section>"
+                 <p>افتح Chrome Web Store أعلاه، أو ثبّت من رابط إضافة أو ملف CRX.</p></section>"
             )
         } else {
             format!(
@@ -1288,15 +1528,59 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
             )
         }
     } else {
-        format!("<section class=grid aria-label=\"الإضافات المثبتة\">{cards}</section>")
+        format!("<section class=grid aria-label=\"الإضافات\">{cards}</section>")
     };
     let notice = take_notice(dir);
-    let notice_html = if notice.is_empty() {
+    let mut notice_html = if notice.is_empty() {
         String::new()
     } else {
         format!("<p class=notice role=status>{}</p>", esc(&notice))
     };
+    // PINPRRRR-01: ملف pin غير مقروء بخطأ نظام ملفات
+    // إعلان مرئي ورفض تبديل، لا حالة مخترعة.
+    if pin_files_unreadable(dir) {
+        notice_html.push_str(
+            "<p class=notice role=alert>تعذّرت قراءة ملف تثبيت الإضافات              (extensions-pinned.txt أو extensions-pin-pending.txt)؛              لن يتغيّر التثبيت ولن تُكتب نية حتى يُصلح الملف.</p>",
+        );
+    }
+    // EXTU-05: إعلان صادق بدل حالة مخترعة.
+    if ext_prefs_unreadable(dir) {
+        notice_html.push_str(
+            "<p class=notice role=alert>تعذّرت قراءة Preferences أو Secure Preferences \
+             بشكلها المتوقع؛ لا ترحيل ولا كتابة ولا طابور أفعال حتى تُصلح، \
+             والإدخالات اليدوية محفوظة كما هي.</p>",
+        );
+    }
+    // EXTU-06: «المثبتة» مسجلة أصلية أو يدوية جاهزة
+    // ترحيل فقط؛ محظورة/يتيمة لا تُعدّ مثبتة.
+    let installed_count = unified
+        .iter()
+        .filter(|e| {
+            (e.source == ExtSource::Native && e.registered) || e.migration == MigrationStatus::Ready
+        })
+        .count();
+    let blocked_count = unified.len() - installed_count;
+    let count_label = if blocked_count > 0 {
+        format!("المثبتة: {installed_count} · محظورة/غير مسجلة: {blocked_count}")
+    } else {
+        format!("المثبتة: {installed_count}")
+    };
     let (lang_code, ui_dir) = ui_lang_dir(dir);
+    let store_input = params.get("store").cloned().unwrap_or_default();
+    let store_result = if store_input.trim().is_empty() {
+        String::new()
+    } else if let Some(id) = crate::crx_install::parse_store_id(&store_input) {
+        format!(
+            "<p class=store-result>الإضافة <span dir=ltr>{id}</span>: \
+             <a href=\"{}\" download>تنزيل CRX من Google</a> \
+             ثم ثبّت الملف المنزّل من نموذج «تثبيت من ملف CRX» أسفل.</p>",
+            crate::crx_install::crx_download_url(&id)
+        )
+    } else {
+        "<p class=store-result>رابط أو معرّف غير صالح: الصق رابط إضافة من \
+         Chrome Web Store أو معرّفها (32 حرفًا).</p>"
+            .to_string()
+    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="{lang_code}" dir="{ui_dir}">
@@ -1334,10 +1618,10 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
            padding: 20px clamp(14px, 2.5vw, 36px) 44px; }}
   .notice {{ margin: 0 0 16px; padding: 10px 16px; font-size: 14px; border-radius: 8px;
              background: rgba(46,74,52,.55); border: 1px solid rgba(130,190,140,.45); }}
-  .devbar {{ padding: 14px 18px 12px; margin-bottom: 20px; background: #21222a;
+  .devbar, .storebar {{ padding: 14px 18px 12px; margin-bottom: 20px; background: #21222a;
              border: 1px solid #33343f; border-radius: 12px; }}
-  .devbar .dev-title {{ font-size: 14px; font-weight: 600; }}
-  .devbar .dev-note {{ font-size: 12.5px; color: #a7a8b3; margin-inline-start: 10px; }}
+  .devbar .dev-title, .storebar .dev-title {{ font-size: 14px; font-weight: 600; }}
+  .devbar .dev-note, .storebar .dev-note {{ font-size: 12.5px; color: #a7a8b3; margin-inline-start: 10px; }}
   form.install {{ display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
                   margin-top: 12px; }}
   form.install input[type=text] {{ flex: 1 1 min(300px, 100%); min-width: 0; height: 36px;
@@ -1351,7 +1635,7 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
                   font-weight: 600; color: #8ab4f8; background: transparent;
                   border: 1px solid #4a4b58; border-radius: 18px; cursor: pointer; }}
   form.install button:hover {{ background: rgba(138,180,248,.12); border-color: #8ab4f8; }}
-  .devbar .honest {{ margin: 10px 0 0; font-size: 12.5px; line-height: 1.6; color: #a7a8b3; }}
+  .devbar .honest, .storebar .honest {{ margin: 10px 0 0; font-size: 12.5px; line-height: 1.6; color: #a7a8b3; }}
   .grid {{ display: grid; gap: 16px; justify-content: center;
            grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 400px)); }}
   .card {{ display: flex; flex-direction: column; min-height: 188px;
@@ -1377,6 +1661,15 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
   .card .foot {{ margin-top: auto; padding-top: 14px; display: flex; align-items: center;
                  gap: 12px; border-top: 1px solid #33343f; }}
   .card .remove {{ font-size: 13.5px; font-weight: 600; color: #f28b82; }}
+  .card .update {{ font-size: 13.5px; font-weight: 600; }}
+  .card .pin {{ font-size: 13.5px; font-weight: 600; color: #8ab4f8; white-space: nowrap; }}
+  .store-open {{ display: inline-flex; align-items: center; height: 36px; padding: 0 18px;
+                 font-size: 13.5px; font-weight: 600; color: #1a1b21; background: #8ab4f8;
+                 border-radius: 18px; white-space: nowrap; }}
+  .store-open:hover {{ text-decoration: none; filter: brightness(1.08); }}
+  .store-result {{ margin: 12px 0 0; padding: 10px 14px; font-size: 13.5px; line-height: 1.7;
+                   background: rgba(138,180,248,.1); border: 1px solid rgba(138,180,248,.4);
+                   border-radius: 8px; }}
   .card .spacer {{ flex: 1; }}
   .card .state {{ font-size: 13px; color: #a7a8b3; }}
   .switch {{ position: relative; flex: none; width: 36px; height: 20px;
@@ -1442,13 +1735,50 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
              aria-label="بحث في الإضافات المثبتة">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="m16.5 16.5 4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     </form>
-    <span class="count">المثبتة: {total}</span>
+    <span class="count">{count_label}</span>
   </header>
   <main class="wrap">
     {notice_html}
+    <section class="storebar" aria-label="Chrome Web Store">
+      <span class="dev-title">Chrome Web Store</span>
+      <span class="dev-note">متجر Google الرسمي نفسه كما Brave — لا متجر خاص عندنا</span>
+      <form class="install" action="onyx://extensions" method="get">
+        <a class="store-open" href="{store_url}">فتح Chrome Web Store</a>
+        <input type="text" name="store" dir="ltr"
+               placeholder="رابط إضافة من المتجر أو معرّفها"
+               aria-label="رابط إضافة من Chrome Web Store أو معرّفها" value="{store_input}">
+        <button>جلب من المتجر</button>
+      </form>
+      {store_result}
+      <p class="honest">التثبيت المباشر من المتجر يعمل في المدير الأصلي
+        (مدخله في هذه الصفحة، و«فتح Chrome Web Store» يفتح المتجر هناك):
+        زر التثبيت «Add to ONYX RUST» بهويتنا كما يعيد Brave تسمية زر
+        المتجر لهويته، وإعادة التسمية مربوطة داخل نافذة المدير وفي
+        تبويب المتجر بنصوص لغات المتجر (منها العربية). إضافات المتجر المثبتة هناك
+        تظهر هنا في قائمة هذه الصفحة بحالتها من سجل Chromium نفسه
+        (سجل موحد واحد)، وتعطيلها/إزالتها من هنا يُطبَّق عند إعادة
+        التشغيل والمدير الأصلي يطبّقه فورًا. تثبيت CRX يدوي وunpacked
+        أدناه يُرحَّل إلى سجل Chromium نفسه عند إعادة التشغيل، ويعمل
+        قبلها content scripts فقط. بديل يدوي:
+        الصق رابط الإضافة هنا فيُنزَّل ملف CRX الرسمي من Google، ثم ثبّته
+        من النموذج التالي بعد مراجعة أذوناته.</p>
+    </section>
+    <section class="devbar" aria-label="تثبيت ملف CRX">
+      <span class="dev-title">تثبيت من ملف CRX</span>
+      <span class="dev-note">الملف المنزّل من المتجر</span>
+      <form class="install" action="onyx://extensions" method="get">
+        <input type="hidden" name="action" value="install-crx">
+        <input type="text" name="path" dir="ltr" placeholder="مسار ملف .crx أو .zip"
+               aria-label="مسار ملف CRX">
+        <label><input type="checkbox" name="confirm" value="1">
+          راجعت أذونات manifest وأوافق على التفعيل</label>
+        <button>تثبيت CRX</button>
+      </form>
+      <p class="honest">بدون تعليم الموافقة يعرض التثبيتُ الأذوناتِ للمراجعة أولًا ولا يثبّت.</p>
+    </section>
     <section class="devbar" aria-label="وضع المطور">
       <span class="dev-title">وضع المطور</span>
-      <span class="dev-note">التثبيت المحلي فقط</span>
+      <span class="dev-note">التثبيت المحلي unpacked</span>
       <form class="install" action="onyx://extensions" method="get">
         <input type="hidden" name="action" value="install">
         <input type="text" name="path" dir="ltr" placeholder="مسار مجلد إضافة unpacked"
@@ -1457,10 +1787,6 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
           راجعت أذونات manifest وأوافق على التفعيل</label>
         <button>تحميل إضافة غير مضغوطة</button>
       </form>
-      <p class="honest">لا متجر إضافات مربوط هنا، فلا تثبيت إلا من مجلد محلي.
-        بدون تعليم الموافقة يعرض التثبيتُ الأذوناتِ للمراجعة أولًا ولا يثبّت.
-        تعمل content scripts للإضافات المفعّلة في الصفحات المطابقة؛
-        background والنوافذ المنبثقة غير مدعومة بعد.</p>
     </section>
     {body}
   </main>
@@ -1472,9 +1798,12 @@ fn extensions_page(dir: &Path, params: &HashMap<String, String>) -> String {
         favicon = crate::start_page::FAVICON_PNG_B64,
         puzzle = puzzle,
         q = esc(&q),
-        total = reg.items.len(),
+        count_label = count_label,
         notice_html = notice_html,
         body = body,
+        store_url = crate::crx_install::CHROME_WEB_STORE_URL,
+        store_input = esc(&store_input),
+        store_result = store_result,
     )
 }
 
@@ -1864,7 +2193,7 @@ fn handle_action_channel(
             | ("history", "delete" | "delete-range")
             | ("passwords", "remove")
             | ("clear-data", "clear")
-            | ("extensions", "remove")
+            | ("extensions", "remove" | "native-remove")
     );
     if destructive && params.get("confirm").map(|v| v != "1").unwrap_or(true) {
         set_notice(profile_dir, "رفض: فعل مدمر بلا تأكيد صريح.");
@@ -2233,7 +2562,7 @@ fn handle_action_channel(
                 .map_err(|e| e.to_string())
                 .and_then(|t| parse_manifest(&t, &path).map_err(|e| format!("{e:?}")))
             {
-                Ok(ext) => {
+                Ok(mut ext) => {
                     if get("confirm") != "1" {
                         let sensitive = sensitive_permissions(&ext);
                         set_notice(profile_dir, format!(
@@ -2244,13 +2573,77 @@ fn handle_action_channel(
                         ));
                         return "EXTENSION_NEEDS_CONSENT".into();
                     }
+                    // EXTUR-02: أثناء prefs-unreadable
+                    // الإقلاع لن يرحّل؛ تثبيت بوعد ترحيل
+                    // كاذب ممنوع: رفض معلن بلا كتابة.
+                    if ext_prefs_unreadable(profile_dir) {
+                        set_notice(
+                            profile_dir,
+                            "رفض: Preferences أو Secure Preferences بشكل غير متوقع؛ أصلحها أولًا. لم يُكتب شيء ولا وعد ترحيل.",
+                        );
+                        return "EXTENSION_PREFS_UNREADABLE".into();
+                    }
+                    if manual_effective_id(&path).is_none() {
+                        set_notice(
+                            profile_dir,
+                            "رفض: مفتاح manifest غير صالح؛ لا تثبيت يدوي بمعرّف غير مؤكد.",
+                        );
+                        return "EXTENSION_INSTALL_FAILED".into();
+                    }
+                    // EXTUR-04: معرّف التخطيط CRX بلا
+                    // مفتاح هو الفعّال كما المعاينة
+                    // والتحميل، لا بصمة المسار.
+                    if let Some(effective) = manual_effective_id(&path) {
+                        ext.id = effective;
+                    }
+                    // مكرر يدوي قائم أولًا: يتيم يملكه سطر
+                    // RegisterDisk قائم بمعرّف وجهته رفضه
+                    // DUPLICATE_MANUAL كما EXTURR-02، لا
+                    // ALREADY_NATIVE بحجز اليتيم الجديد
+                    // (EXTURRR-01)؛ وبلا سطر يدوي آخر يحجز
+                    // اليتيم/الأصلية تثبيته ALREADY_NATIVE.
+                    if manual_id_taken_by_other_path(profile_dir, &ext.id, &ext.path) {
+                        set_notice(
+                            profile_dir,
+                            "رفض: إدخال يدوي آخر بمعرّف المفتاح نفسه ومسار مختلف؛ أزله أولًا.",
+                        );
+                        return "EXTENSION_DUPLICATE_MANUAL".into();
+                    }
+                    if manual_is_native_duplicate(
+                        profile_dir,
+                        &ext.id,
+                        &path,
+                        &native_extensions(profile_dir),
+                    ) {
+                        set_notice(
+                            profile_dir,
+                            "هذه الإضافة مثبتة أصلًا في سجل Chromium؛ لا نسخة يدوية مكررة.",
+                        );
+                        return "EXTENSION_ALREADY_NATIVE".into();
+                    }
+                    // EXTURRRRR-01: مجلد تخطيط CRX داخل
+                    // البروفايل InternalCopy يحتاج جذر
+                    // Extensions؛ عند جذر محظور رفضه
+                    // كCRX نفسه لا التفاف بمسار install.
+                    // unpacked الخارجي يبقى مفتوحًا.
+                    if extensions_root_blocked(profile_dir)
+                        && manual_is_internal_copy(profile_dir, &path)
+                    {
+                        set_notice(
+                            profile_dir,
+                            "رفض: Default/Extensions ليس مجلدًا صالحًا (ملف أو رابط لملف)؛ أصلحه أولًا. لم يُكتب شيء ولا وعد ترحيل.",
+                        );
+                        return "EXTENSION_EXTENSIONS_ROOT_INVALID".into();
+                    }
                     let mut reg = load_extensions(profile_dir);
+                    let (ext_path, ext_hash) = (ext.path.clone(), ext.manifest_hash.clone());
                     // رفض مكوّن مدمج يُعلن رفضًا صريحًا
                     // (LINK-07): لا كتابة ملف ولا «ثُبّتت».
                     match install_extension(&mut reg, ext) {
                         Ok(name) => {
-                            if write_file(profile_dir, "extensions.txt", &reg.serialize()) {
-                                set_notice(profile_dir, format!("ثُبّتت الإضافة unpacked: {name}"));
+                            // EXTU-04: حفظ حرفي لغير المستهدف.
+                            if manual_upsert_entry(profile_dir, &ext_path, true, &ext_hash) {
+                                set_notice(profile_dir, format!("ثُبّتت الإضافة unpacked: {name}؛ ستُرحَّل إلى سجل Chromium عند إعادة التشغيل."));
                                 "EXTENSION_INSTALLED".into()
                             } else {
                                 set_notice(profile_dir, "تعذرت كتابة سجل الإضافات.");
@@ -2276,22 +2669,319 @@ fn handle_action_channel(
                 }
             }
         }
-        ("extensions", a @ ("enable" | "disable" | "remove")) => {
-            let mut reg = load_extensions(profile_dir);
-            let id = get("id");
-            match a {
-                "enable" => {
-                    reg.set_enabled(&id, true);
-                }
-                "disable" => {
-                    reg.set_enabled(&id, false);
-                }
+        ("extensions", "install-crx") => {
+            // تثبيت حزمة CRX3/ZIP من متجر Google: معاينة
+            // أذونات قبل الموافقة، ثم فك إلى
+            // profile/extensions/<id>/<version> وتسجيل.
+            // إعادة التثبيت بإصدار أحدث = التحديث.
+            let path = get("path");
+            let bytes = match std::fs::read(&path) {
+                Ok(b) if !b.is_empty() => b,
                 _ => {
-                    reg.remove(&id);
+                    set_notice(profile_dir, "تعذر قراءة ملف CRX: تحقق من المسار.");
+                    return "EXTENSION_INSTALL_FAILED".into();
+                }
+            };
+            let pkg = match crate::crx_install::parse_crx(&bytes) {
+                Ok(pkg) => pkg,
+                Err(e) => {
+                    set_notice(profile_dir, format!("تعذر التثبيت: {e}"));
+                    return "EXTENSION_INSTALL_FAILED".into();
+                }
+            };
+            let zip = &bytes[pkg.zip_offset..];
+            let entries = match crate::crx_install::zip_entries(zip) {
+                Ok(e) => e,
+                Err(e) => {
+                    set_notice(profile_dir, format!("تعذر التثبيت: {e}"));
+                    return "EXTENSION_INSTALL_FAILED".into();
+                }
+            };
+            let Some(manifest_entry) = entries.iter().find(|e| e.name == "manifest.json") else {
+                set_notice(profile_dir, "تعذر التثبيت: الحزمة بلا manifest.json.");
+                return "EXTENSION_INSTALL_FAILED".into();
+            };
+            let manifest_text = match crate::crx_install::zip_read(zip, manifest_entry)
+                .and_then(|b| String::from_utf8(b).map_err(|_| "manifest ليس UTF-8".to_string()))
+            {
+                Ok(t) => t,
+                Err(e) => {
+                    set_notice(profile_dir, format!("تعذر التثبيت: {e}"));
+                    return "EXTENSION_INSTALL_FAILED".into();
+                }
+            };
+            // مجلد مؤقت للتحقق من manifest قبل أي كتابة دائمة.
+            let probe = match parse_manifest(&manifest_text, &path) {
+                Ok(ext) => ext,
+                Err(e) => {
+                    set_notice(
+                        profile_dir,
+                        format!("تعذر التثبيت: manifest غير صالح {e:?}"),
+                    );
+                    return "EXTENSION_INSTALL_FAILED".into();
+                }
+            };
+            let id = pkg.signed_id.clone().unwrap_or_else(|| probe.id.clone());
+            // EXTURR-03: معاينة ما بعد الفك تحكم
+            // بمعرّف مفتاح manifest، فتثبيت CRX موقّع A
+            // بمفتاح B كان يتجاوز حجز أصلية بمفتاح B
+            // ومكرر يدوي B ويُعلن نجاحًا بمعاينة
+            // محظورة. الحكم بالمفتاح أيضًا، ومفتاح غير
+            // صالح رفض معلن كما المعاينة.
+            let manifest_key = serde_json::from_str::<serde_json::Value>(&manifest_text)
+                .ok()
+                .and_then(|v| v.get("key").cloned());
+            let manifest_key_id = manifest_key
+                .as_ref()
+                .and_then(|key| key.as_str())
+                .and_then(key_extension_id);
+            let manifest_key_invalid = manifest_key.is_some() && manifest_key_id.is_none();
+            if get("confirm") != "1" {
+                let sensitive = sensitive_permissions(&probe);
+                set_notice(profile_dir, format!(
+                    "لم تُثبّت {} {} بعد. أذوناتها: {} — حساسة: {}. علّم مربع الموافقة بعد المراجعة ثم ثبّت.",
+                    probe.name,
+                    probe.version,
+                    probe.permissions.join(", "),
+                    sensitive.join(", ")
+                ));
+                return "EXTENSION_NEEDS_CONSENT".into();
+            }
+            // EXTUR-02: كما unpacked — رفض معلن بلا
+            // فك ولا كتابة أثناء prefs-unreadable.
+            if ext_prefs_unreadable(profile_dir) {
+                set_notice(
+                    profile_dir,
+                    "رفض: Preferences أو Secure Preferences بشكل غير متوقع؛ أصلحها أولًا. لم يُفكّ شيء ولا وعد ترحيل.",
+                );
+                return "EXTENSION_PREFS_UNREADABLE".into();
+            }
+            if manifest_key_invalid {
+                set_notice(
+                    profile_dir,
+                    "رفض: مفتاح manifest في الحزمة غير صالح؛ لا تثبيت بمعرّف غير مؤكد.",
+                );
+                return "EXTENSION_INSTALL_FAILED".into();
+            }
+            // يدوي آخر بنفس المعرّف خارج تخطيط متجر
+            // البروفايل نفسه (unpacked بمفتاح أو تخطيط
+            // CRX بمسار آخر، EXTUR-04) لا يُستبدل
+            // صامتًا ولا تُحذف ملفاته؛ تحديث المتجر
+            // وحده داخل profile/extensions/<id>.
+            // يُفحص قبل حجز الأصلية/اليتيم حتى يبقى
+            // رفض يتيم يملكه سطر RegisterDisk قائم
+            // DUPLICATE_MANUAL لا ALREADY_NATIVE
+            // (EXTURR-02/EXTURRR-01).
+            let store_root = profile_dir.join("extensions").join(&id);
+            if unified_extensions(profile_dir).iter().any(|e| {
+                e.source == ExtSource::ManualLegacy
+                    && (e.id == id || manifest_key_id.as_deref() == Some(e.id.as_str()))
+                    && !Path::new(&e.path).starts_with(&store_root)
+            }) {
+                set_notice(
+                    profile_dir,
+                    "رفض: إدخال يدوي آخر بمعرّف نفسه ومسار مختلف؛ أزله أولًا.",
+                );
+                return "EXTENSION_DUPLICATE_MANUAL".into();
+            }
+            if native_id_reserved(profile_dir, &id)
+                || manifest_key_id
+                    .as_deref()
+                    .map(|kid| kid != id && native_id_reserved(profile_dir, kid))
+                    .unwrap_or(false)
+            {
+                set_notice(
+                    profile_dir,
+                    "هذه الإضافة مثبتة أصلًا في سجل Chromium؛ حدّثها من المدير الأصلي/المتجر.",
+                );
+                return "EXTENSION_ALREADY_NATIVE".into();
+            }
+            // EXTURRRRR-01: Default/Extensions نفسه
+            // ملف/رابط لملف: ترحيل CRX الداخلي مستحيل
+            // أبدًا، فرفض معلن قبل أي فك أو كتابة بدل
+            // نجاح بمعاينة Ready وحقن ووعد محظور.
+            // unpacked لا ينسخ إلى الجذر فيبقى مساره
+            // مفتوحًا ويُرحَّل location=4 فعلًا.
+            if extensions_root_blocked(profile_dir) {
+                set_notice(
+                    profile_dir,
+                    "رفض: Default/Extensions ليس مجلدًا صالحًا (ملف أو رابط لملف)؛ أصلحه أولًا. لم يُفكّ شيء ولا وعد ترحيل.",
+                );
+                return "EXTENSION_EXTENSIONS_ROOT_INVALID".into();
+            }
+            let version_dir = profile_dir
+                .join("extensions")
+                .join(&id)
+                .join(&probe.version);
+            // تحديث/إعادة تثبيت: امسح نفس الإصدار أولًا.
+            let _ = std::fs::remove_dir_all(&version_dir);
+            if let Some(parent) = version_dir.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = crate::crx_install::extract_zip(zip, &entries, &version_dir) {
+                set_notice(profile_dir, format!("تعذر فك الحزمة: {e}"));
+                return "EXTENSION_INSTALL_FAILED".into();
+            }
+            let dest = version_dir.to_string_lossy().into_owned();
+            let mut ext = match parse_manifest(&manifest_text, &dest) {
+                Ok(ext) => ext,
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&version_dir);
+                    set_notice(profile_dir, format!("تعذر التثبيت: {e:?}"));
+                    return "EXTENSION_INSTALL_FAILED".into();
+                }
+            };
+            ext.id = id.clone();
+            let mut reg = load_extensions(profile_dir);
+            // إصدارات أقدم من نفس الإضافة تخرج من السجل
+            // وتُحذف ملفاتها (تحديث نظيف كما المتجر)؛
+            // بمعرّفها الموقّع أو معرّف مفتاح manifest
+            // إن اختلفا (EXTURR-03).
+            let old_paths: Vec<String> = reg
+                .items
+                .iter()
+                .filter(|e| {
+                    (e.id == id || manifest_key_id.as_deref() == Some(e.id.as_str()))
+                        && e.path != dest
+                })
+                .map(|e| e.path.clone())
+                .collect();
+            let ext_hash = ext.manifest_hash.clone();
+            match install_extension(&mut reg, ext) {
+                Ok(name) => {
+                    // EXTU-04: إزالة أسطر الإصدارات القديمة
+                    // وحدها + upsert الجديد، وبقية الأسطر
+                    // (محظورة/مشوّهة) حرفيًا.
+                    if !old_paths.is_empty() {
+                        manual_line_action(
+                            profile_dir,
+                            "remove",
+                            manifest_key_id.as_deref().unwrap_or(&id),
+                            None,
+                        );
+                    }
+                    if manual_upsert_entry(profile_dir, &dest, true, &ext_hash) {
+                        for old in old_paths {
+                            let _ = std::fs::remove_dir_all(old);
+                        }
+                        set_notice(
+                            profile_dir,
+                            format!("ثُبّتت من Chrome Web Store: {name} {}؛ ستُرحَّل إلى سجل Chromium عند إعادة التشغيل.", probe.version),
+                        );
+                        "EXTENSION_INSTALLED".into()
+                    } else {
+                        set_notice(profile_dir, "تعذرت كتابة سجل الإضافات.");
+                        "EXTENSION_INSTALL_FAILED".into()
+                    }
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&version_dir);
+                    set_notice(profile_dir, format!("تعذر التثبيت: {e:?}"));
+                    "EXTENSION_INSTALL_FAILED".into()
                 }
             }
-            write_file(profile_dir, "extensions.txt", &reg.serialize());
-            set_notice(profile_dir, "حُدّثت الإضافة.");
+        }
+        ("extensions", "native-pin") => {
+            // CORE-EXT-PIN-POPUP: نية pin مطابَقة يطبّقها
+            // المضيف فورًا في تفضيل Chromium الحي
+            // (SetPreference) أو الإقلاع قبل CEF؛ الخاصة
+            // مرفوضة أصلًا أعلى.
+            let id = get("id");
+            match queue_pin_toggle(profile_dir, &id) {
+                Ok(pinned) => {
+                    set_notice(
+                        profile_dir,
+                        if pinned {
+                            "ثُبّتت في شريط الأدوات؛ الحالة في سجل Chromium."
+                        } else {
+                            "أُلغي تثبيتها من شريط الأدوات؛ الحالة في سجل Chromium."
+                        },
+                    );
+                    format!(
+                        "EXTENSION_NATIVE_PIN_QUEUED id={id} pinned={}",
+                        pinned as u8
+                    )
+                }
+                Err(reason) => {
+                    // PINPRRRR-03: الإشعار المرئي يطابق
+                    // النتيجة الفعلية؛ رفض عند الكتابة
+                    // معلن للمستخدم لا «ثُبّتت» ثم إسقاط
+                    // في السجل وحده.
+                    set_notice(
+                        profile_dir,
+                        match reason {
+                            "pin-ineligible" => "لن تُثبّت في شريط الأدوات: تسجيلها غير مؤهل للتثبيت؛ لم تُكتب نية ولن تظهر أيقونتها.".to_string(),
+                            "native-extension-not-registered" => "لن تُثبّت في شريط الأدوات: الإضافة غير مسجلة في Chromium؛ لم تُكتب نية.".to_string(),
+                            "prefs-unreadable" => "لن يتغيّر تثبيتها: تعذّرت قراءة سجل الإضافات؛ لم تُكتب نية.".to_string(),
+                            "pin-files-unreadable" => "لن يتغيّر تثبيتها: تعذّرت قراءة ملف تثبيت الإضافات؛ لم تُكتب نية.".to_string(),
+                            _ => format!("رفض تثبيت الإضافة: {reason}؛ لم تُكتب نية."),
+                        },
+                    );
+                    format!("EXTENSION_NATIVE_PIN_REJECTED reason={reason}")
+                }
+            }
+        }
+        ("extensions", a @ ("native-enable" | "native-disable" | "native-remove")) => {
+            // CORE-EXT-IMMEDIATE-ACTIONS: فعل أصلي من
+            // التبويب يُتحقق منه هنا وينفذه المضيف
+            // فورًا بخدمة Chromium؛ لا طابور يُكتب.
+            // الإزالة تأكيدها حوار Chromium الأصلي
+            // (confirm=1 في الرابط بوابة مدمرة كما
+            // كانت، لا بديل عن حوار المستخدم).
+            // الخاصة مرفوضة أصلًا أعلى (PRIVATE_ACTION_REJECTED).
+            let id = get("id");
+            let action = a.strip_prefix("native-").unwrap_or_default();
+            match validate_native_action(profile_dir, action, &id) {
+                Ok(_) => {
+                    set_notice(
+                        profile_dir,
+                        if action == "remove" {
+                            "أكّد الإزالة في حوار Chromium…"
+                        } else {
+                            "جارٍ تطبيق الفعل فورًا…"
+                        },
+                    );
+                    format!(
+                        "EXTENSION_NATIVE_{}_REQUESTED id={id}",
+                        action.to_uppercase()
+                    )
+                }
+                Err(reason) => {
+                    set_notice(profile_dir, format!("رفض فعل الإضافة الأصلية: {reason}."));
+                    "EXTENSION_NATIVE_ACTION_REJECTED".into()
+                }
+            }
+        }
+        ("extensions", a @ ("enable" | "disable" | "remove")) => {
+            // EXTU-04: فعل على سطر مستهدف وحده (line إن
+            // حضر لتصادم/تكرار) وحفظ حرفي لبقية الأسطر
+            // المحظورة/المشوّهة، لا serialize للسجل كله.
+            let id = get("id");
+            let line = get("line").parse::<usize>().ok();
+            let paths = manual_line_action(profile_dir, a, &id, line);
+            if a == "remove" {
+                // إزالة مثبتة المتجر تحذف ملفاتها المفكوكة
+                // داخل profile/extensions/<id> فقط، وإن
+                // لم يبقَ إدخال يدوي آخر بنفس المعرّف.
+                let store_root = profile_dir.join("extensions").join(&id);
+                let still_manual = unified_extensions(profile_dir)
+                    .iter()
+                    .any(|e| e.source == ExtSource::ManualLegacy && e.id == id);
+                if !still_manual
+                    && crate::crx_install::is_extension_id(&id)
+                    && paths.iter().any(|p| Path::new(p).starts_with(&store_root))
+                {
+                    let _ = std::fs::remove_dir_all(&store_root);
+                }
+            }
+            set_notice(
+                profile_dir,
+                if paths.is_empty() {
+                    "لم يُعثر على إدخال يدوي مطابق؛ لم يتغير شيء."
+                } else {
+                    "حُدّثت الإضافة."
+                },
+            );
             format!("EXTENSION_{}", a.to_uppercase())
         }
         ("wallet", "create") if profile_dir.join("wallet.vault").exists() => {
@@ -2484,6 +3174,10 @@ pub fn extension_scripts_js(profile_dir: &Path, url: &str) -> String {
 pub fn extension_scripts_js_frame(profile_dir: &Path, url: &str, is_main_frame: bool) -> String {
     let reg = load_extensions(profile_dir);
     let mut out = String::new();
+    // ملف المحتوى نفسه من إدخالين يدويين يُحقن مرة
+    // واحدة؛ والأصلية مستبعدة أصلًا في load_extensions.
+    let mut seen_files: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
     for (ext_path, js_file, run_at) in reg.scripts_for_frame(url, is_main_frame) {
         // حدود مجلد صارمة: نسبي فقط، وبعد canonicalize
         // داخل مجلد الإضافة فعليًا (روابط رمزية كذلك).
@@ -2501,7 +3195,7 @@ pub fn extension_scripts_js_frame(profile_dir: &Path, url: &str, is_main_frame: 
         let Ok(path) = std::fs::canonicalize(base.join(rel)) else {
             continue;
         };
-        if !path.starts_with(&base) {
+        if !path.starts_with(&base) || !seen_files.insert(path.clone()) {
             continue;
         }
         if let Ok(code) = std::fs::read_to_string(&path) {
@@ -2820,8 +3514,8 @@ mod tests {
     #[test]
     fn extensions_page_brave_proportions_honest_actions() {
         let dir = temp_dir("ext-page");
-        // فارغة: حالة فارغة صريحة وشريط مطور بالتثبيت
-        // المحلي وحده، بلا متجر/حزم/تحديث وهمي.
+        // فارغة: حالة فارغة صريحة ومتجر Google الرسمي
+        // مربوطًا (فتح + جلب CRX) وشريط مطور unpacked.
         let html = render_page("extensions", &dir, "");
         for needle in [
             "class=\"toolbar\"",
@@ -2830,7 +3524,10 @@ mod tests {
             "وضع المطور",
             "تحميل إضافة غير مضغوطة",
             "لا إضافات مثبتة",
-            "لا متجر إضافات مربوط هنا",
+            "Chrome Web Store",
+            "فتح Chrome Web Store",
+            "https://chromewebstore.google.com/",
+            "تثبيت من ملف CRX",
             "minmax(min(340px, 100%), 400px)",
             "max-width: 1720px",
             "@media (max-width: 480px)",
@@ -2839,15 +3536,29 @@ mod tests {
         ] {
             assert!(html.contains(needle), "missing {needle}");
         }
-        for fake in [
-            "Chrome",
-            "Brave",
-            "حزم الإضافة",
-            "تحديث الإضافات",
-            "متجر الويب",
-        ] {
+        for fake in ["حزم الإضافة", "متجر ONYX"] {
             assert!(!html.contains(fake), "fake surface {fake}");
         }
+        // نص Add to Chrome بعد EXT-002 وWSRR-05:
+        // التثبيت المباشر في المدير الأصلي، والزر
+        // بهويتنا «Add to ONYX RUST» كما يعيد Brave
+        // تسميته لهويته، وإعادة التسمية مربوطة داخل
+        // نافذة المدير وتبويب المتجر (لا نص قديم يقول
+        // إنها لم تُربط بعد)، وأن هذه الصفحة تعرض سجل
+        // Chromium الموحد نفسه (UNIFY) لا سجلًا منفصلًا.
+        // النص القديم «لا يثبّت مباشرة» مات.
+        for needle in [
+            "Add to ONYX RUST",
+            "التثبيت المباشر من المتجر يعمل في المدير الأصلي",
+            "سجل موحد واحد",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        assert!(!html.contains("لا يثبّت مباشرة في ONYX بعد"));
+        assert!(!html.contains("سجلًا منفصلًا"));
+        assert!(!html.contains("حتى تُربط إعادة التسمية فيها"));
+        assert!(html.contains("إعادة التسمية مربوطة داخل نافذة المدير"));
+        assert!(!html.contains("Add to Brave"));
         // مثبتة حقيقية: بطاقة ببيانات manifest ومفتاح
         // تعطيل وإزالة بنفس أفعال السجل القائمة.
         let ext_dir = temp_dir("ext-page-src");
@@ -2899,6 +3610,1043 @@ mod tests {
         let html = render_page("extensions", &dir, "");
         assert!(html.contains("card off") && html.contains("معطّلة"));
         assert!(html.contains("aria-checked=false") && html.contains("action=enable"));
+    }
+
+    #[test]
+    fn extensions_unified_native_card_queue_no_double_injection_private() {
+        let dir = temp_dir("ext-unify-profile");
+        let ext_dir = temp_dir("ext-unify-src");
+        let manifest = r#"{"manifest_version":3,"name":"Native MV3","version":"1.0",
+            "description":"native","background":{"service_worker":"bg.js"},
+            "content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(ext_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(ext_dir.join("c.js"), "window.__native_mv3=1;").unwrap();
+        // تثبيت يدوي أولًا ثم ترحيل إقلاع: تصير أصلية.
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&ext_dir.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_INSTALLED"
+        );
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("يدوية قديمة") && html.contains("ستُرحَّل"));
+        let report = crate::extensions_stage5::apply_startup(&dir);
+        assert_eq!(report.migrated.len(), 1, "{report:?}");
+        // صفحة التبويب تعكس سجل Chromium بحالته وأفعاله.
+        let html = render_page("extensions", &dir, "");
+        for needle in [
+            "Native MV3",
+            "أصلية · unpacked",
+            "المثبتة: 1",
+            "action=native-disable",
+            "action=native-remove",
+            "مفعّلة",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        assert!(!html.contains("يدوية قديمة"));
+        // CORE-EXT-PIN-POPUP: زر pin على البطاقة الأصلية،
+        // وتبديله من الصفحة يقلب الحالة الفعالة فورًا
+        // (نية مطابَقة يطبّقها المضيف في تفضيل Chromium).
+        assert!(html.contains("action=native-pin") && html.contains("تثبيت في الشريط"));
+        let pin_id = native_extensions(&dir)[0].id.clone();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!("action=native-pin&id={pin_id}")
+            ),
+            format!("EXTENSION_NATIVE_PIN_QUEUED id={pin_id} pinned=1")
+        );
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("إلغاء التثبيت في الشريط") && html.contains("aria-pressed=true"));
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!("action=native-pin&id={pin_id}")
+            ),
+            format!("EXTENSION_NATIVE_PIN_QUEUED id={pin_id} pinned=0")
+        );
+        // لا حقن يدوي فوق حقن Chromium الأصلي.
+        assert!(load_extensions(&dir).items.is_empty());
+        assert!(extension_scripts_js(&dir, "https://www.example.com/").is_empty());
+        // إدخال يدوي مكرر مزروع بعد الترحيل لا يُحقن ولا
+        // يظهر بطاقة ثانية.
+        let hash = crate::extensions_stage5::parse_manifest(manifest, &ext_dir.to_string_lossy())
+            .unwrap()
+            .manifest_hash;
+        std::fs::write(
+            dir.join("extensions.txt"),
+            format!("{}\t1\t{hash}\n", ext_dir.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(extension_scripts_js(&dir, "https://www.example.com/").is_empty());
+        let html = render_page("extensions", &dir, "");
+        assert_eq!(
+            html.matches("Native MV3").count(),
+            3,
+            "one card: title+name+aria"
+        );
+        assert!(html.contains("المثبتة: 1"));
+        // تعطيل أصلي من التبويب طلب فوري بلا طابور،
+        // وبلا تأكيد إزالة أصلية تُرفض مدمرة.
+        let id = native_extensions(&dir)[0].id.clone();
+        assert_eq!(
+            handle_action("extensions", &dir, &format!("action=native-remove&id={id}")),
+            "DESTRUCTIVE_REJECTED_NO_CONFIRM"
+        );
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!("action=native-disable&id={id}")
+            ),
+            format!("EXTENSION_NATIVE_DISABLE_REQUESTED id={id}")
+        );
+        assert!(!dir.join("extensions-pending.txt").exists());
+        // نتيجة المضيف الفورية: بطاقة معطلة وإشعار
+        // صادق، ولا وعد إعادة تشغيل.
+        ext_immediate_notice(&dir, "disable", &id, true, "DISABLED");
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("عُطّلت") && html.contains("فورًا"));
+        // IMMR-04: إعلان صادق أن كود صفحة مفتوحة قد
+        // يستمر حتى إعادة تحميل/تنقل، لا توقف ثوانٍ.
+        assert!(html.contains("صفحة مفتوحة قد يستمر حتى إعادة تحميلها"));
+        assert!(!html.contains("سيُطبَّق التعطيل عند إعادة التشغيل"));
+        // خاصة: لا اسم أصلية ولا فعل.
+        let priv_html = render_page("extensions", &dir, "private=1");
+        assert!(!priv_html.contains("Native MV3"));
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!("action=native-enable&id={id}&private=1")
+            ),
+            "PRIVATE_ACTION_REJECTED"
+        );
+        // إقلاع تالٍ: لا طابور فوري يُطبَّق، ومكرر
+        // يدوي محذوف؛ طبقة الجلسة تبقيها معطلة هنا.
+        let report = crate::extensions_stage5::apply_startup(&dir);
+        assert_eq!(report.pending_applied.len(), 0, "{report:?}");
+        assert_eq!(report.deduped, 1, "{report:?}");
+        assert!(!native_extensions(&dir)[0].enabled);
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("معطّلة") && html.contains("action=native-enable"));
+    }
+
+    #[test]
+    fn extu_key_collision_no_manual_injection_blocked_card_preserve() {
+        // كل أكواد الحظر لها نص عربي، prefs-write-failed
+        // السادس عشر ضمنًا.
+        for code in [
+            "path-missing",
+            "manifest-invalid",
+            "unsupported-manifest-version",
+            "manifest-key-invalid",
+            "manifest-key-missing",
+            "manifest-key-id-mismatch",
+            "builtin-component",
+            "manifest-changed-since-consent",
+            "secure-preferences-owns-entry",
+            "id-collision-native",
+            "destination-exists-different",
+            "disk-orphan-not-registered",
+            "disk-orphan-prefs-unreadable",
+            "duplicate-manual-entry",
+            "copy-failed",
+            "invalid-version",
+            "prefs-write-failed",
+            "component-entry-exists",
+            "prefs-unreadable",
+            "manual-line-invalid",
+        ] {
+            assert_ne!(migration_reason_ar(code), "سبب ترحيل غير معروف", "{code}");
+        }
+        let dir = temp_dir("extu-profile");
+        let key_id = crate::extensions_stage5::key_extension_id("AQIDBA==").unwrap();
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default/Preferences"),
+            format!(
+                r#"{{"extensions":{{"settings":{{"{key_id}":{{"location":1,"path":"{key_id}/1.0_0","manifest":{{"manifest_version":3,"name":"Native Key","version":"1.0","key":"AQIDBA=="}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let manual_dir = temp_dir("extu-manual-copy");
+        let manifest = r#"{"manifest_version":3,"name":"Manual Copy","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(manual_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(manual_dir.join("c.js"), "window.__manual_copy=1;").unwrap();
+        let hash = parse_manifest(manifest, &manual_dir.to_string_lossy())
+            .unwrap()
+            .manifest_hash;
+        std::fs::write(
+            dir.join("extensions.txt"),
+            format!(
+                "malformed-line\n{}\t1\t{hash}\n",
+                manual_dir.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        // لا حقن يدوي فوق الأصلية بمعرّف المفتاح.
+        assert!(load_extensions(&dir).items.is_empty());
+        assert!(extension_scripts_js(&dir, "https://www.example.com/").is_empty());
+        // بطاقة محظورة ظاهرة وعدّ مثبتة صادق.
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("Manual Copy"), "blocked card");
+        assert!(html.contains("يصطدم بإضافة أصلية"), "arabic reason");
+        assert!(html.contains("المثبتة: 1 · محظورة/غير مسجلة: 2"), "count");
+        // تثبيت نسخة المفتاح نفسها يُرفض أصلية.
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&manual_dir.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_ALREADY_NATIVE"
+        );
+        // تعطيل السطر المحظور بسطره يحفظ المشوّه حرفيًا.
+        handle_action(
+            "extensions",
+            &dir,
+            &format!("action=disable&id={key_id}&line=1"),
+        );
+        let kept = std::fs::read_to_string(dir.join("extensions.txt")).unwrap();
+        assert!(kept.starts_with("malformed-line\n"), "{kept}");
+        assert!(kept.contains("\t0\t"), "{kept}");
+    }
+
+    #[test]
+    fn extur02_install_rejected_prefs_unreadable_no_write() {
+        // شكل Preferences مشوّه: تثبيت unpacked وCRX
+        // يُرفض معلنًا بلا كتابة ولا فك ولا وعد ترحيل.
+        let dir = temp_dir("extur02-profile");
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default/Preferences"),
+            r#"{"extensions":{"settings":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":"junk"}}}"#,
+        )
+        .unwrap();
+        let src = temp_dir("extur02-src");
+        let manifest = r#"{"manifest_version":3,"name":"Shape Install","version":"1.0","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(src.join("manifest.json"), manifest).unwrap();
+        std::fs::write(src.join("c.js"), "void 0;").unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&src.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_PREFS_UNREADABLE"
+        );
+        assert!(!dir.join("extensions.txt").exists());
+        // CRX: لا فك ولا مجلد extensions أصلًا.
+        let zip = crate::crx_install::tests::make_zip(&[
+            ("manifest.json", manifest.as_bytes()),
+            ("c.js", b"void 0;"),
+        ]);
+        let crx_path = src.join("ext.crx");
+        std::fs::write(&crx_path, &zip).unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install-crx&confirm=1&path={}",
+                    url_encode(&crx_path.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_PREFS_UNREADABLE"
+        );
+        assert!(!dir.join("extensions").exists());
+        assert!(!dir.join("extensions.txt").exists());
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("لا ترحيل ولا كتابة"), "honest banner");
+    }
+
+    #[test]
+    fn extur04_layout_duplicate_install_rejected_like_preview() {
+        // يدوي قائم تخطيط CRX بلا مفتاح، وتثبيت
+        // unpacked لتخطيط آخر بنفس المعرّف: رفض
+        // مكرر معلن كما معاينته المحظورة، بلا سطر ثانٍ.
+        let dir = temp_dir("extur04-profile");
+        let layout_id = "cccccccccccccccccccccccccccccccc";
+        let first = dir.join("extensions").join(layout_id).join("1.0");
+        std::fs::create_dir_all(&first).unwrap();
+        let manifest = r#"{"manifest_version":3,"name":"Layout First","version":"1.0","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(first.join("manifest.json"), manifest).unwrap();
+        std::fs::write(first.join("c.js"), "void 0;").unwrap();
+        let hash = parse_manifest(manifest, &first.to_string_lossy())
+            .unwrap()
+            .manifest_hash;
+        std::fs::write(
+            dir.join("extensions.txt"),
+            format!("{}\t1\t{hash}\n", first.to_string_lossy()),
+        )
+        .unwrap();
+        let elsewhere = temp_dir("extur04-elsewhere")
+            .join("extensions")
+            .join(layout_id)
+            .join("2.0");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let manifest2 = r#"{"manifest_version":3,"name":"Layout Second","version":"2.0","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(elsewhere.join("manifest.json"), manifest2).unwrap();
+        std::fs::write(elsewhere.join("c.js"), "void 0;").unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&elsewhere.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_DUPLICATE_MANUAL"
+        );
+        let kept = std::fs::read_to_string(dir.join("extensions.txt")).unwrap();
+        assert_eq!(kept.lines().count(), 1, "{kept}");
+        assert!(kept.contains("1.0") && !kept.contains("2.0"));
+        // إعادة تثبيت نفس المسار مع مكرر مزروع تنطوي
+        // لسطر واحد بنجاح معلن صادق.
+        std::fs::write(
+            dir.join("extensions.txt"),
+            format!(
+                "{}\t1\t{hash}\n{}\t0\t{hash}\n",
+                first.to_string_lossy(),
+                first.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&first.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_INSTALLED"
+        );
+        let kept = std::fs::read_to_string(dir.join("extensions.txt")).unwrap();
+        assert_eq!(kept.lines().count(), 1, "{kept}");
+    }
+
+    #[test]
+    fn extur03_install_over_native_manifest_key_rejected() {
+        // أصلية مسجلة A بمفتاح manifest معرّفه B:
+        // تثبيت يدوي بمفتاح B يُرفض أصلية، ولا يُحمَّل.
+        let dir = temp_dir("extur03-profile");
+        let reg_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let key_id = crate::extensions_stage5::key_extension_id("AQIDBA==").unwrap();
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default/Preferences"),
+            format!(
+                r#"{{"extensions":{{"settings":{{"{reg_id}":{{"location":1,"path":"{reg_id}/1.0_0","manifest":{{"manifest_version":3,"name":"Native Mismatch","version":"1.0","key":"AQIDBA=="}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let manual_dir = temp_dir("extur03-manual");
+        let manifest = r#"{"manifest_version":3,"name":"Manual Key B","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(manual_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(manual_dir.join("c.js"), "window.__key_b=1;").unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&manual_dir.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_ALREADY_NATIVE"
+        );
+        assert!(!dir.join("extensions.txt").exists());
+        // ولو زُرع سطره يدويًا لا يُحقن وبطاقته محظورة.
+        let hash = parse_manifest(manifest, &manual_dir.to_string_lossy())
+            .unwrap()
+            .manifest_hash;
+        std::fs::write(
+            dir.join("extensions.txt"),
+            format!("{}\t1\t{hash}\n", manual_dir.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(load_extensions(&dir).items.is_empty());
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("Manual Key B"), "blocked card");
+        assert!(html.contains(&key_id), "key id shown");
+        assert!(html.contains("المثبتة: 1 · محظورة/غير مسجلة: 1"), "count");
+    }
+
+    #[test]
+    fn exturr01_secure_manifest_key_install_rejected_no_load() {
+        // Secure مسجل A بمفتاح manifest معرّفه B
+        // وPreferences فارغة: تثبيت يدوي B يُرفض
+        // أصلية، ولو زُرع سطره لا يُحمَّل وبطاقته
+        // محظورة (EXTURR-01).
+        let dir = temp_dir("exturr01-profile");
+        let reg_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let key_id = crate::extensions_stage5::key_extension_id("AQIDBA==").unwrap();
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default/Preferences"),
+            r#"{"extensions":{"settings":{}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Default/Secure Preferences"),
+            format!(
+                r#"{{"extensions":{{"settings":{{"{reg_id}":{{"location":1,"path":"{reg_id}/1.0_0","manifest":{{"manifest_version":3,"name":"Secure Native","version":"1.0","key":"AQIDBA=="}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let manual_dir = temp_dir("exturr01-manual");
+        let manifest = r#"{"manifest_version":3,"name":"Manual Key B","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(manual_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(manual_dir.join("c.js"), "window.__secure_key_b=1;").unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&manual_dir.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_ALREADY_NATIVE"
+        );
+        assert!(!dir.join("extensions.txt").exists());
+        let hash = parse_manifest(manifest, &manual_dir.to_string_lossy())
+            .unwrap()
+            .manifest_hash;
+        std::fs::write(
+            dir.join("extensions.txt"),
+            format!("{}\t1\t{hash}\n", manual_dir.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(load_extensions(&dir).items.is_empty());
+        assert!(extension_scripts_js(&dir, "https://www.example.com/").is_empty());
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("Manual Key B"), "blocked card");
+        assert!(html.contains(&key_id), "key id shown");
+        assert!(html.contains("محظورة/غير مسجلة: 1"), "one blocked count");
+    }
+
+    #[test]
+    fn exturr02_register_disk_keyless_blocks_unpacked_install() {
+        // قائم RegisterDisk بلا مفتاح بمعرّف B وتثبيت
+        // unpacked بمفتاح B بمسار آخر: رفض مكرر معلن
+        // بلا سطر ثانٍ كما المعاينة (EXTURR-02).
+        let dir = temp_dir("exturr02-profile");
+        let dest_id = crate::extensions_stage5::key_extension_id("AQIDBA==").unwrap();
+        let existing = dir.join("Default/Extensions").join(&dest_id).join("1.0_0");
+        std::fs::create_dir_all(&existing).unwrap();
+        let manifest = r#"{"manifest_version":3,"name":"Register Disk Keyless","version":"1.0","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(existing.join("manifest.json"), manifest).unwrap();
+        std::fs::write(existing.join("c.js"), "void 0;").unwrap();
+        let hash = parse_manifest(manifest, &existing.to_string_lossy())
+            .unwrap()
+            .manifest_hash;
+        std::fs::write(
+            dir.join("extensions.txt"),
+            format!("{}\t1\t{hash}\n", existing.to_string_lossy()),
+        )
+        .unwrap();
+        let candidate = temp_dir("exturr02-candidate");
+        let manifest2 = r#"{"manifest_version":3,"name":"Candidate Key B","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(candidate.join("manifest.json"), manifest2).unwrap();
+        std::fs::write(candidate.join("c.js"), "void 0;").unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&candidate.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_DUPLICATE_MANUAL"
+        );
+        let kept = std::fs::read_to_string(dir.join("extensions.txt")).unwrap();
+        assert_eq!(kept.lines().count(), 1, "{kept}");
+        assert!(kept.contains("Default/Extensions"), "{kept}");
+    }
+
+    #[test]
+    fn exturr03_crx_signed_a_manifest_key_b_blocked_like_preview() {
+        // CRX3 موقّع A بمفتاح manifest معرّفه B:
+        // فوق يدوي B مكرر مرفوض، وفوق أصلية X
+        // بمفتاح B أصلية مرفوض، بلا فك ولا سطر ثانٍ
+        // (EXTURR-03).
+        let make_crx_key_b = |src: &std::path::Path| {
+            let manifest = r#"{"manifest_version":3,"name":"CRX Key B","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+            let zip = crate::crx_install::tests::make_zip(&[
+                ("manifest.json", manifest.as_bytes()),
+                ("c.js", b"void 0;"),
+            ]);
+            // معرّف موقّع a*32 (16 بايت صفرية).
+            let mut signed = vec![0x0a, 16];
+            signed.extend([0u8; 16]);
+            let mut header = vec![0x82, 0xf1, 0x04, signed.len() as u8];
+            header.extend_from_slice(&signed);
+            let mut crx = Vec::new();
+            crx.extend_from_slice(b"Cr24");
+            crx.extend_from_slice(&3u32.to_le_bytes());
+            crx.extend_from_slice(&(header.len() as u32).to_le_bytes());
+            crx.extend_from_slice(&header);
+            crx.extend_from_slice(&zip);
+            let path = src.join("signed-a-key-b.crx");
+            std::fs::write(&path, &crx).unwrap();
+            path
+        };
+        // (أ) يدوي قائم بمفتاح B.
+        let dir = temp_dir("exturr03-manual-profile");
+        let manual_dir = temp_dir("exturr03-manual");
+        let manifest = r#"{"manifest_version":3,"name":"Manual Key B","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(manual_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(manual_dir.join("c.js"), "void 0;").unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&manual_dir.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_INSTALLED"
+        );
+        let crx_path = make_crx_key_b(&manual_dir);
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install-crx&confirm=1&path={}",
+                    url_encode(&crx_path.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_DUPLICATE_MANUAL"
+        );
+        assert!(!dir.join("extensions").exists(), "no CRX extraction");
+        let kept = std::fs::read_to_string(dir.join("extensions.txt")).unwrap();
+        assert_eq!(kept.lines().count(), 1, "{kept}");
+        // (ب) أصلية مسجلة X بمفتاح manifest معرّفه B.
+        let dir = temp_dir("exturr03-native-profile");
+        // X مختلف عن الموقّع A ‏(a*32) وعن مفتاح B.
+        let reg_id = "cccccccccccccccccccccccccccccccc";
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default/Preferences"),
+            format!(
+                r#"{{"extensions":{{"settings":{{"{reg_id}":{{"location":1,"path":"{reg_id}/1.0_0","manifest":{{"manifest_version":3,"name":"Native Key B","version":"1.0","key":"AQIDBA=="}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let src = temp_dir("exturr03-src");
+        let crx_path = make_crx_key_b(&src);
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install-crx&confirm=1&path={}",
+                    url_encode(&crx_path.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_ALREADY_NATIVE"
+        );
+        assert!(!dir.join("extensions").exists(), "no CRX extraction");
+        assert!(!dir.join("extensions.txt").exists());
+    }
+
+    #[test]
+    fn exturr04_non_utf8_line_preserved_and_valid_loads_installs() {
+        // سطر غير UTF-8: الصالح يُحمَّل ويُحقن،
+        // وتثبيت جديد يحفظ المشوّه ببايتاته حرفيًا
+        // (EXTURR-04).
+        let dir = temp_dir("exturr04-profile");
+        let bad: &[u8] = b"bad-\xff\xfe-line\r\n";
+        let valid = temp_dir("exturr04-valid");
+        let manifest = r#"{"manifest_version":3,"name":"Valid NonUtf8 Neighbour","version":"1.0","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(valid.join("manifest.json"), manifest).unwrap();
+        std::fs::write(valid.join("c.js"), "window.__valid_neighbour=1;").unwrap();
+        let hash = parse_manifest(manifest, &valid.to_string_lossy())
+            .unwrap()
+            .manifest_hash;
+        let mut original = bad.to_vec();
+        original.extend_from_slice(format!("{}\t1\t{hash}\n", valid.to_string_lossy()).as_bytes());
+        std::fs::write(dir.join("extensions.txt"), &original).unwrap();
+        assert_eq!(load_extensions(&dir).items.len(), 1);
+        assert!(
+            extension_scripts_js(&dir, "https://www.example.com/").contains("__valid_neighbour")
+        );
+        let candidate = temp_dir("exturr04-candidate");
+        let manifest2 = r#"{"manifest_version":3,"name":"New Neighbour","version":"1.0","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(candidate.join("manifest.json"), manifest2).unwrap();
+        std::fs::write(candidate.join("c.js"), "void 0;").unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&candidate.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_INSTALLED"
+        );
+        let after = std::fs::read(dir.join("extensions.txt")).unwrap();
+        assert!(after.starts_with(bad), "{after:?}");
+        assert!(after
+            .windows(valid.to_string_lossy().len())
+            .any(|w| w == valid.to_string_lossy().as_bytes()));
+        assert!(after
+            .windows(candidate.to_string_lossy().len())
+            .any(|w| w == candidate.to_string_lossy().as_bytes()));
+    }
+
+    #[test]
+    fn exturrr01_orphan_blocks_unpacked_crx_install_and_load() {
+        // يتيم قرصي B غير مسجل بمفتاح B: unpacked
+        // بمفتاح B بمسار آخر وCRX موقّع A بمفتاح B
+        // كلاهما مرفوض قبل كتابة/فك، ويدوي مزروع
+        // بمفتاح B لا يُحمَّل ولا يُحقن، وبطاقة وعدّ
+        // واحد صفحةً (EXTURRR-01).
+        let dir = temp_dir("exturrr01-profile");
+        let key_id = crate::extensions_stage5::key_extension_id("AQIDBA==").unwrap();
+        let orphan_dir = dir.join("Default/Extensions").join(&key_id).join("1.0_0");
+        std::fs::create_dir_all(&orphan_dir).unwrap();
+        let orphan_manifest = r#"{"manifest_version":3,"name":"Orphan Key B","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(orphan_dir.join("manifest.json"), orphan_manifest).unwrap();
+        std::fs::write(orphan_dir.join("c.js"), "window.__orphan=1;").unwrap();
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default/Preferences"),
+            r#"{"extensions":{"settings":{}}}"#,
+        )
+        .unwrap();
+        let manual_dir = temp_dir("exturrr01-manual");
+        let manifest = r#"{"manifest_version":3,"name":"Manual Key B","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(manual_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(manual_dir.join("c.js"), "window.__manual_key_b=1;").unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&manual_dir.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_ALREADY_NATIVE"
+        );
+        assert!(!dir.join("extensions.txt").exists(), "no manual line");
+        // CRX موقّع a*32 بمفتاح manifest معرّفه B.
+        let zip = crate::crx_install::tests::make_zip(&[
+            ("manifest.json", manifest.as_bytes()),
+            ("c.js", b"void 0;"),
+        ]);
+        let mut signed = vec![0x0a, 16];
+        signed.extend([0u8; 16]);
+        let mut header = vec![0x82, 0xf1, 0x04, signed.len() as u8];
+        header.extend_from_slice(&signed);
+        let mut crx = Vec::new();
+        crx.extend_from_slice(b"Cr24");
+        crx.extend_from_slice(&3u32.to_le_bytes());
+        crx.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        crx.extend_from_slice(&header);
+        crx.extend_from_slice(&zip);
+        let crx_path = manual_dir.join("signed-a-key-b.crx");
+        std::fs::write(&crx_path, &crx).unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install-crx&confirm=1&path={}",
+                    url_encode(&crx_path.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_ALREADY_NATIVE"
+        );
+        assert!(!dir.join("extensions").exists(), "no CRX extraction");
+        assert!(!dir.join("extensions.txt").exists(), "no manual line");
+        // يدوي مزروع بمفتاح B: لا تحميل ولا حقن،
+        // وبطاقة محظورة واحدة وعدّ 0/1.
+        let hash = parse_manifest(manifest, &manual_dir.to_string_lossy())
+            .unwrap()
+            .manifest_hash;
+        std::fs::write(
+            dir.join("extensions.txt"),
+            format!("{}\t1\t{hash}\n", manual_dir.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(load_extensions(&dir).items.is_empty());
+        assert!(extension_scripts_js(&dir, "https://www.example.com/").is_empty());
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("المثبتة: 0 · محظورة/غير مسجلة: 1"), "count");
+        assert_eq!(html.matches("Manual Key B").count(), 3, "one card");
+        assert!(!html.contains("Orphan Key B"), "no orphan card");
+    }
+
+    #[test]
+    fn exturrrr01_unclassifiable_orphan_blocks_install_load_one_card() {
+        // يتيم قرصي B غير قابل للتصنيف (manifest فاسد/
+        // مفقود، مسار إصداره ملف، مجلد معرّفه ملف):
+        // unpacked بمفتاح B وCRX موقّع A بمفتاح B
+        // مرفوضان قبل كتابة/فك، ويدوي مزروع بمفتاح B
+        // لا يُحمَّل ولا يُحقن، وبطاقة وعدّ 0/1 واحد
+        // صفحةً (EXTURRRR-01؛ كان CRX يُثبَّت فوقه
+        // EXTENSION_INSTALLED ويُحقن بمعاينة محظورة).
+        let key_id = crate::extensions_stage5::key_extension_id("AQIDBA==").unwrap();
+        let manifest = r#"{"manifest_version":3,"name":"Manual Key B","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        for form in ["bad-json", "no-manifest", "version-file", "id-file"] {
+            let dir = temp_dir(&format!("exturrrr01-{form}"));
+            let id_dir = dir.join("Default/Extensions").join(&key_id);
+            match form {
+                "bad-json" => {
+                    std::fs::create_dir_all(id_dir.join("1.0_0")).unwrap();
+                    std::fs::write(id_dir.join("1.0_0/manifest.json"), "{not json").unwrap();
+                }
+                "no-manifest" => {
+                    std::fs::create_dir_all(id_dir.join("1.0_0")).unwrap();
+                }
+                "version-file" => {
+                    std::fs::create_dir_all(&id_dir).unwrap();
+                    std::fs::write(id_dir.join("1.0_0"), "file").unwrap();
+                }
+                _ => {
+                    std::fs::create_dir_all(id_dir.parent().unwrap()).unwrap();
+                    std::fs::write(&id_dir, "file").unwrap();
+                }
+            }
+            std::fs::create_dir_all(dir.join("Default")).unwrap();
+            std::fs::write(
+                dir.join("Default/Preferences"),
+                r#"{"extensions":{"settings":{}}}"#,
+            )
+            .unwrap();
+            // يتيم وحده: بطاقة محظورة واحدة وعدّ 0/1.
+            let html = render_page("extensions", &dir, "");
+            assert!(
+                html.contains("المثبتة: 0 · محظورة/غير مسجلة: 1"),
+                "{form} orphan count"
+            );
+            let manual_dir = temp_dir(&format!("exturrrr01-manual-{form}"));
+            std::fs::write(manual_dir.join("manifest.json"), manifest).unwrap();
+            std::fs::write(manual_dir.join("c.js"), "window.__manual_key_b=1;").unwrap();
+            assert_eq!(
+                handle_action(
+                    "extensions",
+                    &dir,
+                    &format!(
+                        "action=install&confirm=1&path={}",
+                        url_encode(&manual_dir.to_string_lossy())
+                    ),
+                ),
+                "EXTENSION_ALREADY_NATIVE",
+                "{form} unpacked"
+            );
+            assert!(!dir.join("extensions.txt").exists(), "{form} no line");
+            let zip = crate::crx_install::tests::make_zip(&[
+                ("manifest.json", manifest.as_bytes()),
+                ("c.js", b"void 0;"),
+            ]);
+            let mut signed = vec![0x0a, 16];
+            signed.extend([0u8; 16]);
+            let mut header = vec![0x82, 0xf1, 0x04, signed.len() as u8];
+            header.extend_from_slice(&signed);
+            let mut crx = Vec::new();
+            crx.extend_from_slice(b"Cr24");
+            crx.extend_from_slice(&3u32.to_le_bytes());
+            crx.extend_from_slice(&(header.len() as u32).to_le_bytes());
+            crx.extend_from_slice(&header);
+            crx.extend_from_slice(&zip);
+            let crx_path = manual_dir.join("signed-a-key-b.crx");
+            std::fs::write(&crx_path, &crx).unwrap();
+            assert_eq!(
+                handle_action(
+                    "extensions",
+                    &dir,
+                    &format!(
+                        "action=install-crx&confirm=1&path={}",
+                        url_encode(&crx_path.to_string_lossy())
+                    ),
+                ),
+                "EXTENSION_ALREADY_NATIVE",
+                "{form} crx"
+            );
+            assert!(!dir.join("extensions").exists(), "{form} no extraction");
+            assert!(!dir.join("extensions.txt").exists(), "{form} no line");
+            // يدوي مزروع بمفتاح B: لا تحميل/حقن، وبطاقة
+            // محظورة واحدة وعدّ 0/1 لا ازدواج.
+            let hash = parse_manifest(manifest, &manual_dir.to_string_lossy())
+                .unwrap()
+                .manifest_hash;
+            std::fs::write(
+                dir.join("extensions.txt"),
+                format!("{}\t1\t{hash}\n", manual_dir.to_string_lossy()),
+            )
+            .unwrap();
+            assert!(load_extensions(&dir).items.is_empty(), "{form} load");
+            assert!(
+                extension_scripts_js(&dir, "https://www.example.com/").is_empty(),
+                "{form} inject"
+            );
+            let html = render_page("extensions", &dir, "");
+            assert!(
+                html.contains("المثبتة: 0 · محظورة/غير مسجلة: 1"),
+                "{form} count"
+            );
+            assert_eq!(html.matches("Manual Key B").count(), 3, "{form} one card");
+        }
+    }
+
+    #[test]
+    fn exturrrrr01_02_03_root_blocked_disabled_switch_prefs_orphan() {
+        // EXTURRRRR-01: جذر Extensions ملف: CRX موقّع
+        // A بمفتاح B مرفوض معلنًا بلا فك/سطر، ومجلد
+        // تخطيطه داخل البروفايل كذلك، وunpacked
+        // الخارجي بمفتاح B يُثبَّت ويُرحَّل فعلًا.
+        // EXTURRRRR-02/03: يتيم فاسد تحت Preferences
+        // فاسدة بطاقة/عدّ 0/1 مع لافتة، ويدوي فوقه
+        // بمفتاح مشغّل كاذب ممنوع (aria-checked=false).
+        let key_id = crate::extensions_stage5::key_extension_id("AQIDBA==").unwrap();
+        let manifest = r#"{"manifest_version":3,"name":"Manual Key B","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        let dir = temp_dir("exturrrrr01-root-file");
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default/Preferences"),
+            r#"{"extensions":{"settings":{}}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("Default/Extensions"), "file").unwrap();
+        let manual_dir = temp_dir("exturrrrr01-manual");
+        std::fs::write(manual_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(manual_dir.join("c.js"), "window.__manual_key_b=1;").unwrap();
+        let zip = crate::crx_install::tests::make_zip(&[
+            ("manifest.json", manifest.as_bytes()),
+            ("c.js", b"void 0;"),
+        ]);
+        let mut signed = vec![0x0a, 16];
+        signed.extend([0u8; 16]);
+        let mut header = vec![0x82, 0xf1, 0x04, signed.len() as u8];
+        header.extend_from_slice(&signed);
+        let mut crx = Vec::new();
+        crx.extend_from_slice(b"Cr24");
+        crx.extend_from_slice(&3u32.to_le_bytes());
+        crx.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        crx.extend_from_slice(&header);
+        crx.extend_from_slice(&zip);
+        let crx_path = manual_dir.join("signed-a-key-b.crx");
+        std::fs::write(&crx_path, &crx).unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install-crx&confirm=1&path={}",
+                    url_encode(&crx_path.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_EXTENSIONS_ROOT_INVALID"
+        );
+        assert!(!dir.join("extensions").exists(), "no CRX extraction");
+        assert!(!dir.join("extensions.txt").exists(), "no manual line");
+        assert!(load_extensions(&dir).items.is_empty(), "no injection load");
+        // مجلد تخطيط CRX داخل البروفايل بمسار install
+        // العام: الرفض نفسه لا التفاف.
+        let layout_dir = dir.join("extensions").join(&key_id).join("1.0");
+        std::fs::create_dir_all(&layout_dir).unwrap();
+        std::fs::write(layout_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(layout_dir.join("c.js"), "void 0;").unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&layout_dir.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_EXTENSIONS_ROOT_INVALID"
+        );
+        assert!(!dir.join("extensions.txt").exists(), "no layout line");
+        std::fs::remove_dir_all(dir.join("extensions")).unwrap();
+        // unpacked الخارجي بمفتاح B: يُثبَّت ويُرحَّل.
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&manual_dir.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_INSTALLED"
+        );
+        let report = crate::extensions_stage5::apply_startup(&dir);
+        assert_eq!(report.migrated, vec![(key_id.clone(), 4)], "{report:?}");
+        assert!(dir.join("Default/Extensions").is_file());
+        // EXTURRRRR-03/02: prefs فاسدة + يتيم فاسد.
+        let dir = temp_dir("exturrrrr03-prefs-orphan");
+        let orphan = dir.join("Default/Extensions").join(&key_id).join("1.0_0");
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(orphan.join("manifest.json"), "{not json").unwrap();
+        std::fs::write(dir.join("Default/Preferences"), "{corrupt").unwrap();
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("المثبتة: 0 · محظورة/غير مسجلة: 1"), "count");
+        assert!(html.contains(&key_id), "orphan card id");
+        assert!(html.contains("قرصية · السجل غير مقروء"), "source label");
+        assert!(html.contains("تعذّرت قراءة Preferences"), "prefs banner");
+        assert!(!html.contains("لا إضافات مثبتة"), "not empty page");
+        // التثبيتان مرفوضان prefs-unreadable بلا كتابة.
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install&confirm=1&path={}",
+                    url_encode(&manual_dir.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_PREFS_UNREADABLE"
+        );
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!(
+                    "action=install-crx&confirm=1&path={}",
+                    url_encode(&crx_path.to_string_lossy())
+                ),
+            ),
+            "EXTENSION_PREFS_UNREADABLE"
+        );
+        assert!(!dir.join("extensions").exists(), "no extraction");
+        assert!(!dir.join("extensions.txt").exists(), "no line");
+        // يدوي مزروع بمفتاح B فوقه: بطاقة واحدة
+        // معطّلة بمفتاح غير مشغّل ولا حقن.
+        let hash = parse_manifest(manifest, &manual_dir.to_string_lossy())
+            .unwrap()
+            .manifest_hash;
+        std::fs::write(
+            dir.join("extensions.txt"),
+            format!("{}\t1\t{hash}\n", manual_dir.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(load_extensions(&dir).items.is_empty(), "load blocked");
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("المثبتة: 0 · محظورة/غير مسجلة: 1"), "count");
+        assert_eq!(html.matches("Manual Key B").count(), 3, "one card");
+        assert!(html.contains("aria-checked=false"), "switch off");
+        assert!(!html.contains("aria-checked=true"), "no false switch");
+    }
+
+    #[test]
+    fn crx_store_install_consent_update_remove() {
+        let dir = temp_dir("ext-crx-profile");
+        let src = temp_dir("ext-crx-src");
+        // حزمة CRX3 بمعرّف موقّع معروف (بايتات 0..16).
+        let make_crx = |version: &str| -> Vec<u8> {
+            let manifest = format!(
+                r#"{{"manifest_version":3,"name":"Store Ext","version":"{version}",
+                    "permissions":["tabs","storage"],
+                    "content_scripts":[{{"matches":["*://*.example.com/*"],"js":["c.js"]}}]}}"#
+            );
+            let zip = crate::crx_install::tests::make_zip(&[
+                ("manifest.json", manifest.as_bytes()),
+                ("c.js", b"window.__store_ext=1;"),
+            ]);
+            let mut signed = vec![0x0a, 16];
+            signed.extend(0u8..16);
+            let mut header = vec![0x82, 0xf1, 0x04, signed.len() as u8];
+            header.extend_from_slice(&signed);
+            let mut crx = Vec::new();
+            crx.extend_from_slice(b"Cr24");
+            crx.extend_from_slice(&3u32.to_le_bytes());
+            crx.extend_from_slice(&(header.len() as u32).to_le_bytes());
+            crx.extend_from_slice(&header);
+            crx.extend_from_slice(&zip);
+            crx
+        };
+        let crx_path = src.join("ext.crx");
+        std::fs::write(&crx_path, make_crx("1.0")).unwrap();
+        let enc = url_encode(&crx_path.to_string_lossy());
+        // بلا موافقة: معاينة أذونات ولا تثبيت.
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!("action=install-crx&path={enc}")
+            ),
+            "EXTENSION_NEEDS_CONSENT"
+        );
+        assert!(load_extensions(&dir).items.is_empty());
+        // بموافقة: تثبيت بمعرّف المتجر الموقّع وحقن يعمل.
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!("action=install-crx&confirm=1&path={enc}")
+            ),
+            "EXTENSION_INSTALLED"
+        );
+        let reg = load_extensions(&dir);
+        assert_eq!(reg.items.len(), 1);
+        assert_eq!(reg.items[0].id, "aaabacadaeafagahaiajakalamanaoap");
+        assert!(extension_scripts_js(&dir, "https://www.example.com/").contains("__store_ext"));
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("تحديث من المتجر"));
+        assert!(html.contains("clients2.google.com/service/update2/crx"));
+        // جلب بالرابط: رابط تنزيل CRX الرسمي يظهر.
+        let html = render_page(
+            "extensions",
+            &dir,
+            "store=https%3A%2F%2Fchromewebstore.google.com%2Fdetail%2Fx%2Fcjpalhdlnbpafiamejdnhcphjbkeiagm",
+        );
+        assert!(html.contains("تنزيل CRX من Google"));
+        assert!(html.contains("cjpalhdlnbpafiamejdnhcphjbkeiagm"));
+        // تحديث: إصدار أحدث يستبدل القديم وملفاته.
+        std::fs::write(&crx_path, make_crx("2.0")).unwrap();
+        assert_eq!(
+            handle_action(
+                "extensions",
+                &dir,
+                &format!("action=install-crx&confirm=1&path={enc}")
+            ),
+            "EXTENSION_INSTALLED"
+        );
+        let reg = load_extensions(&dir);
+        assert_eq!(reg.items.len(), 1);
+        assert_eq!(reg.items[0].version, "2.0");
+        assert!(!dir
+            .join("extensions/aaabacadaeafagahaiajakalamanaoap/1.0")
+            .exists());
+        // تعطيل ثم إزالة تحذف الملفات.
+        let id = reg.items[0].id.clone();
+        handle_action("extensions", &dir, &format!("action=disable&id={id}"));
+        assert!(!load_extensions(&dir).items[0].enabled);
+        handle_action(
+            "extensions",
+            &dir,
+            &format!("action=remove&id={id}&confirm=1"),
+        );
+        assert!(load_extensions(&dir).items.is_empty());
+        assert!(!dir.join("extensions").join(&id).exists());
     }
 
     #[test]
@@ -3327,6 +5075,96 @@ mod tests {
             handle_action_body("passwords", &dir, "action=create&master=master-pass-1"),
             "VAULT_CREATED"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exturrrrrr01_layout_install_forms_rejected_root_file() {
+        // جذر Extensions ملف ومجلد تخطيط B بمفتاح B:
+        // تثبيته بشرطة أخيرة أو مقطع `.` أو رابط وسيط
+        // مرفوض معلنًا كما الصريح، بلا سطر ولا وعد
+        // ترحيل (EXTURRRRRR-01).
+        let dir = temp_dir("exturrrrrr01-install-forms");
+        let key_id = crate::extensions_stage5::key_extension_id("AQIDBA==").unwrap();
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default/Preferences"),
+            r#"{"extensions":{"settings":{}}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("Default/Extensions"), "file").unwrap();
+        let layout_dir = dir.join("extensions").join(&key_id).join("1.0");
+        std::fs::create_dir_all(&layout_dir).unwrap();
+        let manifest = r#"{"manifest_version":3,"name":"Layout Key B","version":"1.0","key":"AQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(layout_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(layout_dir.join("c.js"), "window.__layout_b=1;").unwrap();
+        let mut forms = vec![
+            layout_dir.to_string_lossy().into_owned(),
+            format!("{}/", layout_dir.to_string_lossy()),
+            format!("{}/extensions/./{}/1.0", dir.to_string_lossy(), key_id),
+        ];
+        #[cfg(unix)]
+        {
+            let link = dir.join("ext-link");
+            std::os::unix::fs::symlink(dir.join("extensions"), &link).unwrap();
+            forms.push(
+                link.join(&key_id)
+                    .join("1.0")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        for form in &forms {
+            assert_eq!(
+                handle_action(
+                    "extensions",
+                    &dir,
+                    &format!("action=install&confirm=1&path={}", url_encode(form)),
+                ),
+                "EXTENSION_EXTENSIONS_ROOT_INVALID",
+                "{form}"
+            );
+            assert!(!dir.join("extensions.txt").exists(), "{form} no line");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exturrrrrr02_ready_disabled_card_no_working_claim() {
+        // يدوي تخطيط B بمفتاح C فوق مكوّن location=5
+        // ‏B: بطاقة Ready معطّلة بلا مفتاح مشغّل ولا
+        // ادعاء «تعمل الآن»، ولا تحميل/حقن قبل إعادة
+        // التشغيل (EXTURRRRRR-02).
+        let dir = temp_dir("exturrrrrr02-card");
+        let layout_id = crate::extensions_stage5::key_extension_id("AQIDBA==").unwrap();
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(
+            dir.join("Default/Preferences"),
+            format!(
+                r#"{{"extensions":{{"settings":{{"{layout_id}":{{"location":5,"path":"/opt/comp-b","manifest":{{"manifest_version":3,"name":"Component B","version":"1"}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let layout_dir = dir.join("extensions").join(&layout_id).join("1.0");
+        std::fs::create_dir_all(&layout_dir).unwrap();
+        let manifest = r#"{"manifest_version":3,"name":"Layout B Key C","version":"1.0","key":"BQIDBA==","content_scripts":[{"matches":["*://*.example.com/*"],"js":["c.js"]}]}"#;
+        std::fs::write(layout_dir.join("manifest.json"), manifest).unwrap();
+        std::fs::write(layout_dir.join("c.js"), "window.__layout_c=1;").unwrap();
+        let hash = parse_manifest(manifest, &layout_dir.to_string_lossy())
+            .unwrap()
+            .manifest_hash;
+        std::fs::write(
+            dir.join("extensions.txt"),
+            format!("{}\t1\t{hash}\n", layout_dir.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(load_extensions(&dir).items.is_empty());
+        assert!(extension_scripts_js(&dir, "https://www.example.com/").is_empty());
+        let html = render_page("extensions", &dir, "");
+        assert!(html.contains("Layout B Key C"), "card");
+        assert!(html.contains("معطّلة الآن ولا تُحقن قبلها"), "honest text");
+        assert!(!html.contains("تعمل الآن content scripts"), "no false claim");
+        assert!(html.contains("المثبتة: 1"), "ready count");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

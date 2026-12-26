@@ -112,6 +112,75 @@ jobs:
             else { Add-SummaryNote "installer crate: ABSENT" }
           }
 
+      # Restart policy (2026-12-26): natural Chromium UI, Rust only
+      # manages tabs. Core + daemon are standalone .rs files (not a
+      # crate), so cargo test never touches them; compile and run
+      # them directly here, early, before the long workspace steps.
+      - name: Restart policy core + daemon (Windows)
+        run: |
+          . "$env:RUNNER_TEMP\onyx-ci.ps1"
+          Invoke-Timed "restart policy core + daemon" {
+            $policyDir = "crates\shell\cef-host\restart-policy"
+            foreach ($f in @("tab_policy.rs", "policy_daemon.rs")) {
+              if (-not (Test-Path "$policyDir\$f")) { throw "restart-policy missing $f" }
+            }
+            $testExe = "$env:RUNNER_TEMP\tab_policy_test.exe"
+            rustc --edition 2021 --test "$policyDir\tab_policy.rs" -o $testExe
+            if ($LASTEXITCODE -ne 0) { throw "tab_policy --test compile failed" }
+            $testOut = & $testExe 2>&1 | Out-String
+            Write-Host $testOut
+            if ($LASTEXITCODE -ne 0) { throw "tab_policy tests failed" }
+            if ($testOut -notmatch "19 passed; 0 failed") { throw "tab_policy test count unexpected" }
+            $daemonExe = "$env:RUNNER_TEMP\policy_daemon.exe"
+            rustc --edition 2021 -O "$policyDir\policy_daemon.rs" -o $daemonExe
+            if ($LASTEXITCODE -ne 0) { throw "policy_daemon build failed" }
+            Write-Host "policy_daemon.exe $((Get-Item $daemonExe).Length) bytes"
+            $env:ONYX_POLICY_TOKEN = "ci-restart-policy-test"
+            Remove-Item Env:ONYX_POLICY_MEM_OVERRIDE -ErrorAction SilentlyContinue
+            $daemon = Start-Process -FilePath $daemonExe -PassThru -WindowStyle Hidden `
+              -RedirectStandardError "$env:RUNNER_TEMP\policy_daemon.log"
+            try {
+              $headers = @{ "x-onyx-token" = $env:ONYX_POLICY_TOKEN }
+              $health = $null
+              foreach ($i in 1..40) {
+                try {
+                  $health = Invoke-RestMethod -Uri "http://127.0.0.1:8932/health" -Headers $headers -TimeoutSec 2
+                  break
+                } catch { Start-Sleep -Milliseconds 250 }
+              }
+              if (-not $health -or -not $health.ok) { throw "policy daemon health check failed" }
+              $noTokenStatus = 0
+              try {
+                Invoke-RestMethod -Uri "http://127.0.0.1:8932/decide" -Method Post `
+                  -ContentType "application/json" -Body '{"tabs":[]}' -TimeoutSec 5 | Out-Null
+              } catch { $noTokenStatus = [int]$_.Exception.Response.StatusCode }
+              if ($noTokenStatus -ne 403) { throw "unauthenticated /decide not rejected 403 (got $noTokenStatus)" }
+              Write-Host "unauthenticated /decide rejected: 403"
+              $body = '{"tabs":[' +
+                '{"id":1,"visible":true,"active":true,"pinned":false,"audible":false,"unsaved_form":false,"download_active":false,"idle_secs":0,"revisit_count":0},' +
+                '{"id":2,"visible":false,"active":false,"pinned":false,"audible":false,"unsaved_form":false,"download_active":false,"idle_secs":100000,"revisit_count":0}]}'
+              $resp = Invoke-RestMethod -Uri "http://127.0.0.1:8932/decide" -Method Post `
+                -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 5
+              Write-Host "decide response: $($resp | ConvertTo-Json -Compress -Depth 4)"
+              if ($resp.memory_source -ne "global-memory-status-ex") {
+                throw "memory source is $($resp.memory_source), expected global-memory-status-ex"
+              }
+              if ($resp.memory_real_percent -lt 1 -or $resp.memory_real_percent -gt 100) {
+                throw "memory_real_percent out of range: $($resp.memory_real_percent)"
+              }
+              $d1 = ($resp.decisions | Where-Object { $_.id -eq 1 }).decision
+              $d2 = ($resp.decisions | Where-Object { $_.id -eq 2 }).decision
+              if ($d1 -ne "Keep") { throw "active tab decision $d1, expected Keep" }
+              if ($d2 -ne "Discard") { throw "long-idle tab decision $d2, expected Discard" }
+              Add-SummaryNote "restart policy: 19/19 core tests, daemon decide Keep/Discard, 403 without token, memory $($resp.memory_real_percent)% via global-memory-status-ex"
+            } finally {
+              if ($daemon -and -not $daemon.HasExited) { Stop-Process -Id $daemon.Id -Force }
+              if (Test-Path "$env:RUNNER_TEMP\policy_daemon.log") {
+                Get-Content "$env:RUNNER_TEMP\policy_daemon.log" | Write-Host
+              }
+            }
+          }
+
       - name: Derive version from Cargo.toml [workspace.package]
         run: |
           . "$env:RUNNER_TEMP\onyx-ci.ps1"

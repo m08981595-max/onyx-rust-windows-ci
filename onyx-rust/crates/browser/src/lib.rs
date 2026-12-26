@@ -16,6 +16,7 @@ pub use onyx_rust_browser_ui::brave_layout;
 pub mod boundary_core;
 pub mod browser;
 pub mod cef_ffi;
+pub mod crx_install;
 pub use onyx_rust_browser_ui::cname_dns;
 pub use onyx_rust_browser_ui::data_stage4;
 pub use onyx_rust_browser_ui::engine;

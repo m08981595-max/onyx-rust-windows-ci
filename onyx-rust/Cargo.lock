@@ -1915,6 +1915,7 @@ version = "0.1.1"
 name = "onyx-rust-browser"
 version = "0.1.1"
 dependencies = [
+ "flate2",
  "hmac",
  "onyx-rust-account",
  "onyx-rust-ads",

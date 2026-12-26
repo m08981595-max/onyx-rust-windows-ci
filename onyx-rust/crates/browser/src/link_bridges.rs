@@ -280,6 +280,19 @@ impl LinkRuntime {
             &site,
             token,
         ));
+        // إعادة تسمية زر متجر Google لهويتنا كما مكوّن
+        // Brave (`webstore.ts`)؛ مكوّن مدمج لا تجميل
+        // Shields، فلا تحكمها بوابة cosmetic أعلاه.
+        // النطاق نطاقا manifest الأصل فقط
+        // (`crx_install::is_webstore_url`)، ونصوص
+        // اللغات الـ68 من مرجع Brave بهويتنا. المتجر
+        // في المنتج يفتح غالبًا في نافذة المدير
+        // الأصلي (shell/EXT-002) وحقنها هناك والعارض
+        // (إطار رئيسي وفرعي) من المصدر نفسه؛ هذا
+        // الربط يغطي تنقّل التبويب شبكة أمان.
+        if crate::crx_install::is_webstore_url(url) {
+            injection_js.push_str(crate::crx_install::webstore_relabel_js());
+        }
         let domain_blocking = match self.site_settings.domain_blocking_type(host, true) {
             onyx_rust_shields::site::DomainBlockingType::None => "None",
             onyx_rust_shields::site::DomainBlockingType::FirstPartyEphemeralStorage => {
@@ -714,6 +727,24 @@ mod tests {
             DrmOptInDecision::Blocked
         );
         assert_eq!(runtime.on_pdf_preview(72.0, 72.0), (300, 300));
+    }
+
+    #[test]
+    fn webstore_navigation_relabels_button_to_onyx_rust() {
+        let mut runtime = LinkRuntime::new();
+        let nav = runtime.on_navigation(
+            "chromewebstore.google.com",
+            "https://chromewebstore.google.com/detail/x/\
+             cjpalhdlnbpafiamejdnhcphjbkeiagm",
+            None,
+            false,
+        );
+        assert!(nav.injection_js.contains("Add to ONYX RUST"));
+        assert!(nav.injection_js.contains("Remove from ONYX RUST"));
+        assert!(!nav.injection_js.contains("Add to Brave"));
+        // موقع عادي: لا سكربت متجر في حقنه.
+        let nav = runtime.on_navigation("example.com", "https://example.com/", None, false);
+        assert!(!nav.injection_js.contains("Add to ONYX RUST"));
     }
 
     #[test]
