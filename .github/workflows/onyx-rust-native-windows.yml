@@ -414,6 +414,30 @@ jobs:
           Write-Host "discard step uninstall clean"
           Get-Content $measures | Write-Host
 
+      - name: Cold start measure (fresh / seeded / warm, Windows)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Cold host = product native host + base-tuning switches +
+          # --seed-profile (restart-policy/cold/native_host_cold.cc,
+          # same source as the Linux COLD-START measure). Swap it in
+          # for this CI workspace only; repo product source unchanged.
+          $hostDir = Join-Path (Get-Location) "crates\shell\cef-host"
+          Copy-Item (Join-Path $hostDir 'restart-policy\cold\native_host_cold.cc') (Join-Path $hostDir 'native_host.cc') -Force
+          $coldOut = Join-Path (Get-Location) "cef-payload-cold"
+          & pwsh -NoProfile -File crates\shell\cef-host\build-windows-cef.ps1 -OutputDir $coldOut -NativeShell -SkipCargo -Version $env:ONYX_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "cold payload build failed" }
+          $coldExe = Join-Path $coldOut 'onyx-rust.exe'
+          if (-not (Test-Path $coldExe)) { throw "cold exe missing" }
+          $dllText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes((Join-Path $coldOut 'onyx-rust.dll')))
+          if (-not $dllText.Contains('SEED_PROFILE')) { throw "seed-profile marker missing in cold dll" }
+          $shotDir = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-screenshot"
+          New-Item -ItemType Directory -Force -Path $shotDir | Out-Null
+          $work = Join-Path $env:RUNNER_TEMP 'onyx-cold-work'
+          $outJson = Join-Path $shotDir 'cold-windows-results.json'
+          python (Join-Path $hostDir 'restart-policy\cold\cold_windows.py') $coldExe $work $outJson 5
+          if ($LASTEXITCODE -ne 0) { throw "cold harness failed $LASTEXITCODE" }
+          Get-Content $outJson | Write-Host
+
       - name: Upload installer artifact
         if: always()
         uses: actions/upload-artifact@v4
