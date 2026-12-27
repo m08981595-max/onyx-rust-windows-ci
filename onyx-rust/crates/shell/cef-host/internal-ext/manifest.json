@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "ONYX Tab Policy",
+  "version": "1.0",
+  "description": "Internal no-UI tab policy executor: decisions come from the Rust policy core over Native Messaging.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjye4cvF+hUT2i53VdNI9zWnARegieCv2/i/lcJxh6DbYQbQDFINFl+z0jO4pRaS4HIaNabdI+9BSJHEnCuf61vaM/U9Fo7/9t7YzNdeYPfjf4yGlQAMQx2kfk9Xx/W8FNt/MTySnhmkmjMjXa1uKzKNnSoX0UnHLrNQ3W2QKiT71HfF5ctEilylckrS3t1uip7+NdBxc/XfwtxDBLkieEqLRVwNTEWn+MXfHhqliAtA37NkIuio54avx5Jw4DqIhVr0hUX/lGaY40L6+mXko3muwpg2NbrVoc94t367QKVU6ubAUJPe1DOvQf7U267DO77a57lQ/6IDMniAS5+AXUwIDAQAB",
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "permissions": [
+    "tabs",
+    "downloads",
+    "nativeMessaging",
+    "debugger",
+    "management",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8931/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
