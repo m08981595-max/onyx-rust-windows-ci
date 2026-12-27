@@ -687,7 +687,10 @@ fn seed_profile_if_fresh(paths: &InstallPaths) -> String {
         Ok(c) => c,
         Err(e) => return format!("failed-spawn: {e}"),
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // 180s: on a slow HDD first context/profile creation exceeded
+    // the old 30s budget (device proof 2026-12-27: seed-timeout-
+    // killed, first user launch then took 24.0s).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
