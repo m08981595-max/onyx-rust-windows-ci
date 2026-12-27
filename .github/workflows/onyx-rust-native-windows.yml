@@ -182,7 +182,12 @@ jobs:
             $seedLog = Get-Content (Join-Path $userData0 'onyx-native.log') -Raw
             if ($seedLog -notmatch 'SEED_PROFILE done') { throw "SEED_PROFILE not in native log after install" }
             if ($seedLog -notmatch 'INTERNAL_EXT loaded-from-app-dir') { throw "INTERNAL_EXT not loaded from app dir during seed" }
-            Write-Host "seed + NM manifest proven from installer"
+            foreach ($nmKey in @('HKCU:\Software\Chromium\NativeMessagingHosts\com.onyx.tab_policy','HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.onyx.tab_policy')) {
+              $regVal = (Get-ItemProperty $nmKey).'(default)'
+              Write-Host "nm registry $nmKey -> $regVal"
+              if ($regVal -ne $nmManifest) { throw "NM registry value mismatch for $nmKey" }
+            }
+            Write-Host "seed + NM manifest + NM registry proven from installer"
             if (Test-Path 'HKCU:\Software\Clients\StartMenuInternet\ONYX RUST') { throw "default-browser registration present (must not register)" }
             # Profile marker must survive launch/uninstall (no delete-profile).
             $userData = Join-Path $onyxRoot 'User Data'
@@ -315,7 +320,10 @@ jobs:
             Start-Sleep -Seconds 3
             $wsBefore = MeasureWS 'before-policy'
             Shot 'windows-distribution-before.png'
-            if (-not (WaitMarker 'DONE_POLICY' 120)) { throw "DONE_POLICY never arrived" }
+            if (-not (WaitMarker 'DONE_POLICY' 120)) {
+              Get-Content $extLog | Write-Host
+              throw "DONE_POLICY never arrived"
+            }
             Start-Sleep -Seconds 3
             $wsAfter = MeasureWS 'after-policy'
             Shot 'windows-distribution-after.png'
@@ -420,7 +428,10 @@ jobs:
           if (Test-Path $appDir) { throw "Application still present after uninstall (distribution step)" }
           $marker = Join-Path $onyxRoot 'User Data\native-ci-marker.txt'
           if (-not (Test-Path $marker)) { throw "profile not preserved after uninstall (distribution step)" }
-          Write-Host "distribution step uninstall clean, profile preserved"
+          foreach ($nmKey in @('HKCU:\Software\Chromium\NativeMessagingHosts\com.onyx.tab_policy','HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.onyx.tab_policy')) {
+            if (Test-Path $nmKey) { throw "NM registry key left after uninstall: $nmKey" }
+          }
+          Write-Host "distribution step uninstall clean, profile preserved, NM registry removed"
           Get-Content $measures | Write-Host
 
       - name: Upload installer artifact
