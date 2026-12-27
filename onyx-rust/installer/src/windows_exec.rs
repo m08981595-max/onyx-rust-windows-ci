@@ -599,10 +599,34 @@ pub fn install(payload: &Payload, self_bytes: &[u8], args: &SetupArgs) -> Result
 
 
 /// Native Messaging manifest for the internal tab-policy extension.
-/// Written into the profile (`User Data\NativeMessagingHosts\`) so
-/// no registry/admin is needed; `allowed_origins` pins the fixed
-/// extension id (manifest key). The host binary ships in Application.
-/// Returns false when the payload has no policy host (legacy payload).
+/// The manifest file lives in the profile
+/// (`User Data\NativeMessagingHosts\`), but on Windows Chromium
+/// looks hosts up in the registry, not the profile directory
+/// (proven live: profile-only registration gave "Specified native
+/// messaging host not found" on the Windows runner), so the
+/// installer also registers HKCU keys pointing at the manifest.
+/// CEF is an unbranded Chromium build (Software\\Chromium); the
+/// Google\\Chrome key is registered too because branded Chromium
+/// reads that path and which one CEF Chrome Runtime consults is
+/// not separately proven. `allowed_origins` pins the fixed
+/// extension id, so the registration is inert for other browsers.
+/// No admin needed. Returns false when the payload has no policy
+/// host (legacy payload).
+const NM_REGISTRY_KEYS: [&str; 2] = [
+    "Software\\Chromium\\NativeMessagingHosts\\com.onyx.tab_policy",
+    "Software\\Google\\Chrome\\NativeMessagingHosts\\com.onyx.tab_policy",
+];
+
+fn delete_native_messaging_registry() -> Result<(), String> {
+    for sub in NM_REGISTRY_KEYS {
+        let rc = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER as Hkey, wide(sub).as_ptr()) };
+        if rc != 0 && rc != 2 {
+            return Err(format!("RegDeleteKeyW({sub}) failed: {rc}"));
+        }
+    }
+    Ok(())
+}
+
 fn write_native_messaging_manifest(paths: &InstallPaths) -> Result<bool, String> {
     let host_exe = Path::new(&paths.application_dir).join("policy-native-host.exe");
     if !host_exe.exists() {
@@ -617,7 +641,30 @@ fn write_native_messaging_manifest(paths: &InstallPaths) -> Result<bool, String>
     let manifest = format!(
         "{{\"name\":\"com.onyx.tab_policy\",\"description\":\"ONYX RUST tab policy (Rust core)\",\"path\":\"{host_json}\",\"type\":\"stdio\",\"allowed_origins\":[\"chrome-extension://hplmccngedoplfciohaiimeaibooebbm/\"]}}\n"
     );
-    write_file_atomic(&dir.join("com.onyx.tab_policy.json"), manifest.as_bytes())?;
+    let manifest_path = dir.join("com.onyx.tab_policy.json");
+    write_file_atomic(&manifest_path, manifest.as_bytes())?;
+    for sub in NM_REGISTRY_KEYS {
+        let mut key: Hkey = std::ptr::null_mut();
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER as Hkey,
+                wide(sub).as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                KEY_SET_VALUE,
+                std::ptr::null_mut(),
+                &mut key,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != 0 {
+            return Err(format!("RegCreateKeyExW({sub}) failed: {rc}"));
+        }
+        let result = reg_set_string(key, "", &manifest_path.to_string_lossy());
+        unsafe { RegCloseKey(key) };
+        result?;
+    }
     Ok(true)
 }
 
@@ -828,6 +875,7 @@ pub fn uninstall(channel: Channel, args: &SetupArgs) -> Result<String, String> {
         }
     }
     delete_uninstall_entry(channel)?;
+    delete_native_messaging_registry()?;
 
     if args.delete_profile {
         assert_own_deletable(&paths.product_root, &roots.local_app_data, channel)?;
