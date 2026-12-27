@@ -1,9 +1,14 @@
 name: ONYX RUST native shell Windows candidate
 
-# NATIVE-SHELL-WIN-001: Chromium UI as-is (CEF Chrome Runtime native
-# window) + Rust Shields + ONYX name/icon identity. Builds the
-# installer, installs it for real on this runner, launches, checks
-# identity/lifecycle, screenshots, uninstalls. Never publishes.
+# ONYX RUST single product build: Chromium UI as-is (CEF Chrome
+# Runtime native window) + Rust tab policy via the distribution
+# channel (internal-ext/ in the app dir + policy-native-host.exe
+# over Native Messaging, NM manifest written by the installer into
+# the profile, profile seeded at install) + base tuning + Rust
+# Shields + ONYX identity. Builds the installer, installs it for
+# real on this runner, proves live discard+freeze+protections,
+# screenshots identity, uninstalls. Never publishes, never touches
+# a user device.
 on:
   workflow_dispatch:
   push:
@@ -11,7 +16,10 @@ on:
     paths:
       - "onyx-rust/crates/shell/cef-host/native_host.cc"
       - "onyx-rust/crates/shell/cef-host/build-windows-cef.ps1"
+      - "onyx-rust/crates/shell/cef-host/internal-ext/**"
+      - "onyx-rust/crates/shell/cef-host/restart-policy/**"
       - "onyx-rust/installer/windows/**"
+      - "onyx-rust/installer/src/**"
       - ".github/workflows/onyx-rust-native-windows.yml"
 
 permissions:
@@ -62,17 +70,18 @@ jobs:
           $cefOut = Join-Path (Get-Location) "cef-payload"
           & pwsh -NoProfile -File crates\shell\cef-host\build-windows-cef.ps1 -OutputDir $cefOut -NativeShell -Version $env:ONYX_VERSION
           if ($LASTEXITCODE -ne 0) { throw "native payload build failed" }
-          foreach ($required in @('onyx-rust.exe','onyx-rust.dll','libcef.dll','chrome_elf.dll','resources.pak','icudtl.dat','locales\ar.pak','onyx-rust-icon.ico','onyx-rust-icon-128.png')) {
+          foreach ($required in @('onyx-rust.exe','onyx-rust.dll','libcef.dll','chrome_elf.dll','resources.pak','icudtl.dat','locales\ar.pak','onyx-rust-icon.ico','onyx-rust-icon-128.png','policy-native-host.exe','internal-ext\manifest.json','internal-ext\sw.js','internal-ext\content.js')) {
             if (-not (Test-Path (Join-Path $cefOut $required))) { throw "payload missing $required" }
           }
           $info = (Get-Item (Join-Path $cefOut 'onyx-rust.exe')).VersionInfo
           Write-Host "exe ProductName=$($info.ProductName) FileDescription=$($info.FileDescription) ProductVersion=$($info.ProductVersion)"
           if ($info.ProductName -ne 'ONYX RUST') { throw "exe identity not ONYX RUST" }
           $dllText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes((Join-Path $cefOut 'onyx-rust.dll')))
-          foreach ($marker in @('NATIVE_SHELL','ONYX Shields','onyx://shields/')) {
+          foreach ($marker in @('NATIVE_SHELL','ONYX Shields','onyx://shields/','INTERNAL_EXT loaded-from-app-dir','SEED_PROFILE','silent-debugger-extension-api','ONYX_TUNE spare-off,comp-ext-off,net-inproc')) {
             if (-not $dllText.Contains($marker)) { throw "native marker missing: $marker" }
           }
           if ($dllText.Contains('remote_debugging_port')) { throw "remote debugging present in native host" }
+          if ($dllText.Contains('ONYX_POC_LOAD_EXTENSION')) { throw "POC extension hook present in product host" }
           $files = Get-ChildItem $cefOut -Recurse -File
           Write-Host "payload $($files.Count) files, $(($files | Measure-Object Length -Sum).Sum) bytes"
 
@@ -85,6 +94,11 @@ jobs:
           if (-not (Test-Path $setup)) { throw "setup missing" }
           & $setup --self-test
           if ($LASTEXITCODE -ne 0) { throw "setup self-test failed" }
+          $pkgManifest = Get-Content (Join-Path $outDir "OnyxRust-$env:ONYX_VERSION-stable\payload-manifest.json") -Raw | ConvertFrom-Json
+          foreach ($need in @('policy-native-host.exe','internal-ext/manifest.json','internal-ext/sw.js','internal-ext/content.js')) {
+            if ($pkgManifest.payloadFiles -notcontains $need) { throw "installer payload missing $need" }
+          }
+          Write-Host "installer payload files: $($pkgManifest.payloadFiles.Count)"
           $sha = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
           Write-Host "setup $((Get-Item $setup).Length) bytes sha256 $sha"
           "SETUP_SHA256=$sha" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
@@ -154,6 +168,22 @@ jobs:
             $unKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ONYX RUST'
             $props = Get-ItemProperty $unKey
             Write-Host "uninstall DisplayName=$($props.DisplayName) DisplayIcon=$($props.DisplayIcon) InstallLocation=$($props.InstallLocation)"
+            # Distribution wiring from the installer itself: profile
+            # seeded at install time + NM manifest in the profile.
+            $userData0 = Join-Path $onyxRoot 'User Data'
+            if (-not (Test-Path (Join-Path $userData0 'Default'))) { throw "profile not seeded at install (no User Data\\Default before first launch)" }
+            $nmManifest = Join-Path $userData0 'NativeMessagingHosts\com.onyx.tab_policy.json'
+            if (-not (Test-Path $nmManifest)) { throw "NM manifest missing in profile" }
+            $nm = Get-Content $nmManifest -Raw | ConvertFrom-Json
+            Write-Host "nm manifest path=$($nm.path) origins=$($nm.allowed_origins -join ',')"
+            if ($nm.allowed_origins[0] -ne 'chrome-extension://hplmccngedoplfciohaiimeaibooebbm/') { throw "NM allowed_origins not pinned to internal extension" }
+            if (-not (Test-Path $nm.path)) { throw "NM host path does not exist: $($nm.path)" }
+            if (-not (Test-Path (Join-Path $appDir 'internal-ext\manifest.json'))) { throw "internal-ext not installed in app dir" }
+            $seedLog = Get-Content (Join-Path $userData0 'onyx-native.log') -Raw
+            if ($seedLog -notmatch 'SEED_PROFILE done') { throw "SEED_PROFILE not in native log after install" }
+            if ($seedLog -notmatch 'INTERNAL_EXT loaded-from-app-dir') { throw "INTERNAL_EXT not loaded from app dir during seed" }
+            Write-Host "seed + NM manifest proven from installer"
+            if (Test-Path 'HKCU:\Software\Clients\StartMenuInternet\ONYX RUST') { throw "default-browser registration present (must not register)" }
             # Profile marker must survive launch/uninstall (no delete-profile).
             $userData = Join-Path $onyxRoot 'User Data'
             New-Item -ItemType Directory -Force -Path $userData | Out-Null
@@ -190,7 +220,7 @@ jobs:
           if (-not (Test-Path $marker)) { throw "profile not preserved after uninstall" }
           Write-Host "uninstall clean, profile preserved"
 
-      - name: Live tab discard via Rust policy daemon + identity screenshots (Windows)
+      - name: Live discard+freeze via distribution channel (internal-ext + Native Messaging)
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-installer\OnyxRust-$env:ONYX_VERSION-stable\OnyxRustSetup.exe"
@@ -201,9 +231,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $shotDir | Out-Null
           $policyDir = Join-Path (Get-Location) "crates\shell\cef-host\restart-policy"
           $extLog = Join-Path $policyDir 'ext.log'
-          $measures = Join-Path $shotDir 'windows-discard-measures.txt'
-          Set-Content $measures "ONYX RUST Windows live discard measures (raw bytes)"
-          $serverProc = $null; $daemonProc = $null
+          $ticksLog = Join-Path $policyDir 'ticks.log'
+          $measures = Join-Path $shotDir 'windows-distribution-measures.txt'
+          Set-Content $measures "ONYX RUST Windows distribution discard+freeze measures (raw bytes; simulated 85% memory + URL idle/revisit declared)"
+          $serverProc = $null
           function Shot([string]$Name) {
             Add-Type -AssemblyName System.Windows.Forms, System.Drawing
             $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -221,9 +252,6 @@ jobs:
             $line = "MEASURE $Tag processes=$($procs.Count) workingSetBytes=$ws workingSetMB=$([math]::Round($ws/1MB,1))"
             Write-Host $line
             Add-Content $measures $line
-            foreach ($p in $procs) {
-              Add-Content $measures "  pid=$($p.Id) workingSetBytes=$($p.WorkingSet64) title='$($p.MainWindowTitle)'"
-            }
             return $ws
           }
           function WaitMarker([string]$Marker, [int]$TimeoutSec) {
@@ -240,7 +268,7 @@ jobs:
           }
           try {
             & $setup --silent
-            if ($LASTEXITCODE -ne 0) { throw "setup --silent (discard step) failed $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) { throw "setup --silent (distribution step) failed $LASTEXITCODE" }
             Start-Sleep -Seconds 3
             Get-Process onyx-rust -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 2
@@ -248,6 +276,12 @@ jobs:
             $info = (Get-Item $exe).VersionInfo
             Write-Host "identity exe ProductName=$($info.ProductName) FileDescription=$($info.FileDescription) ProductVersion=$($info.ProductVersion)"
             if ($info.ProductName -ne 'ONYX RUST') { throw "exe identity not ONYX RUST" }
+            foreach ($need in @('policy-native-host.exe','internal-ext\manifest.json','internal-ext\sw.js','internal-ext\content.js')) {
+              if (-not (Test-Path (Join-Path $appDir $need))) { throw "installed app dir missing $need" }
+            }
+            $nmManifest = Join-Path $onyxRoot 'User Data\NativeMessagingHosts\com.onyx.tab_policy.json'
+            if (-not (Test-Path $nmManifest)) { throw "NM manifest missing after reinstall" }
+            Write-Host "distribution files installed; NM manifest present"
             $unKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ONYX RUST'
             $props = Get-ItemProperty $unKey
             Write-Host "identity uninstall DisplayName=$($props.DisplayName) DisplayIcon=$($props.DisplayIcon) Publisher=$($props.Publisher) DisplayVersion=$($props.DisplayVersion)"
@@ -260,33 +294,14 @@ jobs:
               $lnk = $shell.CreateShortcut($lnkPath)
               Write-Host "identity shortcut $lnkPath target=$($lnk.TargetPath) icon=$($lnk.IconLocation)"
             }
-            # Rust policy daemon: same tab_policy.rs core, loopback + per-run token.
-            $daemonExe = Join-Path $env:RUNNER_TEMP 'policy-daemon.exe'
-            rustc -O (Join-Path $policyDir 'policy_daemon.rs') -o $daemonExe
-            if ($LASTEXITCODE -ne 0) { throw "policy daemon build failed" }
-            Write-Host "policy-daemon.exe $((Get-Item $daemonExe).Length) bytes"
-            $token = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
-            $extDir = Join-Path $env:RUNNER_TEMP 'onyx-policy-ext'
-            if (Test-Path $extDir) { Remove-Item $extDir -Recurse -Force }
-            Copy-Item (Join-Path $policyDir 'ext') $extDir -Recurse
-            $swPath = Join-Path $extDir 'sw.js'
-            (Get-Content $swPath -Raw).Replace('__ONYX_POLICY_TOKEN__', $token) | Set-Content $swPath -NoNewline
-            if ((Get-Content $swPath -Raw) -match '__ONYX_POLICY_TOKEN__') { throw "token substitution failed" }
+            # Loopback heavy-page + log server only. No policy daemon,
+            # no token, no extension copy: the installed internal-ext
+            # asks the installed policy-native-host over NM.
             $serverProc = Start-Process -FilePath 'python' -ArgumentList @((Join-Path $policyDir 'heavy_server.py')) -WorkingDirectory $policyDir -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $shotDir 'heavy-server.log') -RedirectStandardError (Join-Path $shotDir 'heavy-server.err.log')
-            $env:ONYX_POLICY_TOKEN = $token
+            Start-Sleep -Seconds 2
             $env:ONYX_POLICY_MEM_OVERRIDE = '85'
-            $daemonProc = Start-Process -FilePath $daemonExe -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $shotDir 'policy-daemon.log') -RedirectStandardError (Join-Path $shotDir 'policy-daemon.err.log')
-            Start-Sleep -Seconds 3
-            try {
-              Invoke-WebRequest -Uri 'http://127.0.0.1:8932/decide' -Method Post -Body '{"tabs":[]}' -ContentType 'application/json' -UseBasicParsing | Out-Null
-              throw "unauthenticated /decide was NOT rejected"
-            } catch {
-              $code = $_.Exception.Response.StatusCode.value__
-              Write-Host "unauthenticated /decide rejected: $code"
-              if ($code -ne 403) { throw "unauthenticated /decide expected 403 got $code" }
-            }
-            $env:ONYX_POC_LOAD_EXTENSION = $extDir
-            $proc = Start-Process -FilePath $exe -ArgumentList '--url=http://127.0.0.1:8931/heavy?n=0&idle=0' -WorkingDirectory $appDir -PassThru
+            $env:ONYX_TEST_AUTOPLAY = '1'
+            $proc = Start-Process -FilePath $exe -ArgumentList '--url=http://127.0.0.1:8931/heavy?n=0&idle=0&onyx_selftest=1' -WorkingDirectory $appDir -PassThru
             $deadline = (Get-Date).AddSeconds(60); $window = $null
             while ((Get-Date) -lt $deadline) {
               $window = Get-Process onyx-rust -ErrorAction SilentlyContinue |
@@ -294,47 +309,40 @@ jobs:
               if ($window) { break }
               Start-Sleep -Milliseconds 500
             }
-            if (-not $window) { throw "no visible ONYX window for discard test" }
-            Write-Host "discard window title='$($window.MainWindowTitle)'"
-            if (-not (WaitMarker 'READY_BEFORE' 240)) { throw "READY_BEFORE never arrived; extension did not run" }
+            if (-not $window) { throw "no visible ONYX window for distribution test" }
+            Write-Host "distribution window title='$($window.MainWindowTitle)'"
+            if (-not (WaitMarker 'READY_BEFORE' 240)) { throw "READY_BEFORE never arrived; internal extension did not run" }
             Start-Sleep -Seconds 3
-            $wsBefore = MeasureWS 'before-discard'
-            Shot 'windows-discard-before.png'
+            $wsBefore = MeasureWS 'before-policy'
+            Shot 'windows-distribution-before.png'
             if (-not (WaitMarker 'DONE_POLICY' 120)) { throw "DONE_POLICY never arrived" }
             Start-Sleep -Seconds 3
-            $wsAfter = MeasureWS 'after-discard'
-            Shot 'windows-discard-after.png'
-            if (-not (WaitMarker 'END' 120)) { throw "END never arrived (reactivation incomplete)" }
+            $wsAfter = MeasureWS 'after-policy'
+            Shot 'windows-distribution-after.png'
+            if (-not (WaitMarker ' END' 120)) { throw "END never arrived (reactivation incomplete)" }
             Start-Sleep -Seconds 3
             $wsFinal = MeasureWS 'after-reactivate'
-            Shot 'windows-discard-final.png'
+            Shot 'windows-distribution-final.png'
             $delta = $wsAfter - $wsBefore
             $pct = if ($wsBefore -gt 0) { [math]::Round(100.0 * $delta / $wsBefore, 1) } else { 0 }
             $dline = "MEASURE delta-after-minus-before bytes=$delta percent=$pct"
             Write-Host $dline; Add-Content $measures $dline
-            $logText = Get-Content $extLog -Raw
             Copy-Item $extLog (Join-Path $shotDir 'windows-ext.log') -Force
-            foreach ($need in @('EXT_START','POLICY_RESPONSE status=200','DISCARD_OK','RELOADED')) {
-              if ($logText -notmatch [regex]::Escape($need)) { throw "ext log missing $need" }
-            }
-            $decisions = ([regex]::Matches($logText, 'DECISION id=')).Count
-            Write-Host "decisions from Rust daemon: $decisions"
-            if ($decisions -lt 11) { throw "expected >=11 daemon decisions, got $decisions" }
-            $discardedCount = 0
-            if ($logText -match 'DISCARDED_COUNT (\d+)') { $discardedCount = [int]$Matches[1] }
-            Write-Host "DISCARDED_COUNT $discardedCount"
-            if ($discardedCount -lt 2) { throw "expected >=2 discarded heavy tabs, got $discardedCount" }
-            $afterLines = Get-Content $extLog | Where-Object { $_ -match 'TAB after' }
-            $pinnedLine = $afterLines | Where-Object { $_ -match 'pinned=true' } | Select-Object -First 1
-            Write-Host "pinned after: $pinnedLine"
-            if (-not $pinnedLine -or $pinnedLine -match 'discarded=true') { throw "pinned tab was discarded or missing" }
-            if ($logText -match 'AUDIBLE_ESTABLISHED') {
-              $audLine = $afterLines | Where-Object { $_ -match 'audible=1' } | Select-Object -First 1
-              Write-Host "audible after: $audLine"
-              if ($audLine -match 'discarded=true') { throw "audible tab was discarded" }
-            } else {
-              Write-Host "AUDIBLE_NOT_ESTABLISHED_ON_WINDOWS (no audio endpoint or autoplay blocked); audible protection NOT TESTED here"
-            }
+            Copy-Item $ticksLog (Join-Path $shotDir 'windows-ticks.log') -Force
+            Get-Content $extLog | Write-Host
+            python (Join-Path $policyDir 'check_distribution_log.py') $extLog $ticksLog
+            if ($LASTEXITCODE -ne 0) { throw "distribution log checks failed" }
+            $nmLog = Join-Path $appDir 'policy-native.log'
+            if (-not (Test-Path $nmLog)) { throw "policy-native.log missing (NM host never ran)" }
+            Copy-Item $nmLog (Join-Path $shotDir 'windows-policy-native.log') -Force
+            $nmText = Get-Content $nmLog -Raw
+            Get-Content $nmLog | Select-Object -Last 30 | Write-Host
+            if ($nmText -notmatch 'NM_START origin=chrome-extension://hplmccngedoplfciohaiimeaibooebbm/') { throw "NM host origin not the fixed extension" }
+            if ($nmText -notmatch 'DECIDE .* -> Discard') { throw "no Discard decision in NM host log" }
+            if ($nmText -notmatch 'DECIDE .* -> Freeze') { throw "no Freeze decision in NM host log" }
+            $nativeLogText = Get-Content (Join-Path $onyxRoot 'User Data\onyx-native.log') -Raw
+            if ($nativeLogText -notmatch 'INTERNAL_EXT loaded-from-app-dir') { throw "internal-ext not loaded from app dir" }
+            if ($nativeLogText -notmatch 'ONYX_TUNE spare-off,comp-ext-off,net-inproc') { throw "base tuning not active" }
             # Identity screenshots: window + taskbar, Start search, uninstall list.
             Shot 'identity-window-taskbar.png'
             try {
@@ -369,7 +377,6 @@ jobs:
               Get-Process rundll32 -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }
               Start-Sleep -Seconds 1
             } catch { Write-Host "uninstall list shot failed: $_" }
-            # Let the 60s slow download finish so it cannot block WM_CLOSE.
             Write-Host "waiting 35s for slow download to finish before close"
             Start-Sleep -Seconds 35
             $winNow = Get-Process onyx-rust -ErrorAction SilentlyContinue |
@@ -386,57 +393,35 @@ jobs:
             if ($left.Count -gt 0) {
               Shot 'windows-close-blocked.png'
               foreach ($lp in $left) { Write-Host "leftover pid=$($lp.Id) title='$($lp.MainWindowTitle)'" }
-              throw "orphan onyx-rust processes after WM_CLOSE (discard step): $($left.Count)"
+              throw "orphan onyx-rust processes after WM_CLOSE (distribution step): $($left.Count)"
             }
-            Write-Host "lifecycle clean after discard test: 0 processes"
+            Write-Host "lifecycle clean after distribution test: 0 processes"
           } finally {
-            Remove-Item Env:ONYX_POC_LOAD_EXTENSION -ErrorAction SilentlyContinue
-            Remove-Item Env:ONYX_POLICY_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:ONYX_TEST_AUTOPLAY -ErrorAction SilentlyContinue
             Remove-Item Env:ONYX_POLICY_MEM_OVERRIDE -ErrorAction SilentlyContinue
             if (Test-Path $extLog) { Copy-Item $extLog (Join-Path $shotDir 'windows-ext.log') -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $ticksLog) { Copy-Item $ticksLog (Join-Path $shotDir 'windows-ticks.log') -Force -ErrorAction SilentlyContinue }
             $nativeLog = Join-Path $onyxRoot 'User Data\onyx-native.log'
             if (Test-Path $nativeLog) { Copy-Item $nativeLog (Join-Path $shotDir 'windows-native.log') -Force -ErrorAction SilentlyContinue }
             Get-Process onyx-rust -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-            if ($daemonProc -and -not $daemonProc.HasExited) { Stop-Process -Id $daemonProc.Id -Force -ErrorAction SilentlyContinue }
+            Get-Process policy-native-host -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             if ($serverProc -and -not $serverProc.HasExited) { Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue }
             Start-Sleep -Seconds 2
             $installedSetup = Join-Path $appDir "$env:ONYX_VERSION\setup.exe"
             if (Test-Path $installedSetup) {
               & $installedSetup --uninstall --silent
-              Write-Host "uninstall (discard step) exit $LASTEXITCODE"
+              Write-Host "uninstall (distribution step) exit $LASTEXITCODE"
               $deadline = (Get-Date).AddSeconds(60)
               while ((Get-Date) -lt $deadline -and (Test-Path $appDir)) {
                 Start-Sleep -Milliseconds 500
               }
             }
           }
-          if (Test-Path $appDir) { throw "Application still present after uninstall (discard step)" }
-          Write-Host "discard step uninstall clean"
+          if (Test-Path $appDir) { throw "Application still present after uninstall (distribution step)" }
+          $marker = Join-Path $onyxRoot 'User Data\native-ci-marker.txt'
+          if (-not (Test-Path $marker)) { throw "profile not preserved after uninstall (distribution step)" }
+          Write-Host "distribution step uninstall clean, profile preserved"
           Get-Content $measures | Write-Host
-
-      - name: Cold start measure (fresh / seeded / warm, Windows)
-        run: |
-          $ErrorActionPreference = 'Stop'
-          # Cold host = product native host + base-tuning switches +
-          # --seed-profile (restart-policy/cold/native_host_cold.cc,
-          # same source as the Linux COLD-START measure). Swap it in
-          # for this CI workspace only; repo product source unchanged.
-          $hostDir = Join-Path (Get-Location) "crates\shell\cef-host"
-          Copy-Item (Join-Path $hostDir 'restart-policy\cold\native_host_cold.cc') (Join-Path $hostDir 'native_host.cc') -Force
-          $coldOut = Join-Path (Get-Location) "cef-payload-cold"
-          & pwsh -NoProfile -File crates\shell\cef-host\build-windows-cef.ps1 -OutputDir $coldOut -NativeShell -SkipCargo -Version $env:ONYX_VERSION
-          if ($LASTEXITCODE -ne 0) { throw "cold payload build failed" }
-          $coldExe = Join-Path $coldOut 'onyx-rust.exe'
-          if (-not (Test-Path $coldExe)) { throw "cold exe missing" }
-          $dllText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes((Join-Path $coldOut 'onyx-rust.dll')))
-          if (-not $dllText.Contains('SEED_PROFILE')) { throw "seed-profile marker missing in cold dll" }
-          $shotDir = Join-Path $env:GITHUB_WORKSPACE "artifact-staging-screenshot"
-          New-Item -ItemType Directory -Force -Path $shotDir | Out-Null
-          $work = Join-Path $env:RUNNER_TEMP 'onyx-cold-work'
-          $outJson = Join-Path $shotDir 'cold-windows-results.json'
-          python (Join-Path $hostDir 'restart-policy\cold\cold_windows.py') $coldExe $work $outJson 5
-          if ($LASTEXITCODE -ne 0) { throw "cold harness failed $LASTEXITCODE" }
-          Get-Content $outJson | Write-Host
 
       - name: Upload installer artifact
         if: always()
