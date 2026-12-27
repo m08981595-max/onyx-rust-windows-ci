@@ -597,6 +597,72 @@ pub fn install(payload: &Payload, self_bytes: &[u8], args: &SetupArgs) -> Result
     }
 }
 
+
+/// Native Messaging manifest for the internal tab-policy extension.
+/// Written into the profile (`User Data\NativeMessagingHosts\`) so
+/// no registry/admin is needed; `allowed_origins` pins the fixed
+/// extension id (manifest key). The host binary ships in Application.
+/// Returns false when the payload has no policy host (legacy payload).
+fn write_native_messaging_manifest(paths: &InstallPaths) -> Result<bool, String> {
+    let host_exe = Path::new(&paths.application_dir).join("policy-native-host.exe");
+    if !host_exe.exists() {
+        return Ok(false);
+    }
+    let dir = Path::new(&paths.user_data_dir).join("NativeMessagingHosts");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let host_json = host_exe
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let manifest = format!(
+        "{{\"name\":\"com.onyx.tab_policy\",\"description\":\"ONYX RUST tab policy (Rust core)\",\"path\":\"{host_json}\",\"type\":\"stdio\",\"allowed_origins\":[\"chrome-extension://hplmccngedoplfciohaiimeaibooebbm/\"]}}\n"
+    );
+    write_file_atomic(&dir.join("com.onyx.tab_policy.json"), manifest.as_bytes())?;
+    Ok(true)
+}
+
+/// First-install profile seeding: run the browser once with
+/// --seed-profile (context/profile created, no window, exits by
+/// itself) so the first user launch is a warm profile. Skipped when
+/// a profile already exists (update/reinstall, browser may be
+/// running). Best-effort with a hard timeout: a seed failure never
+/// fails the install; the first launch then creates the profile.
+fn seed_profile_if_fresh(paths: &InstallPaths) -> String {
+    let profile_default = Path::new(&paths.user_data_dir).join("Default");
+    if profile_default.exists() {
+        return "skipped-existing-profile".to_string();
+    }
+    let mut child = match std::process::Command::new(&paths.browser_exe)
+        .arg("--seed-profile")
+        .current_dir(&paths.application_dir)
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return format!("failed-spawn: {e}"),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    "seeded".to_string()
+                } else {
+                    format!("seed-exit-{status}")
+                };
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return "seed-timeout-killed".to_string();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(e) => return format!("seed-wait-failed: {e}"),
+        }
+    }
+}
+
 fn install_inner(
     payload: &Payload,
     self_bytes: &[u8],
@@ -684,6 +750,15 @@ fn install_inner(
         estimated_kb,
     )?;
 
+    // Distribution channel wiring: NM manifest in the profile +
+    // install-time profile seeding (first install only).
+    let nm_manifest = write_native_messaging_manifest(paths)?;
+    let seed_state = if nm_manifest {
+        seed_profile_if_fresh(paths)
+    } else {
+        "skipped-no-policy-host".to_string()
+    };
+
     let mut launched = false;
     if should_launch_browser(args) {
         std::process::Command::new(&paths.browser_exe)
@@ -702,7 +777,7 @@ fn install_inner(
         .map(|d| d.display().to_string())
         .unwrap_or_else(|| "none".to_string());
     Ok(format!(
-        "installed {PRODUCT_NAME} {} ({}) per-user\n  exe: {}\n  setup: {}\n  desktop: {}\n  start: {}\n  previous_version: {previous}\n  rollback: {rollback}\n  launched: {launched}",
+        "installed {PRODUCT_NAME} {} ({}) per-user\n  exe: {}\n  setup: {}\n  desktop: {}\n  start: {}\n  previous_version: {previous}\n  rollback: {rollback}\n  nm_manifest: {nm_manifest}\n  seed_profile: {seed_state}\n  launched: {launched}",
         payload.version,
         payload.channel.as_str(),
         paths.browser_exe,

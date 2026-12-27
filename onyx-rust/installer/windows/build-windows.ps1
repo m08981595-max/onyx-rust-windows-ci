@@ -67,7 +67,7 @@ Assert-PeFile $browserExe 'browser executable'
 # embedded in the exe the shortcut opens. Keep in sync with
 # ci/check_chrome_ui_gate.py MARKERS / FORBIDDEN_MARKERS.
 $chromeUiMarkers = if ($NativeShell) {
-    @('NATIVE_SHELL', 'ONYX Shields', 'onyx://shields/')
+    @('NATIVE_SHELL', 'ONYX Shields', 'onyx://shields/', 'INTERNAL_EXT loaded-from-app-dir', 'SEED_PROFILE', 'silent-debugger-extension-api')
 } else {
     @(
         '<title>Onyx Rust – Browser Chrome</title>',
@@ -104,6 +104,14 @@ if ($missingMarkers.Count -gt 0 -or $hasTempShell) {
     }
     $chromeUiGate = 'waived'
     Write-Host "WARNING: chrome UI gate WAIVED (-AllowMissingChromeUi): missing $($missingMarkers.Count)/$($chromeUiMarkers.Count) markers, temporaryShell=$hasTempShell. Evidence package only, doNotShip=true."
+}
+if ($NativeShell) {
+    foreach ($required in @('policy-native-host.exe', 'internal-ext\manifest.json', 'internal-ext\sw.js', 'internal-ext\content.js')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $BrowserBuildDir $required) -PathType Leaf)) {
+            throw "REFUSED: native distribution payload incomplete, missing $required in $BrowserBuildDir"
+        }
+    }
+    Assert-PeFile (Join-Path $BrowserBuildDir 'policy-native-host.exe') 'policy native host'
 }
 $winHostExe = Join-Path $BrowserBuildDir 'onyx-rust-win-host.exe'
 $hasWinHost = Test-Path -LiteralPath $winHostExe -PathType Leaf
@@ -231,7 +239,7 @@ $manifest = [ordered]@{
     setupExeMode = 'real single-file installer, embedded hash-verified payload'
     payloadFiles = $payloadFiles
     cefRuntime   = $hasCefRuntime
-    cefModel     = $(if ($NativeShell) { 'onyx-rust.exe = CEF bootstrap rebranded ONYX RUST (sandbox on), loads onyx-rust.dll (native Chromium shell + Rust Shields)' } elseif ($hasCefRuntime) { 'onyx-rust.exe = CEF bootstrap (sandbox on), loads onyx-rust.dll (stage7 host + Abdullah chrome UI)' } else { 'no CEF runtime in payload' })
+    cefModel     = $(if ($NativeShell) { 'onyx-rust.exe = CEF bootstrap rebranded ONYX RUST (sandbox on), loads onyx-rust.dll (native Chromium shell + Rust Shields + internal-ext tab policy via policy-native-host.exe Native Messaging; installer seeds profile + writes NM manifest; no default-browser registration)' } elseif ($hasCefRuntime) { 'onyx-rust.exe = CEF bootstrap (sandbox on), loads onyx-rust.dll (stage7 host + Abdullah chrome UI)' } else { 'no CEF runtime in payload' })
     icon         = [ordered]@{ path = 'onyx-rust-icon.ico (embedded in payload and setup resources)'; sha256 = $iconHash }
     files        = $files
     manifestNote = 'payload-manifest.json and SHA256SUMS.txt are not listed in files.'
