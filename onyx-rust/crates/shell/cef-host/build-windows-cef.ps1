@@ -175,6 +175,21 @@ if ($NativeShell) {
     foreach ($size in @(16, 32, 64, 128, 256)) {
         Copy-Item (Join-Path $assets "onyx-rust-icon-$size.png") (Join-Path $OutputDir "onyx-rust-icon-$size.png") -Force
     }
+    # Internal tab-policy extension + Rust Native Messaging host ship
+    # inside the app directory (distribution channel): the host loads
+    # internal-ext/ next to the exe, the installer writes the NM
+    # manifest into the profile pointing at policy-native-host.exe.
+    $extOut = Join-Path $OutputDir 'internal-ext'
+    New-Item -ItemType Directory -Force -Path $extOut | Out-Null
+    foreach ($name in @('manifest.json', 'sw.js', 'content.js')) {
+        Copy-Item (Join-Path $hostDir "internal-ext\$name") (Join-Path $extOut $name) -Force
+    }
+    $policyHostExe = Join-Path $OutputDir 'policy-native-host.exe'
+    Invoke-Checked 'rustc policy-native-host.exe' {
+        rustc -O (Join-Path $hostDir 'restart-policy\policy_native_host.rs') -o $policyHostExe
+    }
+    if (-not (Test-Path $policyHostExe)) { throw "policy-native-host.exe not produced" }
+    Write-Host "policy-native-host.exe $((Get-Item $policyHostExe).Length) bytes + internal-ext/"
     $brandScript = Join-Path $root 'installer\windows\brand-bootstrap.ps1'
     Invoke-Checked 'brand bootstrap icon/version' {
         & pwsh -NoProfile -File $brandScript -ExePath (Join-Path $OutputDir 'onyx-rust.exe') -IconPath (Join-Path $OutputDir 'onyx-rust-icon.ico') -Version $Version
@@ -198,7 +213,7 @@ Copy-Item (Join-Path $CefDir 'LICENSE.txt') (Join-Path $OutputDir 'CEF-LICENSE.t
 # Host identity markers must be inside the host DLL literally.
 $dllText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($dll))
 $markers = if ($NativeShell) {
-    @('NATIVE_SHELL', 'ONYX Shields', 'onyx://shields/')
+    @('NATIVE_SHELL', 'ONYX Shields', 'onyx://shields/', 'INTERNAL_EXT loaded-from-app-dir', 'SEED_PROFILE', 'silent-debugger-extension-api', 'ONYX_TUNE spare-off,comp-ext-off,net-inproc')
 } else {
     @('<title>Onyx Rust – Browser Chrome</title>',
       '--cream:#efe4c4', '--gold:#f5c23d',

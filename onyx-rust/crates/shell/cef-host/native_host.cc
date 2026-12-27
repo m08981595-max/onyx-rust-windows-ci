@@ -3,7 +3,9 @@
 // Chromium/CEF Chrome Runtime owns the whole browser UI: tab strip,
 // toolbar/omnibox, menus, NTP, Settings, Downloads, permissions,
 // extensions manager, Web Store install flow and extension popups.
-// ONYX contributes only: name/icon identity, Rust Shields decisions
+// ONYX contributes only: name/icon identity, Rust tab policy
+// (internal-ext/ + policy-native-host.exe, Native Messaging),
+// Rust Shields decisions
 // (onyx_shields_decide_full from onyx-rust-shell), a Shields entry in
 // the page context menu with a blocked counter, and profile wiring
 // that preserves the existing ONYX profile directory.
@@ -13,6 +15,7 @@
 // loading this host as onyx-rust.dll via RunWinMain with sandbox_info.
 // Sandbox is always on in distribution; there is no remote debugging.
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -77,6 +80,7 @@ std::string g_exe_dir;
 std::string g_url = "chrome://newtab/";
 std::string g_lang = "ar";
 int g_hold_seconds = 0;
+bool g_seed_profile = false;  // install-time profile seeding
 std::atomic<int> g_browser_count{0};
 std::atomic<long long> g_blocked_total{0};
 std::atomic<bool> g_shields_enabled{true};
@@ -88,7 +92,11 @@ bool Arabic() { return g_lang.rfind("ar", 0) == 0; }
 
 void Log(const std::string& line) {
   std::lock_guard<std::mutex> lock(g_log_mu);
-  std::printf("NATIVE_SHELL %s\n", line.c_str());
+  static const auto t0 = std::chrono::steady_clock::now();
+  long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - t0)
+                     .count();
+  std::printf("NATIVE_SHELL t=%lldms %s\n", ms, line.c_str());
   std::fflush(stdout);
   if (!g_profile_dir.empty()) {
     std::ofstream out(g_profile_dir + "/onyx-native.log", std::ios::app);
@@ -615,22 +623,66 @@ class App : public CefApp, public CefBrowserProcessHandler {
       const CefString&, CefRefPtr<CefCommandLine> command_line) override {
     command_line->AppendSwitch("no-first-run");
     // Actor/Glic UI crashed Chrome-view attach in EXT-002; keep off.
+    // BASE-TUNING (2026-12-26, measured): spare renderer off,
+    // component-extension background pages off (Gemini component
+    // process; our internal extension is not a component extension
+    // and keeps working), network service in-process.
     command_line->AppendSwitchWithValue(
-        "disable-features", "ActorUi,Actor,GlicActorUi,ActorTask");
-    // Restart-policy proof only (2026-12-26): load the internal no-UI
-    // tab-policy extension when explicitly requested via environment.
-    // Never set in distribution.
-    if (const char* ext = std::getenv("ONYX_POC_LOAD_EXTENSION")) {
-      command_line->AppendSwitchWithValue("load-extension", ext);
+        "disable-features",
+        "ActorUi,Actor,GlicActorUi,ActorTask,"
+        "SpareRendererForSitePerProcess");
+    command_line->AppendSwitch(
+        "disable-component-extensions-with-background-pages");
+    command_line->AppendSwitchWithValue("enable-features",
+                                        "NetworkServiceInProcess2");
+    Log("ONYX_TUNE spare-off,comp-ext-off,net-inproc");
+    // Internal no-UI tab-policy extension ships inside the installed
+    // app directory (internal-ext/ next to the executable) and is
+    // always loaded from there: no environment variable, no dev
+    // path. CEF Chrome Runtime has no LoadExtension API, so
+    // --load-extension with an app-relative path is the channel;
+    // the extension id is fixed by its manifest key and Native
+    // Messaging allowed_origins pins it. Decisions come from the
+    // Rust policy-native-host over Native Messaging.
+    {
+      std::error_code ec;
+      std::filesystem::path ext =
+          std::filesystem::path(g_exe_dir) / "internal-ext";
+      if (std::filesystem::exists(ext / "manifest.json", ec)) {
+        command_line->AppendSwitchWithValue("load-extension",
+                                            ext.string());
+        // Freeze executes via chrome.debugger CDP; Chromium's own
+        // switch silences the "started debugging" banner so the
+        // natural interface stays untouched.
+        command_line->AppendSwitch("silent-debugger-extension-api");
+        Log("INTERNAL_EXT loaded-from-app-dir");
+      } else {
+        Log("INTERNAL_EXT missing");
+      }
+    }
+    // Test-only: audible-tab protection proof needs audio to start
+    // without a user gesture. Never set in distribution.
+    if (std::getenv("ONYX_TEST_AUTOPLAY")) {
       command_line->AppendSwitchWithValue(
           "autoplay-policy", "no-user-gesture-required");
-      Log("POC_LOAD_EXTENSION requested");
     }
   }
   void OnContextInitialized() override {
     CefRegisterSchemeHandlerFactory("onyx", "shields",
                                     new ShieldsSchemeFactory());
     Log("CONTEXT initialized lang=" + g_lang);  // WSKRR-02: لا مسار بروفايل
+    if (g_seed_profile) {
+      // Install-time profile seeding: context/profile exist now;
+      // quit without a window so first user launch is warm-profile.
+      CefPostDelayedTask(
+          TID_UI,
+          CefCreateClosureTask(base::BindOnce([] {
+            Log("SEED_PROFILE done quit");
+            CefQuitMessageLoop();
+          })),
+          1500);
+      return;
+    }
     CefWindowInfo window_info;
     window_info.runtime_style = CEF_RUNTIME_STYLE_CHROME;
     CefBrowserSettings settings;
@@ -713,6 +765,7 @@ int HostMain(int argc, char* argv[], void* sandbox_info
     else if (auto v = value("--lang"); !v.empty()) lang_override = v;
     else if (auto v = value("--hold-seconds"); !v.empty())
       g_hold_seconds = std::atoi(v.c_str());
+    else if (a == "--seed-profile") g_seed_profile = true;
   }
   if (g_profile_dir.empty()) {
 #ifdef _WIN32
