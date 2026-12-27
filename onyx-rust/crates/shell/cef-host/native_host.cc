@@ -67,6 +67,8 @@
 #endif
 #include "include/wrapper/cef_closure_task.h"
 
+#include "branding_strings.h"
+
 extern "C" int onyx_shields_decide_full(
     const char* url, const char* first_party_url, const char* resource_type,
     int ads_mode, const char* custom_filters, const char* method,
@@ -233,6 +235,17 @@ class BrandingHandler : public CefResourceBundleHandler {
         return true;
       }
     }
+    // Generated table: every ar/en localized string that named the
+    // product Chromium/Chrome, rebranded to ONYX RUST (attribution
+    // and external-service names protected). See branding_strings.h.
+    if (const auto* branded = onyx_branding::FindBrandedString(string_id)) {
+      const char* text = Arabic() ? branded->ar : branded->en;
+      if (!text) text = branded->en ? branded->en : branded->ar;
+      if (text) {
+        string = text;
+        return true;
+      }
+    }
     return false;
   }
 
@@ -254,11 +267,19 @@ class BrandingHandler : public CefResourceBundleHandler {
     static std::vector<std::string> keep_alive;
     // Settings/About uses an SVG product logo in current Chromium.
     // Serve the approved PNG wrapped in SVG so that surface is ONYX too.
-    for (const char* name : {"IDR_PRODUCT_LOGO_SVG",
+    // IDR_WEBUI_IMAGES_CHROME_LOGO_DARK_SVG (52272 in CEF 158
+    // cef_pack_resources.h) is the Settings header logo; the
+    // IDR_PRODUCT_LOGO_* names do not exist in CEF's pack table
+    // (resolve to -1, kept harmless for other CEF builds).
+    constexpr int kChromeLogoDarkSvgId = 52272;
+    for (const char* name : {"IDR_WEBUI_IMAGES_CHROME_LOGO_DARK_SVG",
+                             "IDR_PRODUCT_LOGO_SVG",
                              "IDR_PRODUCT_LOGO_128PX_SVG",
                              "IDR_PRODUCT_LOGO_ANIMATION_SVG"}) {
-      if (cef_id_for_pack_resource_name(name) != resource_id ||
-          resource_id < 0)
+      const int named_id = cef_id_for_pack_resource_name(name);
+      const bool match = (named_id >= 0 && named_id == resource_id) ||
+                         resource_id == kChromeLogoDarkSvgId;
+      if (!match)
         continue;
       std::string png = ReadFile(g_exe_dir + "/onyx-rust-icon-256.png");
       if (png.empty()) return false;
@@ -671,6 +692,15 @@ class App : public CefApp, public CefBrowserProcessHandler {
     CefRegisterSchemeHandlerFactory("onyx", "shields",
                                     new ShieldsSchemeFactory());
     Log("CONTEXT initialized lang=" + g_lang);  // WSKRR-02: لا مسار بروفايل
+    Log("BRANDING strings=" +
+        std::to_string(sizeof(onyx_branding::kBrandedStrings) /
+                       sizeof(onyx_branding::kBrandedStrings[0])) +
+        " logo_dark_svg_id=" +
+        std::to_string(cef_id_for_pack_resource_name(
+            "IDR_WEBUI_IMAGES_CHROME_LOGO_DARK_SVG")) +
+        " product_logo_id=" +
+        std::to_string(
+            cef_id_for_pack_resource_name("IDR_PRODUCT_LOGO_64")));
     if (g_seed_profile) {
       // Install-time profile seeding: context/profile exist now;
       // quit without a window so first user launch is warm-profile.
@@ -762,6 +792,8 @@ int HostMain(int argc, char* argv[], void* sandbox_info
     };
     if (auto v = value("--url"); !v.empty()) g_url = v;
     else if (auto v = value("--profile-dir"); !v.empty()) g_profile_dir = v;
+    else if (auto v = value("--user-data-dir"); !v.empty())
+      g_profile_dir = v;  // standard Chromium switch, honored
     else if (auto v = value("--lang"); !v.empty()) lang_override = v;
     else if (auto v = value("--hold-seconds"); !v.empty())
       g_hold_seconds = std::atoi(v.c_str());
@@ -821,7 +853,7 @@ int HostMain(int argc, char* argv[], void* sandbox_info
   CefString(&settings.locale) = Arabic() ? "ar-EG" : "en-US";
   CefString(&settings.accept_language_list) =
       Arabic() ? "ar-EG,ar,en-US,en" : "en-US,en";
-  CefString(&settings.user_agent_product) = "ONYX-RUST/0.1.1";
+  CefString(&settings.user_agent_product) = "ONYX-RUST/0.1.2";
   Log(std::string("SANDBOX ") +
       (settings.no_sandbox ? "disabled-explicit-local" : "enabled") +
       " lang=" + g_lang);  // WSKRR-02: لا مسار بروفايل
