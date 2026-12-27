@@ -251,6 +251,17 @@ class BrandingHandler : public CefResourceBundleHandler {
 
   bool GetDataResource(int resource_id, void*& data,
                        size_t& data_size) override {
+    {
+      static std::mutex seen_mu;
+      static std::vector<int> seen;
+      std::lock_guard<std::mutex> lock(seen_mu);
+      bool known = false;
+      for (int id : seen) known = known || id == resource_id;
+      if (!known && seen.size() < 400) {
+        seen.push_back(resource_id);
+        Log("RESOURCE id=" + std::to_string(resource_id));
+      }
+    }
     // Product logo resources (Settings/About/NTP) -> approved icon PNGs
     // shipped next to the exe. Buffers are kept alive for process life.
     struct Entry { const char* name; const char* file; };
@@ -272,6 +283,27 @@ class BrandingHandler : public CefResourceBundleHandler {
     // IDR_PRODUCT_LOGO_* names do not exist in CEF's pack table
     // (resolve to -1, kept harmless for other CEF builds).
     constexpr int kChromeLogoDarkSvgId = 52272;
+    // Product-logo PNG ids in CEF 158 resources.pak, verified by
+    // extracting the pinned distribution (blue Chromium swirl at
+    // 16/32/48/64/128/256px). Serve ONYX icon PNGs instead.
+    struct LogoEntry { int id; const char* file; };
+    static const LogoEntry kLogoIds[] = {
+        {15187, "onyx-rust-icon-16.png"}, {15962, "onyx-rust-icon-32.png"},
+        {16000, "onyx-rust-icon-64.png"}, {15150, "onyx-rust-icon-64.png"},
+        {15151, "onyx-rust-icon-128.png"}, {15152, "onyx-rust-icon-256.png"},
+    };
+    for (const auto& e : kLogoIds) {
+      if (e.id != resource_id) continue;
+      std::string bytes = ReadFile(g_exe_dir + "/" + e.file);
+      if (bytes.empty()) return false;
+      static std::mutex logo_mu;
+      static std::vector<std::string> logo_keep;
+      std::lock_guard<std::mutex> lock(logo_mu);
+      logo_keep.push_back(std::move(bytes));
+      data = logo_keep.back().data();
+      data_size = logo_keep.back().size();
+      return true;
+    }
     for (const char* name : {"IDR_WEBUI_IMAGES_CHROME_LOGO_DARK_SVG",
                              "IDR_PRODUCT_LOGO_SVG",
                              "IDR_PRODUCT_LOGO_128PX_SVG",
