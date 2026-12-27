@@ -291,6 +291,8 @@ class BrandingHandler : public CefResourceBundleHandler {
         {15187, "onyx-rust-icon-16.png"}, {15962, "onyx-rust-icon-32.png"},
         {16000, "onyx-rust-icon-64.png"}, {15150, "onyx-rust-icon-64.png"},
         {15151, "onyx-rust-icon-128.png"}, {15152, "onyx-rust-icon-256.png"},
+        {697, "onyx-rust-icon-16.png"}, {15304, "onyx-rust-icon-32.png"},
+        {15357, "onyx-rust-icon-256.png"},
     };
     for (const auto& e : kLogoIds) {
       if (e.id != resource_id) continue;
