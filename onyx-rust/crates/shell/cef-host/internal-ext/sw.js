@@ -100,6 +100,8 @@ async function executeDecisions(resp, tabs, logFn) {
 // ---------- product cycle ----------
 async function productCycle() {
   if (selfTestStarted) return;
+  const st = await chrome.storage.session.get("onyxSelfTest").catch(() => ({}));
+  if (st.onyxSelfTest) return;
   const tabs = await chrome.tabs.query({});
   const now = Date.now();
   const payload = {
@@ -168,6 +170,10 @@ function simInputs(url) {
 async function runSelfTest() {
   if (selfTestStarted) return;
   selfTestStarted = true;
+  // Persist across service-worker restarts (alarms wake the SW
+  // every minute; without this the scenario reran and duplicated
+  // tabs, proven on the Windows runner).
+  await chrome.storage.session.set({ onyxSelfTest: true }).catch(() => {});
   await log("EXT_START runtime_id=" + chrome.runtime.id);
   try {
     const self = await chrome.management.getSelf();
@@ -262,6 +268,8 @@ async function runSelfTest() {
 
 // Poll briefly for the self-test tab; product mode otherwise.
 (async () => {
+  const st = await chrome.storage.session.get("onyxSelfTest").catch(() => ({}));
+  if (st.onyxSelfTest) return;
   for (let i = 0; i < 30 && !selfTestStarted; i++) {
     const tabs = await chrome.tabs.query({}).catch(() => []);
     if (tabs.some((t) => (t.url || "").startsWith(BASE + "/") &&
