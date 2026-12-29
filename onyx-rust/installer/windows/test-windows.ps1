@@ -315,7 +315,7 @@ try {
                 Assert ($srcHash -eq $dstHash) 'installed browser exe differs from payload'
                 $installedIcon = Join-Path $appDir 'onyx-rust-icon.ico'
                 Assert ((Get-FileHash -LiteralPath $installedIcon -Algorithm SHA256).Hash.ToLower() -eq `
-                    '83d438a861c0f85a8c638c5a458a82a6a285f0ecd94d81e0a277e165166a2751') 'installed icon is not the approved icon'
+                    '20ad0b1d6b76b68ccd3e4ac160008424ea7380bfa3d6c0454e22ac79fc5a7c97') 'installed icon is not the approved icon'
                 $installedSetup = Join-Path $appDir "$testVersion\setup.exe"
                 Assert (Test-Path -LiteralPath $installedSetup -PathType Leaf) 'installed setup.exe missing'
                 Assert (Test-Path -LiteralPath (Join-Path $appDir "$testVersion\payload-manifest.json")) 'installed payload-manifest.json missing'

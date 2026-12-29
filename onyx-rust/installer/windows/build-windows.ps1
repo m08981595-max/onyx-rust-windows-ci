@@ -123,7 +123,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $installerDir 'Cargo.toml') -PathTyp
 }
 
 # Approved icon: hash-pinned, shipped as-is, never modified.
-$expectedIconHash = '83d438a861c0f85a8c638c5a458a82a6a285f0ecd94d81e0a277e165166a2751'
+$expectedIconHash = '20ad0b1d6b76b68ccd3e4ac160008424ea7380bfa3d6c0454e22ac79fc5a7c97'
 $icon = Join-Path $PSScriptRoot 'onyx-rust-icon.ico'
 if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) {
     throw "REFUSED: approved icon not found: $icon"

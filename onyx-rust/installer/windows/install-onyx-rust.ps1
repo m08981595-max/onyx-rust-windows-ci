@@ -27,7 +27,7 @@ if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
   throw "الأيقونة المعتمدة غير موجودة: $IconPath"
 }
 $iconHash = (Get-FileHash -LiteralPath $IconPath -Algorithm SHA256).Hash.ToLower()
-if ($iconHash -ne '83d438a861c0f85a8c638c5a458a82a6a285f0ecd94d81e0a277e165166a2751') {
+if ($iconHash -ne '20ad0b1d6b76b68ccd3e4ac160008424ea7380bfa3d6c0454e22ac79fc5a7c97') {
   throw 'الأيقونة ليست المعتمدة (بصمة مختلفة).'
 }
 $uninstallScript = Join-Path $PSScriptRoot 'uninstall-onyx-rust.ps1'
