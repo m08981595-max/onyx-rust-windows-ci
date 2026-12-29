@@ -15,6 +15,7 @@
 // loading this host as onyx-rust.dll via RunWinMain with sandbox_info.
 // Sandbox is always on in distribution; there is no remote debugging.
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -81,6 +82,7 @@ std::string g_profile_dir;
 std::string g_exe_dir;
 std::string g_url = "chrome://newtab/";
 std::string g_lang = "ar";
+std::string g_lang_source = "default";
 int g_hold_seconds = 0;
 bool g_seed_profile = false;  // install-time profile seeding
 std::atomic<int> g_browser_count{0};
@@ -154,6 +156,109 @@ void SetProfileValue(const std::string& key, const std::string& value) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (out) out << updated;
 }
+
+// --- Language resolution (LANGUAGE-FIX 2026-12-29) ---
+// Chromium's own Settings writes the display language to
+// intl.app_locale in <profile>/Default/Preferences (Windows /
+// ChromeOS display-language picker). The host used to ignore it
+// and force its own locale every launch, so switching language in
+// Settings never survived a restart. Resolution order:
+//   --lang override > intl.app_locale > profile.txt language > ar
+// (Arabic stays the first-run default; no new UI.)
+std::string NormalizeLang(std::string lang) {
+  for (auto& c : lang)
+    if (c == '_') c = '-';
+  size_t begin = lang.find_first_not_of(" \t\r\n");
+  size_t end = lang.find_last_not_of(" \t\r\n");
+  if (begin == std::string::npos) return "";
+  return lang.substr(begin, end - begin + 1);
+}
+
+bool ValidLangTag(const std::string& lang) {
+  if (lang.size() < 2 || lang.size() > 35) return false;
+  if (!std::isalpha(static_cast<unsigned char>(lang[0]))) return false;
+  for (size_t i = 0; i < lang.size(); ++i) {
+    unsigned char c = static_cast<unsigned char>(lang[i]);
+    if (!std::isalnum(c) && c != '-') return false;
+    if (c == '-' && (i + 1 == lang.size() || lang[i + 1] == '-'))
+      return false;
+  }
+  return true;
+}
+
+// Read one string value from the "intl" object of Chromium's
+// Preferences file. Chromium writes compact JSON and every intl.*
+// value is a scalar, so the first '}' after "intl":{ closes the
+// object; searching only inside it avoids same-named keys that
+// extensions might store elsewhere in the file.
+std::string ChromiumIntlPref(const std::string& key) {
+  const std::string prefs = ReadFile(g_profile_dir + "/Default/Preferences");
+  size_t intl = prefs.find("\"intl\"");
+  if (intl == std::string::npos) return "";
+  size_t open = prefs.find('{', intl);
+  if (open == std::string::npos) return "";
+  size_t close = prefs.find('}', open);
+  if (close == std::string::npos) close = prefs.size();
+  const std::string needle = "\"" + key + "\"";
+  size_t at = prefs.find(needle, open);
+  if (at == std::string::npos || at > close) return "";
+  size_t colon = prefs.find(':', at + needle.size());
+  if (colon == std::string::npos || colon > close) return "";
+  size_t quote = prefs.find('"', colon);
+  if (quote == std::string::npos || quote > close) return "";
+  std::string value;
+  for (size_t i = quote + 1; i < prefs.size(); ++i) {
+    if (prefs[i] == '\\' && i + 1 < prefs.size()) {
+      value += prefs[++i];
+    } else if (prefs[i] == '"') {
+      return value;
+    } else {
+      value += prefs[i];
+    }
+  }
+  return "";
+}
+
+// Chromium UI locale for a resolved language tag. Arabic's UI
+// locale is "ar" (there is no ar-EG locale pack; forcing ar-EG
+// fell back to English on Linux). Other tags pass through as
+// Chromium itself stores them (en-US, en-GB, fr, ...).
+std::string UiLocaleFor(const std::string& lang) {
+  if (lang.rfind("ar", 0) == 0) return "ar";
+  if (lang == "en") return "en-US";
+  return lang;
+}
+
+std::string AcceptListFor(const std::string& lang,
+                          const std::string& ui_locale) {
+  if (lang.rfind("ar", 0) == 0) return "ar-EG,ar,en-US,en";
+  if (ui_locale == "en-US") return "en-US,en";
+  return ui_locale + ",en-US,en";
+}
+
+#ifndef _WIN32
+// Chromium on POSIX takes the UI locale from the environment
+// (LANGUAGE, then LANG), not from CefSettings.locale: with a
+// clean environment the host's forced locale produced an English
+// UI despite lang=ar (proven on Linux/Xvfb 2026-12-29), while
+// LANGUAGE=ar produced Arabic. Export the resolved language so
+// the same resolution drives Linux too.
+std::string PosixLanguageEnv(const std::string& lang) {
+  if (lang.rfind("ar", 0) == 0) return "ar";
+  if (lang == "en" || lang == "en-US") return "en_US";
+  std::string out = lang;
+  for (auto& c : out)
+    if (c == '-') c = '_';
+  return out;
+}
+
+std::string PosixLangEnv(const std::string& lang) {
+  if (lang.rfind("ar", 0) == 0) return "ar_EG.UTF-8";
+  if (lang == "en" || lang == "en-US") return "en_US.UTF-8";
+  if (lang.find('-') == std::string::npos) return "";
+  return PosixLanguageEnv(lang) + ".UTF-8";
+}
+#endif
 
 std::string ExeDir() {
 #ifdef _WIN32
@@ -848,17 +953,10 @@ int HostMain(int argc, char* argv[], void* sandbox_info
   }
   std::error_code ec;
   std::filesystem::create_directories(g_profile_dir, ec);
-  std::string saved_lang = ProfileValue("language");
-  if (!saved_lang.empty()) g_lang = saved_lang;
-  if (!lang_override.empty()) g_lang = lang_override;
-  std::string shields_default = ProfileValue("shields_enabled_default");
-  if (shields_default.empty())
-    shields_default = ProfileValue("shields_default");
-  if (shields_default == "0" || shields_default == "false")
-    g_shields_enabled.store(false);
-
   // Preserve the existing profile: Chromium profile lives in
   // <User Data>/Default (EXT-002 migration); move legacy cef-cache.
+  // Before language resolution so a migrated profile's saved
+  // display language is honored on the first launch too.
   std::string cache_dir = g_profile_dir + "/Default";
   if (!std::filesystem::exists(cache_dir, ec) &&
       std::filesystem::exists(g_profile_dir + "/cef-cache", ec)) {
@@ -867,6 +965,29 @@ int HostMain(int argc, char* argv[], void* sandbox_info
         (ec ? "FAILED" : "ok"));
   }
   std::filesystem::create_directories(cache_dir, ec);
+  // Language: --lang override > Chromium's saved display language
+  // (intl.app_locale) > legacy profile.txt > Arabic default.
+  std::string saved_lang = NormalizeLang(ProfileValue("language"));
+  if (ValidLangTag(saved_lang)) {
+    g_lang = saved_lang;
+    g_lang_source = "profile";
+  }
+  std::string chromium_lang = NormalizeLang(ChromiumIntlPref("app_locale"));
+  if (ValidLangTag(chromium_lang)) {
+    g_lang = chromium_lang;
+    g_lang_source = "chromium-app-locale";
+  }
+  std::string override_lang = NormalizeLang(lang_override);
+  if (ValidLangTag(override_lang)) {
+    g_lang = override_lang;
+    g_lang_source = "override";
+  }
+  std::string shields_default = ProfileValue("shields_enabled_default");
+  if (shields_default.empty())
+    shields_default = ProfileValue("shields_default");
+  if (shields_default == "0" || shields_default == "false")
+    g_shields_enabled.store(false);
+
 
 #ifdef _WIN32
   if (!sandbox_info) {
@@ -884,13 +1005,25 @@ int HostMain(int argc, char* argv[], void* sandbox_info
   // No remote debugging in distribution.
   CefString(&settings.root_cache_path) = g_profile_dir;
   CefString(&settings.cache_path) = cache_dir;
-  CefString(&settings.locale) = Arabic() ? "ar-EG" : "en-US";
-  CefString(&settings.accept_language_list) =
-      Arabic() ? "ar-EG,ar,en-US,en" : "en-US,en";
+  const std::string ui_locale = UiLocaleFor(g_lang);
+#ifndef _WIN32
+  setenv("LANGUAGE", PosixLanguageEnv(g_lang).c_str(), 1);
+  const std::string posix_lang = PosixLangEnv(g_lang);
+  if (!posix_lang.empty()) setenv("LANG", posix_lang.c_str(), 1);
+#endif
+  CefString(&settings.locale) = ui_locale;
+  // Seed the accept-language list only when Chromium has none
+  // saved. Forcing it on every launch overwrote the user's
+  // preferred-language order from Settings (proven 2026-12-29:
+  // English moved to top reverted to Arabic-first on restart).
+  if (ChromiumIntlPref("accept_languages").empty())
+    CefString(&settings.accept_language_list) =
+        AcceptListFor(g_lang, ui_locale);
   CefString(&settings.user_agent_product) = "ONYX-RUST/0.1.2";
   Log(std::string("SANDBOX ") +
       (settings.no_sandbox ? "disabled-explicit-local" : "enabled") +
-      " lang=" + g_lang);  // WSKRR-02: لا مسار بروفايل
+      " lang=" + g_lang + " source=" + g_lang_source +
+      " ui_locale=" + ui_locale);  // WSKRR-02: لا مسار بروفايل
   if (!CefInitialize(main_args, settings, app, sandbox_info)) {
     Log("CEF_INIT FAILED profile-in-use-or-cef-error");
     return 1;
